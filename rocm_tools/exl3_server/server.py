@@ -461,7 +461,7 @@ def usage_dict(final: dict, completion_tokens_hint: int = 0) -> dict:
     return {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
 
 
-def log_request(kind: str, final: dict):
+def log_request(kind: str, final: dict, detail: str = ""):
     if not final:
         return
     try:
@@ -473,10 +473,14 @@ def log_request(kind: str, final: dict):
         tps = nt / tg if tg > 0 else 0.0
         msg = (f" -- {kind}: {pt} prompt tokens ({cached} cached, {pps:.1f} t/s prefill), "
                f"{nt} generated ({tps:.2f} t/s), stop: {final.get('eos_reason', '?')}")
+        if final.get("eos_triggering_token_str"):
+            msg += f" {final['eos_triggering_token_str']}"
         if "accepted_draft_tokens" in final:
             da, dr = final["accepted_draft_tokens"], final["rejected_draft_tokens"]
             if da + dr > 0:
                 msg += f", draft: {da}/{da + dr} accepted"
+        if detail:
+            msg += f"; {detail}"
         print(msg, flush = True)
     except Exception:
         pass
@@ -673,6 +677,7 @@ class ChatOutput:
         self.budget = budget if self.splitter and budget is not None and budget >= 0 else None
         self.reasoning_ended = False
         self.reasoning_tokens = 0
+        self.emitted = {"reasoning_content": 0, "content": 0, "tool_calls": 0}
         self.new_tokens = 0
         self.t_start = time.time()
         self.t_first = None
@@ -698,7 +703,22 @@ class ChatOutput:
             delta.update({k: v for k, v in out.items() if v})
         if content:
             delta["content"] = content
+        for k in self.emitted:
+            self.emitted[k] += len(delta.get(k, ""))
         return delta
+
+    def describe(self) -> str:
+        """How the output ended, for the request log: where the reasoning stopped, how much
+        answer and how many tool calls came after it."""
+        parts = []
+        if self.splitter is not None:
+            how = ("cut by budget/control" if self.reasoning_ended
+                   else "never closed" if self.splitter.in_reasoning else "closed")
+            parts.append(f"reasoning {self.reasoning_tokens} tokens ({how})")
+        parts.append(f"content {self.emitted['content']} chars")
+        if self.emitted["tool_calls"]:
+            parts.append(f"{self.emitted['tool_calls']} tool call(s)")
+        return ", ".join(parts)
 
     def feed(self, r: dict) -> dict:
         text = r.get("text", "")
@@ -931,7 +951,7 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
                             usage = usage_dict(final) if include_usage else None,
                             timings = timings_from_final(final, prompt_len) if body.timings_per_token else None)
                 yield "[DONE]"
-                log_request("chat (stream)", final)
+                log_request("chat (stream)", final, out.describe())
             finally:
                 state.running_chats.pop(cmpl_id, None)
                 watch.stop()
@@ -965,7 +985,7 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
             "message": message,
             "finish_reason": finish_reason(fin.get("eos_reason"), outs[i].made_tool_calls),
         })
-        log_request("chat", fin)
+        log_request("chat", fin, outs[i].describe())
     response = {
         "id": cmpl_id,
         "object": "chat.completion",
