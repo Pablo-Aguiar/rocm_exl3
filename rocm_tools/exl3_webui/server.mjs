@@ -4,7 +4,9 @@ import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { resolve, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { homedir } from 'node:os';
 import { parseArgs } from 'node:util';
+import { createTools, parseToolList, ToolNotFound, ToolParamError } from './tools.mjs';
 
 export const sampling = ['temperature','top_p','top_k','min_p','frequency_penalty','presence_penalty',
   'repetition_penalty','penalty_range','logit_bias','seed','xtc_probability','xtc_threshold',
@@ -38,14 +40,22 @@ const MAX_REQUEST_BYTES = 64 * 1024 * 1024;
 const PROXY_HEADER_PREFIX = 'x-llama-server-proxy-header-';
 const HOP_BY_HOP = new Set(['connection','keep-alive','proxy-authenticate','proxy-authorization','te','trailer',
   'transfer-encoding','upgrade','content-length']);
+/** True for requests from the UI itself: same origin (any page open in the browser can send
+ * requests here) and a loopback Host (a DNS-rebound attacker domain is "same origin" with itself). */
+function fromUi(req) {
+  const site = req.headers['sec-fetch-site'];
+  let host;
+  try { host = new URL(`http://${req.headers.host}`).hostname; } catch { return false; }
+  return ['127.0.0.1','localhost','[::1]'].includes(host)
+    && (!req.headers.origin || req.headers.origin === `http://${req.headers.host}`)
+    && (!site || site === 'same-origin' || site === 'none');
+}
 /** Forward a UI request to an MCP server the browser cannot reach directly (no CORS). Off unless
- * --mcp-proxy; same-origin only, since any page open in the browser could otherwise use it to
- * reach the local network. */
+ * --mcp-proxy; UI only, since any page open in the browser could otherwise use it to reach the
+ * local network. */
 function corsProxy(req, res, active) {
   if (!['GET','POST'].includes(req.method)) return json(res,405,{error:{message:'Método não permitido'}});
-  const site = req.headers['sec-fetch-site'];
-  if ((req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) || (site && site !== 'same-origin' && site !== 'none'))
-    return json(res,403,{error:{message:'Origem não permitida'}});
+  if (!fromUi(req)) return json(res,403,{error:{message:'Origem não permitida'}});
   let target;
   try { target = new URL(new URL(req.url,'http://localhost').searchParams.get('url') ?? ''); }
   catch { return json(res,400,{error:{message:'URL de destino inválida'}}); }
@@ -72,6 +82,51 @@ function corsProxy(req, res, active) {
   });
   if (req.method === 'POST') req.pipe(outgoing); else outgoing.end();
 }
+/** llama-server's /tools (--tools): GET lists, POST {tool, params, stream} runs one. UI only, and
+ * JSON only (a cross-site form or no-cors fetch cannot send it without a CORS preflight). */
+async function toolsRoute(req, res, tools) {
+  // the UI reads this message as "server started without --tools" and hides the server tools
+  if (!tools) return json(res,403,{error:{message:'this feature is disabled',type:'feature_disabled'}});
+  if (!fromUi(req)) return json(res,403,{error:{message:'Origem não permitida'}});
+  if (req.method === 'GET') return json(res,200,tools.list());
+  if (req.method !== 'POST') return json(res,405,{error:{message:'Método não permitido'}});
+  if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) return json(res,415,{error:{message:'Use Content-Type: application/json'}});
+  const fail = e => e instanceof ToolParamError || e instanceof SyntaxError ? [400,'invalid_request_error']
+    : e instanceof ToolNotFound ? [404,'invalid_request_error'] : [500,'server_error'];
+  let body;
+  try {
+    const chunks = []; let size = 0;
+    for await (const chunk of req) { size += chunk.length; if (size <= MAX_REQUEST_BYTES) chunks.push(chunk); }
+    if (size > MAX_REQUEST_BYTES) return json(res,413,{error:{message:`Requisição excede ${MAX_REQUEST_BYTES / 2 ** 20} MiB`}});
+    body = JSON.parse(Buffer.concat(chunks).toString());
+    if (typeof body?.tool !== 'string') throw new ToolParamError('"tool" must be a string');
+  } catch (e) { const [status, type] = fail(e); return json(res,status,{error:{message:e.message,type}}); }
+  const params = {...(body.params ?? {})};
+  // as upstream, the working directory and response type come from headers the model cannot set
+  delete params.cwd; delete params.runtime; delete params.resp_type;
+  const ctx = {cwd:req.headers['x-tool-cwd'] || undefined, respType:req.headers['x-resp-type'] || undefined};
+  if (!body.stream) {
+    try { return json(res,200,await tools.invoke(body.tool, params, ctx)); }
+    catch (e) { const [status, type] = fail(e); return json(res,status,{error:{message:e.message,type}}); }
+  }
+  if (!tools.supportsStream(body.tool)) {
+    const e = new ToolNotFound(tools.list().some(t => t.tool === body.tool)
+      ? `tool "${body.tool}" does not support stream = true` : `unknown tool "${body.tool}"`);
+    return json(res,404,{error:{message:e.message,type:'invalid_request_error'}});
+  }
+  const abort = new AbortController();
+  res.once('close', () => abort.abort());
+  res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-store','x-accel-buffering':'no'});
+  res.flushHeaders();
+  const send = event => { if (!res.destroyed) res.write(`data: ${JSON.stringify(event)}\n\n`); };
+  let error;
+  try {
+    const out = await tools.invoke(body.tool, params, {...ctx, signal:abort.signal, push:chunk => { if (chunk) send({chunk}); }});
+    if (out?.error) error = out.error;
+  } catch (e) { error = e.message; }
+  send(error ? {done:true, error} : {done:true});
+  res.end();
+}
 const mime = {'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css',
   '.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon',
   '.woff2':'font/woff2','.woff':'font/woff','.wasm':'application/wasm','.webmanifest':'application/manifest+json'};
@@ -81,7 +136,7 @@ function json(res, status, value) {
     res.end(JSON.stringify(value));
   }
 }
-export function createWebui({backend='http://127.0.0.1:3953', root=resolve(import.meta.dirname,'.cache/ui/dist'), mcpProxy=false}={}) {
+export function createWebui({backend='http://127.0.0.1:3953', root=resolve(import.meta.dirname,'.cache/ui/dist'), mcpProxy=false, tools=null}={}) {
   const upstream = new URL(backend);
   if (!['http:','https:'].includes(upstream.protocol) || upstream.username || upstream.password || upstream.search || upstream.hash) throw new Error('Backend HTTP(S) inválido');
   root = resolve(root);
@@ -159,6 +214,7 @@ export function createWebui({backend='http://127.0.0.1:3953', root=resolve(impor
       outgoing.end(body);
       return;
     }
+    if (pathname === '/tools') return toolsRoute(req, res, tools);
     if (pathname === '/cors-proxy') {
       if (!mcpProxy) return json(res,403,{error:{message:'Proxy MCP desativado; inicie o auxiliar com --mcp-proxy'}});
       return corsProxy(req, res, active);
@@ -186,13 +242,25 @@ export function createWebui({backend='http://127.0.0.1:3953', root=resolve(impor
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const {values} = parseArgs({options:{backend:{type:'string',default:'http://127.0.0.1:3953'},port:{type:'string',default:'3954'},
-    'mcp-proxy':{type:'boolean'},help:{type:'boolean'}}});
-  if (values.help) { console.log('run.sh [--backend http://127.0.0.1:3953] [--port 3954] [--mcp-proxy]'); process.exit(0); }
+    'mcp-proxy':{type:'boolean'},tools:{type:'string'},'tools-root':{type:'string'},help:{type:'boolean'}}});
+  if (values.help) { console.log('run.sh [--backend http://127.0.0.1:3953] [--port 3954] [--mcp-proxy] [--tools all|LISTA --tools-root DIR]'); process.exit(0); }
   const port = Number(values.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Porta inválida');
   const root = resolve(import.meta.dirname,'.cache/ui/dist');
   await stat(resolve(root,'index.html')).catch(() => { throw new Error('Execute prepare.sh antes de iniciar.'); });
-  const server = createWebui({backend:values.backend,root,mcpProxy:!!values['mcp-proxy']});
+  let tools = null;
+  if (values.tools) {
+    const enabled = parseToolList(values.tools);
+    if (!values['tools-root']) throw new Error('--tools exige --tools-root DIR (as ferramentas só acessam arquivos dentro dele)');
+    const toolsRoot = resolve(process.env.EXL3_WEBUI_CALLER_CWD ?? process.cwd(), values['tools-root'].replace(/^~(?=\/|$)/, homedir()));
+    const info = await stat(toolsRoot).catch(() => null);
+    if (!info?.isDirectory()) throw new Error(`--tools-root não é um diretório: ${toolsRoot}`);
+    tools = enabled.length ? createTools({enabled, root:toolsRoot}) : null;
+    if (tools) console.log(`Ferramentas do servidor: ${enabled.join(', ')} (raiz ${tools.root})`);
+    if (enabled.includes('exec_shell_command'))
+      console.warn('AVISO: exec_shell_command roda comandos com as suas permissões e NÃO fica restrito à raiz.');
+  }
+  const server = createWebui({backend:values.backend,root,mcpProxy:!!values['mcp-proxy'],tools});
   server.on('error',e=>{console.error(e.message);process.exitCode=1;});
   server.listen(port,'127.0.0.1',()=>console.log(`WebUI EXL3: http://127.0.0.1:${port} → ${values.backend}${values['mcp-proxy'] ? ' (proxy MCP ativo)' : ''}`));
   for (const signal of ['SIGINT','SIGTERM']) process.on(signal,()=>server.shutdown());

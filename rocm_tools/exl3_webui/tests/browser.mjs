@@ -4,7 +4,10 @@ import assert from 'node:assert/strict';
 import { createWebui } from '../server.mjs';
 import { mockBackend,listen } from './mock.mjs';
 import { mcpServer } from './mcp-server.mjs';
-import { mkdir,writeFile } from 'node:fs/promises';
+import { mkdir,mkdtemp,rm,writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createTools,TOOL_NAMES } from '../tools.mjs';
 const mock=await mockBackend();
 const server=createWebui({backend:mock.url,mcpProxy:true});
 const url=await listen(server);
@@ -16,7 +19,9 @@ try {
  browser=await chromium.launch({headless:true,executablePath:process.env.EXL3_TEST_CHROMIUM,args:['--no-sandbox']});
  const page=await browser.newPage();
  page.on('pageerror',e=>errors.push(e.message));
+ const toolStatuses=[];
  page.on('request',r=>paths.push(new URL(r.url()).pathname));
+ page.on('response',r=>{if(new URL(r.url()).pathname==='/tools')toolStatuses.push(r.status());});
  const completions=()=>mock.state.requests.filter(r=>r.path==='/v1/chat/completions');
  const send=async text=>{await page.locator('textarea').fill(text);await page.locator('textarea').press('Enter');};
  const idle=()=>expect(page.getByRole('button',{name:'Send',exact:true})).toBeVisible();
@@ -154,6 +159,37 @@ try {
   await mcpContext.close();
   checks.push('MCP tools: direct server (CORS) and CORS-less server through /cors-proxy');
  }finally{direct.close();proxiedMcp.close();}
+ // Server tools (--tools): offered to the model, run by the auxiliary, @-mentions and cwd picker
+ const toolsRoot=await mkdtemp(join(tmpdir(),'exl3-browser-tools-'));
+ await mkdir(join(toolsRoot,'src'));await writeFile(join(toolsRoot,'README.md'),'conteúdo do README\n');
+ const toolsServer=createWebui({backend:mock.url,tools:createTools({enabled:TOOL_NAMES,root:toolsRoot})});
+ const toolsUrl=await listen(toolsServer);
+ try{
+  const toolsContext=await browser.newContext();const toolsPage=await toolsContext.newPage();
+  toolsPage.on('pageerror',e=>errors.push(e.message));
+  await toolsPage.goto(toolsUrl);await expect(toolsPage.locator('textarea')).toBeVisible();
+  for(const [question,id,expected] of [['Leia o README','call_mock5',/^conteúdo do README\n$/],['Rode echo','call_mock6',/^shell-ok\n\n\[exit code: 0\]$/]]){
+   const before=completions().length;
+   await toolsPage.locator('textarea').fill(question);await toolsPage.locator('textarea').press('Enter');
+   await toolsPage.getByRole('button',{name:'Allow once',exact:true}).click({timeout:20000});
+   await expect.poll(()=>completions().length).toBe(before+2);
+   await expect(toolsPage.getByRole('button',{name:'Send',exact:true})).toBeVisible();
+   const offered=completions().at(-1).body.tools.map(t=>t.function.name);
+   assert.ok(TOOL_NAMES.every(n=>offered.includes(n)),`server tools offered: ${offered}`);
+   assert.match(completions().at(-1).body.messages.find(m=>m.role==='tool'&&m.tool_call_id===id)?.content??'',expected);
+  }
+  // @-mention searches the root's files through file_glob_search
+  await toolsPage.locator('textarea').fill('@READ');
+  await expect(toolsPage.getByText('README.md').first()).toBeVisible({timeout:10000});
+  await toolsPage.locator('textarea').fill('');
+  // the working directory picker browses the root's folders
+  await toolsPage.getByRole('button',{name:'Set working directory'}).click();
+  await toolsPage.getByPlaceholder('Choose working directory').fill('src');
+  await expect(toolsPage.getByText('src',{exact:true}).first()).toBeVisible({timeout:10000});
+  await toolsPage.keyboard.press('Escape');
+  await toolsContext.close();
+  checks.push('server tools: read_file and streamed exec_shell_command via /tools, @-mention and working directory picker');
+ }finally{toolsServer.shutdown();await rm(toolsRoot,{recursive:true,force:true});}
  // Stored settings from older builds are fixed once and stay fixed; big photos are capped
  mock.state.vision=true;
  const imgContext=await browser.newContext();const imgPage=await imgContext.newPage();
@@ -204,7 +240,9 @@ try {
  await expect(auth.getByRole('button',{name:'Regenerate',exact:true})).toBeVisible();
  assert.equal(completions().at(-1).auth,'Bearer browser-test-key');await auth.close();
  checks.push('API key entry and authenticated generation');
- assert.deepEqual(paths.filter(p=>/^\/(slots|tools|models|mcp|stream|completion|apply-template|tokenize|cors-proxy)(\/|$)/.test(p)),[]);
+ assert.deepEqual(paths.filter(p=>/^\/(slots|models|mcp|stream|completion|apply-template|tokenize|cors-proxy)(\/|$)/.test(p)),[]);
+ // without --tools every /tools request (listing, home lookup) gets llama-server's 403 and the UI hides server tools
+ assert.ok(toolStatuses.length>0&&toolStatuses.every(s=>s===403),`/tools statuses: ${toolStatuses}`);
  assert.deepEqual(errors,[]);checks.push('no disabled endpoint calls or browser exceptions');
  await writeFile(new URL('browser.json',output),JSON.stringify({checks,paths:[...new Set(paths)],errors},null,2));
  console.log(JSON.stringify({passed:checks.length,checks},null,2));

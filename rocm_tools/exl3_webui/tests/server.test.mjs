@@ -83,7 +83,9 @@ test('offline API, static fallback, reconnect, and disabled routes',async t=>{
  const offline=await fetch(f.urlUi+'/props');assert.equal(offline.status,502);
  assert.match((await offline.json()).error.message,/EXL3 indisponível/);
  assert.match(await (await fetch(f.urlUi+'/chat/test')).text(),/WebUI/);
- for(const p of ['/slots','/tools','/models/load','/v1/stream','/apply-template'])assert.equal((await fetch(f.urlUi+p)).status,404);
+ for(const p of ['/slots','/models/load','/v1/stream','/apply-template'])assert.equal((await fetch(f.urlUi+p)).status,404);
+ // without --tools, /tools answers as llama-server without --tools (the UI hides server tools)
+ assert.equal((await fetch(f.urlUi+'/tools')).status,403);
  await new Promise(resolve=>f.server.listen(backendPort,'127.0.0.1',resolve));
  assert.equal((await fetch(f.urlUi+'/props')).status,200);
 });

@@ -34,6 +34,8 @@ export async function mockBackend() {
       : offered.has('run_javascript') && asks(/calcule/i) ? {id:'call_mock2',name:'run_javascript',arguments:JSON.stringify({code:'console.log(6*7)'})}
       : offered.has('soma') && asks(/some 2 e 3/i) ? {id:'call_mock3',name:'soma',arguments:JSON.stringify({a:2,b:3})}
       : offered.has('multiplica') && asks(/multiplique 4 e 5/i) ? {id:'call_mock4',name:'multiplica',arguments:JSON.stringify({a:4,b:5})}
+      : offered.has('read_file') && asks(/leia o readme/i) ? {id:'call_mock5',name:'read_file',arguments:JSON.stringify({path:'README.md'})}
+      : offered.has('exec_shell_command') && asks(/rode echo/i) ? {id:'call_mock6',name:'exec_shell_command',arguments:JSON.stringify({command:'echo shell-ok'})}
       : null;
     const raw=Buffer.from(call
       ? event({role:'assistant'})+event({tool_calls:[{index:0,id:call.id,type:'function',function:{name:call.name,arguments:call.arguments}}]})+event({},'tool_calls')+'data: [DONE]\n\n'

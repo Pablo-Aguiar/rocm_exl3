@@ -37,12 +37,9 @@ methods(chat,{
 replace(chat,'if (!conversationId) break;',"if (!conversationId) throw new Error('Conexão interrompida antes do término da resposta.');");
 replace(chat,"const message = errorData.error?.message || 'Unknown server error';",`const detail = (errorData as unknown as { detail?: unknown }).detail;
       const message = errorData.error?.message || (typeof detail === 'string' ? detail : detail ? JSON.stringify(detail) : 'Unknown server error');`);
-// Tool registry and agentic loop stay upstream (browser tools; the EXL3 server parses tool calls).
-// EXL3 has no server tools (/tools), so the listing and the home lookup through it are skipped.
-methods('src/lib/stores/tools.svelte.ts',{fetchServerTools:'return;',resolveServerHome:'return null;'});
-methods('src/lib/services/tools.service.ts', {list:'return [];',executeToolRaw:"throw new Error('Tools unavailable on EXL3');",executeTool:"throw new Error('Tools unavailable on EXL3');"});
-// @-mentions search the server's files through server tools, which EXL3 does not provide
-edit('src/lib/components/app/chat/ChatForm/ChatFormPickers/ChatFormPickers.svelte',s=>s.replace(/<ChatFormPickerMention[\s\S]*?\/>/,''));
+// Tool registry, agentic loop, server tools (/tools, served by the auxiliary with --tools),
+// @-mentions and the working directory picker stay upstream; without --tools the auxiliary
+// answers /tools with llama-server's 403 and the UI hides the server tools as upstream does.
 const add='src/lib/components/app/chat/ChatForm/ChatFormActions/ChatFormActionAdd/';
 // Upstream offers the reasoning effort menu on desktop only in router mode (model selector);
 // single-model EXL3 gets it next to the tools submenu, gated like the mobile sheet.
@@ -70,9 +67,7 @@ const exl3Sampling = new Set(['temperature','top_k','top_p','min_p','xtc_probabi
 const exl3Hidden = new Set<string>([
   SETTINGS_KEYS.PRE_ENCODE_CONVERSATION, SETTINGS_KEYS.TITLE_GENERATION_USE_FIRST_LINE,
   SETTINGS_KEYS.TITLE_GENERATION_USE_LLM, SETTINGS_KEYS.TITLE_GENERATION_PROMPT,
-  SETTINGS_KEYS.AUTO_MIC_ON_EMPTY,
-  // @-mentions need server tools, which EXL3 does not provide
-  SETTINGS_KEYS.SHOW_FULL_PATH_IN_MENTIONS, SETTINGS_KEYS.MENTION_SEARCH_MAX_DEPTH
+  SETTINGS_KEYS.AUTO_MIC_ON_EMPTY
 ]);
 for (const section of SETTINGS_REGISTRY) {
   for (const field of section.settings) {

@@ -48,3 +48,24 @@ Qwen3.8-Flash-Next-exl3-3.05bpw_h5_ng5 (`-gs 18 -mcl 40 -mct 18 -cs 32768 -cq 8,
   `run_javascript` → 333833500; `nerdamer('diff(x^3*sin(x), x)')` → `3*sin(x)*x^2+cos(x)*x^3`.
 - Modelo real pela UI com MCP: `soma(1234, 4321)` → 5555 (direto) e `multiplica(12, 34)` → 408
   (pelo `/cors-proxy`); Settings → Tools lista Browser, calc e calc2.
+
+## Ferramentas de servidor (2026-10-03)
+
+Mesmo modelo e comando (`-cs 32768`), auxiliar com `--tools all,exec_shell_command`
+e raiz temporária.
+
+- `node --test tests/tools.test.mjs`: 11/11. Lista (`all` sem o shell), globs, confinamento
+  à raiz (`..`, caminho absoluto, links para fora em leitura, escrita e grep, `~` = raiz,
+  `x-tool-cwd` fora da raiz), `read_file` (intervalos, limite, base64 só por `x-resp-type`),
+  `file_glob_search` (pastas de lixo, profundidade, limite, `.gitignore`), `grep_search`,
+  `write_file`/`edit_file` (exata, tipográfica, unicidade, sobreposição), shell (saída,
+  código de saída, tempo limite matando o grupo de processos, truncamento), 403 sem
+  `--tools`, erros HTTP como o llama-server, recusa de outra origem, de host rebatido
+  (DNS rebinding) e de POST não JSON, e streaming SSE do shell.
+- `node --test tests/server.test.mjs`: 11/11 (`/tools` sem `--tools` responde 403).
+- `tests/browser.mjs` (mock): 16/16. Inclui `read_file` e `exec_shell_command` (em
+  streaming) pelo laço agêntico, menção `@READ` listando `README.md` e o seletor de
+  diretório de trabalho listando `src`; sem `--tools`, toda resposta de `/tools` é 403.
+- Modelo real pela UI: "Leia o arquivo notas.txt…" → `file_glob_search` + `read_file` →
+  frase correta; "Use o shell… wc -l" → `exec_shell_command` → 3; "Edite notas.txt…" →
+  `edit_file` (e `cat -A` para conferir) → arquivo alterado no disco. Sem erros na página.

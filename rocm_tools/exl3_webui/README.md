@@ -28,6 +28,7 @@ cd /path/to/rocm_exl3
 ./rocm_tools/exl3_webui/run.sh
 ./rocm_tools/exl3_webui/run.sh --backend http://127.0.0.1:OUTRA_PORTA --port 3954
 ./rocm_tools/exl3_webui/run.sh --mcp-proxy   # habilita o proxy para servidores MCP sem CORS
+./rocm_tools/exl3_webui/run.sh --tools all --tools-root ~/projetos   # ferramentas de servidor (abaixo)
 ```
 
 Inicie seu servidor EXL3 com o comando habitual. Abra a interface e converse.
@@ -81,7 +82,27 @@ chamada de cada ferramenta pede permissão (Allow once / Always allow / Deny). E
 as do navegador, `get_datetime` e `get_info`, e, ligando Settings → Developer →
 JavaScript sandbox tool, `run_javascript` (Web Worker num iframe isolado, com tempo
 limite), opcionalmente com nerdamer para matemática simbólica (Symbolic math).
-Ferramentas de servidor (`/tools`, arquivos/shell) ainda não existem no EXL3.
+
+Ferramentas de servidor (como `llama-server --tools`): o auxiliar as serve em `/tools`
+quando iniciado com `--tools` e uma raiz obrigatória:
+
+```bash
+./run.sh --tools all --tools-root ~/projetos                      # arquivos
+./run.sh --tools all,exec_shell_command --tools-root ~/projetos   # arquivos e shell
+```
+
+`all` liga `read_file`, `file_glob_search`, `grep_search`, `write_file`, `edit_file`
+e `get_info`. Os caminhos ficam presos à raiz: `~` é a raiz, caminhos relativos partem
+do diretório de trabalho da conversa (seletor **Set working directory**, abaixo da
+caixa de texto) ou da raiz, e `..`, caminhos absolutos de fora e links simbólicos que
+saem dela são recusados. A UI também passa a oferecer menções `@arquivo` e anexos lidos
+da raiz. `exec_shell_command` roda `sh -c` com as suas permissões e **não** fica preso à
+raiz (um shell vai a qualquer lugar), por isso fica fora de `all` e precisa ser
+nomeado. Como no llama.cpp, cada chamada pede permissão na primeira vez (Allow once /
+Always allow / Deny); não use Always allow para o shell. O `/tools` só aceita
+requisições JSON da própria página (mesma origem e host local), para que outras
+páginas abertas no navegador não o usem. Sem `--tools`, `/tools` responde 403 como o
+llama-server e a UI esconde as ferramentas de servidor.
 
 MCP: em **+ → MCP Servers** (ou Settings → Tools) adicione a URL de um servidor MCP
 remoto (Streamable HTTP, SSE ou WebSocket). O navegador conecta-se diretamente,
@@ -108,7 +129,7 @@ Histórico e configurações ficam no armazenamento local do navegador, por orig
 ## Verificação
 
 ```bash
-node --test rocm_tools/exl3_webui/tests/server.test.mjs
+node --test rocm_tools/exl3_webui/tests/server.test.mjs rocm_tools/exl3_webui/tests/tools.test.mjs
 python rocm_tools/exl3_server/test_reasoning.py
 python rocm_tools/exl3_server/test_messages.py
 python rocm_tools/exl3_server/test_tool_calls.py

@@ -12,8 +12,7 @@ compila a aplicação Svelte. Adaptações usam âncoras verificadas e AST TypeS
 uma revisão incompatível deve falhar, não produzir silenciosamente outra UI.
 Fontes, dependências e compilação ficam em `.cache/`, ignorado pelo Git.
 
-Adaptações: sem ferramentas de servidor (`/tools`), menções @ de arquivos,
-pré-preenchimento automático,
+Adaptações: sem pré-preenchimento automático,
 geração automática de títulos, retomada/replay de streams ou service worker.
 Permanecem os componentes de chat, Markdown/código, IndexedDB, edição, regeneração,
 pesquisa e importação/exportação upstream, e o raciocínio upstream: bloco
@@ -25,8 +24,11 @@ campos correspondentes (`reasoning_format`, `thinking_budget_tokens`,
 Os campos de amostragem ficam sem valor até configurados pelo usuário; Custom
 JSON permite as extensões EXL3 aceitas, inclusive `chat_template_kwargs`.
 Ferramentas: registro, submenu Tools, aba Settings → Tools/Agentic e laço agêntico
-ficam upstream; o `server.py` analisa as chamadas do modelo (`tool_calls`). Só a
-listagem de ferramentas de servidor (`fetchServerTools`) e a busca do diretório
-home por ela ficam desligadas, assim como os campos de menções. MCP fica upstream; o
+ficam upstream; o `server.py` analisa as chamadas do modelo (`tool_calls`). As
+ferramentas de servidor, menções @ e o seletor de diretório de trabalho também ficam
+upstream: o auxiliar implementa `/tools` (`tools.mjs`, opcional com `--tools`) com os
+nomes, parâmetros e respostas de `tools/server/server-tools.cpp`, mais a raiz
+obrigatória (`--tools-root`) que o upstream não tem; `--tools-runtime` (containers/ssh)
+e servidores MCP stdio (`--mcp-servers-config`) não foram portados. MCP fica upstream; o
 auxiliar implementa `/cors-proxy` (opcional, `--mcp-proxy`) e informa `cors_proxy_enabled`.
 O sandbox JavaScript e o nerdamer ficam upstream (desligados por padrão, como no llama.cpp).
