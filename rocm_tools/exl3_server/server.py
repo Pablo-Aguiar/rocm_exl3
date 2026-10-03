@@ -30,6 +30,9 @@ reasoning_content back. timings_per_token adds llama.cpp-style "timings" to chat
 Images (-vision): chat messages may carry image_url parts with base64 data: URLs; the model's
 vision encoder turns them into embeddings placed where the chat template renders each image
 (see messages.py). /props reports modalities.vision accordingly.
+
+Tool calling (see tool_calls.py): request tools go to the chat template; the model's <tool_call>
+blocks come back as OpenAI tool_calls with finish_reason "tool_calls".
 """
 
 import sys, os
@@ -91,6 +94,7 @@ from exllamav3.generator.sampler import (
 from dry_sampler import SS_DRY, breaker_token_ids
 from messages import normalize_messages, substitute_placeholders
 from reasoning import CLOSE_TAG, OPEN_TAG, ReasoningSplitter
+from tool_calls import ToolCallParser
 
 DEFAULT_DRY_BREAKERS = ("\n", ":", "\"", "*")
 
@@ -163,6 +167,10 @@ class ChatCompletionRequest(SamplingFields):
     stop: str | list[str] | None = None
     n: int = 1
     tools: list[dict] | None = None
+    # "auto" (the default with tools) or "none"; forcing a call ("required" or a named function)
+    # would need constrained decoding, which is not implemented
+    tool_choice: str | dict | None = None
+    parallel_tool_calls: bool = True
     # Template control extensions (llama.cpp / vLLM style)
     chat_template_kwargs: dict | None = None
     add_generation_prompt: bool = True
@@ -351,8 +359,32 @@ def token_budget(prompt_len: int, requested: int | None) -> int:
     return budget
 
 
-def finish_reason(eos_reason: str | None) -> str:
-    return "length" if eos_reason == "max_new_tokens" else "stop"
+def finish_reason(eos_reason: str | None, tool_calls: bool = False) -> str:
+    if eos_reason == "max_new_tokens":
+        return "length"
+    return "tool_calls" if tool_calls else "stop"
+
+
+def template_caps(template: str) -> dict:
+    calls = "tool_call" in template
+    return {
+        "supports_tools": "tools" in template,
+        "supports_tool_calls": calls,
+        "supports_parallel_tool_calls": calls,
+        "supports_tool_responses": "tool_response" in template or "'tool'" in template or '"tool"' in template,
+    }
+
+
+def tools_active(req: "ChatCompletionRequest") -> list[dict] | None:
+    """The request's tools if the model may call them: tools given and tool_choice "auto"/unset.
+    "none" hides them from the template (llama.cpp does the same); a forced choice is refused,
+    since it would need constrained decoding to guarantee."""
+    choice = req.tool_choice
+    if not req.tools or choice == "none":
+        return None
+    if choice not in (None, "auto"):
+        raise HTTPException(400, f"tool_choice {choice!r} is not supported; use \"auto\" or \"none\"")
+    return req.tools
 
 
 def make_job(req: SamplingFields, ids: torch.Tensor, max_new: int,
@@ -535,8 +567,9 @@ def chat_prompt_ids(req: ChatCompletionRequest) -> tuple[torch.Tensor, list]:
     kwargs = dict(state.default_template_kwargs)
     if req.chat_template_kwargs:
         kwargs.update(req.chat_template_kwargs)
-    if req.tools:
-        kwargs["tools"] = req.tools
+    tools = tools_active(req)
+    if tools:
+        kwargs["tools"] = tools
 
     add_gen = req.add_generation_prompt
     if req.continue_final_message:
@@ -643,6 +676,14 @@ class ChatOutput:
         self.t_first = None
         # Content post-processors, each with feed(text) -> dict and flush() -> dict
         self.content_parsers: list = []
+        tools = tools_active(req)
+        self.tool_parser = ToolCallParser(tools, req.parallel_tool_calls) if tools else None
+        if self.tool_parser:
+            self.content_parsers.append(self.tool_parser)
+
+    @property
+    def made_tool_calls(self) -> bool:
+        return self.tool_parser is not None and self.tool_parser.made_calls
 
     def _delta(self, reasoning: str, content: str, final: bool) -> dict:
         delta = {"reasoning_content": reasoning} if reasoning else {}
@@ -788,6 +829,8 @@ async def props():
         "default_template_kwargs": state.default_template_kwargs,
         # llama.cpp field the WebUI gates attachments on (images need -vision)
         "modalities": {"vision": state.vision_model is not None, "audio": False, "video": False},
+        # llama.cpp-style template capabilities, read from the template text
+        "chat_template_caps": template_caps(str(getattr(hf_tok, "chat_template", None) or "")),
         # n-gram table mode (PLE models): "disk" (default), "ram" (-ngr), "ram_locked" (-ngl)
         "ngram_table": ("ram_locked" if state.ngram_lock else
                         "ram" if getattr(state.args, "ngram_ram", False) else "disk"),
@@ -882,7 +925,7 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
                 if watch.disconnected:
                     done = True
                     return
-                yield chunk({}, fin = finish_reason(final.get("eos_reason")),
+                yield chunk({}, fin = finish_reason(final.get("eos_reason"), out.made_tool_calls),
                             usage = usage_dict(final) if include_usage else None,
                             timings = timings_from_final(final, prompt_len) if body.timings_per_token else None)
                 yield "[DONE]"
@@ -911,10 +954,14 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
         message = {"role": "assistant", **acc, "content": acc.get("content", "")}
         if outs[i].splitter is not None:
             message["reasoning_content"] = acc.get("reasoning_content", "")
+        if acc.get("tool_calls"):
+            # Message form: no stream index, and null content when the answer is only calls
+            message["tool_calls"] = [{k: v for k, v in c.items() if k != "index"} for c in acc["tool_calls"]]
+            message["content"] = message["content"] or None
         choices.append({
             "index": i,
             "message": message,
-            "finish_reason": finish_reason(fin.get("eos_reason")),
+            "finish_reason": finish_reason(fin.get("eos_reason"), outs[i].made_tool_calls),
         })
         log_request("chat", fin)
     response = {

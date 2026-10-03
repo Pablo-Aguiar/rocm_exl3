@@ -91,8 +91,21 @@ def test_tool_fields_pass_through():
         {"role": "assistant", "content": None, "tool_calls": calls},
         {"role": "tool", "tool_call_id": "c1", "name": "f", "content": "42"},
     ])
-    assert msgs[0]["tool_calls"] == calls and msgs[0]["content"] == ""
+    assert msgs[0]["content"] == ""
+    assert msgs[0]["tool_calls"] == [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": {"x": 1}}}]
+    assert calls[0]["function"]["arguments"] == "{\"x\": 1}"      # request left untouched
     assert msgs[1] == {"role": "tool", "content": "42", "tool_call_id": "c1", "name": "f"}
+
+
+def test_tool_call_arguments_forms():
+    def args_of(a):
+        msgs, _ = normalize_messages([{"role": "assistant", "content": "",
+                                       "tool_calls": [{"function": {"name": "f", "arguments": a}}]}])
+        return msgs[0]["tool_calls"][0]["function"]["arguments"]
+    assert args_of({"y": 2}) == {"y": 2}
+    assert args_of("") == {} and args_of(None) == {}
+    raises_400(lambda: args_of("{not json"))
+    raises_400(lambda: args_of("[1, 2]"))
 
 
 def test_substitute_placeholders_in_order():

@@ -8,12 +8,14 @@ content stays a list of parts in the HF multimodal form ({"type": "text", "text"
 bytes are returned separately, in document order, for the vision tower.
 
 Only data: URLs are accepted (the llama.cpp WebUI sends base64 data URLs); fetching remote URLs
-from the server is out of scope. Fields the template reads for tool use (tool_calls,
-tool_call_id, name) pass through untouched.
+from the server is out of scope. Fields the template reads for tool use pass through
+(tool_call_id, name), and assistant tool_calls get their JSON-string arguments parsed into the
+mapping templates iterate.
 """
 
 import base64
 import binascii
+import json
 from typing import Any
 
 from fastapi import HTTPException
@@ -21,7 +23,7 @@ from fastapi import HTTPException
 from reasoning import split_reasoning
 
 # Keys copied verbatim from the request message to the template message
-PASSTHROUGH_KEYS = ("tool_calls", "tool_call_id", "name")
+PASSTHROUGH_KEYS = ("tool_call_id", "name")
 
 
 def _image_url(part: dict) -> str | None:
@@ -108,10 +110,35 @@ def template_message(m: dict, images: list[bytes]) -> dict:
             msg["reasoning_content"] = reasoning
     for key in PASSTHROUGH_KEYS:
         if key in m:
-            # TODO(etapa 1): tool_calls[].function.arguments arrives as a JSON string; the Qwen
-            # templates iterate it as a mapping (tool_call.arguments|items), so it must be parsed
             msg[key] = m[key]
+    if m.get("tool_calls"):
+        msg["tool_calls"] = template_tool_calls(m["tool_calls"])
     return msg
+
+
+def template_tool_calls(calls: Any) -> list[dict]:
+    """Assistant tool_calls as templates read them. OpenAI clients send function.arguments as a
+    JSON string; the templates iterate it as a mapping (Qwen: tool_call.arguments|items)."""
+    if not isinstance(calls, list):
+        raise HTTPException(400, "tool_calls must be a list")
+    out = []
+    for call in calls:
+        if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
+            raise HTTPException(400, "Each tool call needs a function object")
+        fn = dict(call["function"])
+        args = fn.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args) if args.strip() else {}
+            except json.JSONDecodeError:
+                raise HTTPException(400, f"tool call {fn.get('name')!r}: arguments is not valid JSON")
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            raise HTTPException(400, f"tool call {fn.get('name')!r}: arguments must be a JSON object")
+        fn["arguments"] = args
+        out.append({**call, "function": fn})
+    return out
 
 
 def normalize_messages(raw: list[dict]) -> tuple[list[dict], list[bytes]]:

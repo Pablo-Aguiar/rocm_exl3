@@ -108,9 +108,20 @@ in available RAM, because a locked table can never be given back. When the lock 
 
 - `POST /v1/chat/completions` — prompt is built with the **model's own chat
   template** (`tokenizer_config.json`, rendered by HF `apply_chat_template`).
-  Streaming and non-streaming, `n > 1` (non-streaming only), `stop`, `logit_bias`, `seed`, `tools`
-  (passed to the template), `chat_template_kwargs`, `continue_final_message`, images with `-vision`
+  Streaming and non-streaming, `n > 1` (non-streaming only), `stop`, `logit_bias`, `seed`, `tools`,
+  `chat_template_kwargs`, `continue_final_message`, images with `-vision`
   ([messages.py](messages.py) turns request messages into template messages).
+  Tool calling ([tool_calls.py](tool_calls.py)): `tools` go to the model's template and the
+  `<tool_call>` blocks the model writes come back as OpenAI `tool_calls` (complete calls in stream
+  deltas and in the message, `finish_reason: "tool_calls"`, `content: null` when the answer is only
+  calls). Both the Qwen3-Coder/Qwen3.5+ XML body (`<function=...><parameter=...>`, values converted
+  to the types the tool's JSON schema declares) and the Hermes JSON body are understood; a block that
+  does not parse is returned as content. History may carry assistant `tool_calls` (arguments as the
+  usual JSON string) and `tool` messages. `tool_choice`: `"auto"` (default) or `"none"` (tools are
+  not shown to the model); `"required"` and named functions return 400 (they would need constrained
+  decoding). `parallel_tool_calls: false` keeps only the first call. Use `reasoning_format: "auto"`
+  (or `-rf auto`) with tools so a model's thinking stays out of the content. `/props` reports
+  `chat_template_caps` (`supports_tools`, `supports_tool_calls`, ...).
   Reasoning with llama.cpp semantics ([reasoning.py](reasoning.py)): `reasoning_format`
   `"auto"` (or `"deepseek"`) returns `<think>` blocks as `reasoning_content` (stream deltas
   and message), whether the template opened the block (Qwen3.x) or the model did;
