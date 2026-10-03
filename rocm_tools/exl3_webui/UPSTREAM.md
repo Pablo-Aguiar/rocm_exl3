@@ -28,3 +28,4 @@ Ferramentas: registro, submenu Tools, aba Settings → Tools/Agentic e laço ag�
 ficam upstream; o `server.py` analisa as chamadas do modelo (`tool_calls`). Só a
 listagem de ferramentas de servidor (`fetchServerTools`) e a busca do diretório
 home por ela ficam desligadas, assim como os campos de MCP e de menções.
+O sandbox JavaScript e o nerdamer ficam upstream (desligados por padrão, como no llama.cpp).

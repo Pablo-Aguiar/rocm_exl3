@@ -76,9 +76,11 @@ Ferramentas funcionam como no llama.cpp: a UI envia as ferramentas habilitadas,
 o EXL3 devolve as chamadas do modelo em `tool_calls` e a UI as executa e continua
 a conversa (laço agêntico, até Settings → Agentic → Agentic turns). A primeira
 chamada de cada ferramenta pede permissão (Allow once / Always allow / Deny). Em
-**+ → Tools** e Settings → Tools liga-se ou desliga-se cada ferramenta. Disponíveis
-agora: as do navegador (`get_datetime`, `get_info`). Ferramentas de servidor
-(`/tools`, arquivos/shell) e MCP ainda não existem no EXL3.
+**+ → Tools** e Settings → Tools liga-se ou desliga-se cada ferramenta. Disponíveis:
+as do navegador, `get_datetime` e `get_info`, e, ligando Settings → Developer →
+JavaScript sandbox tool, `run_javascript` (Web Worker num iframe isolado, com tempo
+limite), opcionalmente com nerdamer para matemática simbólica (Symbolic math).
+Ferramentas de servidor (`/tools`, arquivos/shell) e MCP ainda não existem no EXL3.
 
 Imagens: com o servidor iniciado com `-vision`, a UI oferece anexar imagens
 (`/props` informa `modalities.vision`).

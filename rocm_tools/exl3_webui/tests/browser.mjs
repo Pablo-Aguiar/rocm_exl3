@@ -113,6 +113,20 @@ try {
  assert.equal(toolResult?.tool_call_id,'call_mock1');assert.ok(toolResult.content.length>0,'datetime result sent back');
  await expect(page.locator('body')).toContainText('Resultado da ferramenta recebido.');
  checks.push('agentic loop: tool call, permission prompt, browser tool, follow-up turn');
+ await page.getByRole('button',{name:'Settings',exact:true}).click();
+ await page.getByRole('button',{name:'Developer',exact:true}).click();
+ await page.getByLabel('JavaScript sandbox tool',{exact:true}).check();
+ await page.getByRole('button',{name:'Save settings',exact:true}).click();
+ await expect(page.getByRole('dialog')).toBeHidden();
+ const beforeSandbox=completions().length;
+ await send('Calcule 6*7 com JavaScript');
+ assert.ok(await expect.poll(()=>completions().length).toBe(beforeSandbox+1).then(()=>true));
+ assert.ok(completions().at(-1).body.tools.some(t=>t.function.name==='run_javascript'),'sandbox tool offered once enabled');
+ await page.getByRole('button',{name:'Allow once',exact:true}).click();
+ await expect.poll(()=>completions().length).toBe(beforeSandbox+2);await idle();
+ const sandboxResult=completions().at(-1).body.messages.find(m=>m.role==='tool'&&m.tool_call_id==='call_mock2');
+ assert.match(sandboxResult?.content??'',/42/);
+ checks.push('JavaScript sandbox tool enabled in settings and run in the browser');
  await page.screenshot({path:new URL('chat.png',output).pathname,fullPage:true});
  // Exercise mobile menu as well as desktop controls.
  await page.setViewportSize({width:390,height:844});

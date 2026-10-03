@@ -31,9 +31,12 @@ Qwen3.8-Flash-Next-exl3-3.05bpw_h5_ng5 (`-gs 18 -mcl 40 -mct 18 -cs 32768 -cq 8,
   ferramentas `tools`/`tool_choice`/`parallel_tool_calls` com histórico de `tool_calls`).
 - `python ../exl3_server/test_messages.py` 13/13, `test_tool_calls.py` 13/13,
   `test_reasoning.py` 8/8.
-- `tests/browser.mjs` (mock): 12/12, inclui o laço agêntico (chamada `get_datetime`, pedido de
-  permissão, ferramenta do navegador, segundo turno com o resultado) e nenhuma chamada a `/tools`.
+- `tests/browser.mjs` (mock): 13/13, inclui o laço agêntico (chamada `get_datetime`, pedido de
+  permissão, ferramenta do navegador, segundo turno com o resultado), o sandbox JavaScript ligado
+  nas configurações (`console.log(6*7)` → 42 volta ao modelo) e nenhuma chamada a `/tools`.
 - Modelo real pela UI: imagem anexada e descrita (círculo vermelho e quadrado azul); "Que dia
   e que horas são agora?" → `get_datetime` → Allow once → resposta com a hora retornada.
 - Modelo real pela API: chamada → resultado → resposta; duas chamadas paralelas em stream com
   argumentos tipados pelo schema; `tool_choice` `none` e `required` (400).
+- Modelo real pela UI, sandbox e nerdamer ligados: soma dos quadrados de 1 a 1000 por
+  `run_javascript` → 333833500; `nerdamer('diff(x^3*sin(x), x)')` → `3*sin(x)*x^2+cos(x)*x^3`.

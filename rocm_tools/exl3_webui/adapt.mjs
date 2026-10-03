@@ -70,8 +70,7 @@ const exl3Sampling = new Set(['temperature','top_k','top_p','min_p','xtc_probabi
   'max_tokens','repeat_last_n','repeat_penalty','presence_penalty','frequency_penalty',
   'dry_multiplier','dry_base','dry_allowed_length','dry_penalty_last_n']);
 const exl3Hidden = new Set<string>([
-  SETTINGS_KEYS.PRE_ENCODE_CONVERSATION, SETTINGS_KEYS.JS_SANDBOX_ENABLED,
-  SETTINGS_KEYS.SYMBOLIC_MATH_ENABLED, SETTINGS_KEYS.TITLE_GENERATION_USE_FIRST_LINE,
+  SETTINGS_KEYS.PRE_ENCODE_CONVERSATION, SETTINGS_KEYS.TITLE_GENERATION_USE_FIRST_LINE,
   SETTINGS_KEYS.TITLE_GENERATION_USE_LLM, SETTINGS_KEYS.TITLE_GENERATION_PROMPT,
   SETTINGS_KEYS.AUTO_MIC_ON_EMPTY, SETTINGS_KEYS.PDF_AS_IMAGE, SETTINGS_KEYS.MAX_IMAGE_RESOLUTION,
   // @-mentions and MCP need server tools / MCP clients, which EXL3 does not provide (yet)
@@ -96,7 +95,7 @@ for (const section of SETTINGS_REGISTRY) {
 }
 function getAllSettings(): SettingsEntry[] {`);
 // Persisted/imported settings cannot restore unsupported features.
-const fixed = "Object.assign(this.config, {mcpServers:'[]',jsSandboxEnabled:false,symbolicMathEnabled:false,preEncodeConversation:false,titleGenerationUseLLM:false,titleGenerationUseFirstLine:true});";
+const fixed = "Object.assign(this.config, {mcpServers:'[]',preEncodeConversation:false,titleGenerationUseLLM:false,titleGenerationUseFirstLine:true});";
 methods('src/lib/stores/settings/index.svelte.ts',{}, {saveConfig:fixed});
 // The first EXL3 build forced disableReasoningParsing on and persisted it; reset it once.
 const migrate = "if (localStorage.getItem('exl3.reasoningParsingMigrated') !== '1') { this.config.disableReasoningParsing = false; localStorage.setItem('exl3.reasoningParsingMigrated', '1'); }";
