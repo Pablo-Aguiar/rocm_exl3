@@ -40,10 +40,9 @@ replace(chat,"const message = errorData.error?.message || 'Unknown server error'
 // Tool registry and agentic loop stay upstream (browser tools; the EXL3 server parses tool calls).
 // EXL3 has no server tools (/tools), so the listing and the home lookup through it are skipped.
 methods('src/lib/stores/tools.svelte.ts',{fetchServerTools:'return;',resolveServerHome:'return null;'});
-methods('src/lib/stores/mcp/index.svelte.ts',{ensureInitialized:'return false;',runHealthChecksForServers:'return;',getServers:'return [];'});
 methods('src/lib/services/tools.service.ts', {list:'return [];',executeToolRaw:"throw new Error('Tools unavailable on EXL3');",executeTool:"throw new Error('Tools unavailable on EXL3');"});
-edit('src/lib/components/app/chat/ChatForm/ChatFormPickers/ChatFormPickers.svelte',s=>s.replace(/<ChatFormPickerMcpPrompts[\s\S]*?\/>/,'').replace(/<ChatFormPickerMention[\s\S]*?\/>/,''));
-replace('src/lib/constants/attachment-menu.constants.ts','Add files, prompts, tools or MCP Servers','Add files or system message');
+// @-mentions search the server's files through server tools, which EXL3 does not provide
+edit('src/lib/components/app/chat/ChatForm/ChatFormPickers/ChatFormPickers.svelte',s=>s.replace(/<ChatFormPickerMention[\s\S]*?\/>/,''));
 const add='src/lib/components/app/chat/ChatForm/ChatFormActions/ChatFormActionAdd/';
 // Upstream offers the reasoning effort menu on desktop only in router mode (model selector);
 // single-model EXL3 gets it next to the tools submenu, gated like the mobile sheet.
@@ -52,8 +51,6 @@ replace(dropdown,"import { ChatFormActionAddToolsSubmenu, McpLogo } from '$lib/c
   "import { ChatFormActionAddReasoningSubmenu, ChatFormActionAddToolsSubmenu, McpLogo } from '$lib/components/app';\n\timport { useReasoningMenu } from '$lib/hooks/use-reasoning-menu.svelte';");
 replace(dropdown,'</script>','\n\tconst exl3Reasoning = useReasoningMenu();\n</script>');
 replace(dropdown,'<ChatFormActionAddToolsSubmenu />','<ChatFormActionAddToolsSubmenu />\n\t\t\t{#if exl3Reasoning.modelSupportsThinking}\n\t\t\t\t<ChatFormActionAddReasoningSubmenu />\n\t\t\t{/if}');
-edit(dropdown,s=>s.replace(/\s*<DropdownMenu.Item\s+class="[^"]*"\s+onclick=\{chatFormActions.onMcpSettingsClick\}[\s\S]*?<\/DropdownMenu.Item>/,''));
-edit(add+'ChatFormActionAddSheet.svelte',s=>s.replace(/<button\b[^>]*onclick=\{[^}]*onMcpSettingsClick[^}]*\}[\s\S]*?<\/button>/g,''));
 // The EXL3 server returns reasoning_content, honors thinking_budget_tokens (effort menu) and
 // /v1/chat/completions/control (skip reasoning button) like llama.cpp, so those stay upstream.
 // Offline backend: the auxiliary answers 502 (503 would read as "Loading model" and hide the
@@ -73,9 +70,8 @@ const exl3Hidden = new Set<string>([
   SETTINGS_KEYS.PRE_ENCODE_CONVERSATION, SETTINGS_KEYS.TITLE_GENERATION_USE_FIRST_LINE,
   SETTINGS_KEYS.TITLE_GENERATION_USE_LLM, SETTINGS_KEYS.TITLE_GENERATION_PROMPT,
   SETTINGS_KEYS.AUTO_MIC_ON_EMPTY, SETTINGS_KEYS.PDF_AS_IMAGE, SETTINGS_KEYS.MAX_IMAGE_RESOLUTION,
-  // @-mentions and MCP need server tools / MCP clients, which EXL3 does not provide (yet)
-  SETTINGS_KEYS.SHOW_FULL_PATH_IN_MENTIONS, SETTINGS_KEYS.MENTION_SEARCH_MAX_DEPTH,
-  SETTINGS_KEYS.MCP_REQUEST_TIMEOUT_SECONDS
+  // @-mentions need server tools, which EXL3 does not provide
+  SETTINGS_KEYS.SHOW_FULL_PATH_IN_MENTIONS, SETTINGS_KEYS.MENTION_SEARCH_MAX_DEPTH
 ]);
 for (const section of SETTINGS_REGISTRY) {
   for (const field of section.settings) {
@@ -90,12 +86,11 @@ for (const section of SETTINGS_REGISTRY) {
     }
     if (field.key === SETTINGS_KEYS.MAX_TOKENS) field.help = 'Limite de saída. Vazio, zero ou -1 herda o limite do EXL3 e do contexto.';
     if (field.key === SETTINGS_KEYS.SHOW_RAW_OUTPUT_SWITCH) field.defaultValue = true;
-    if (field.key === SETTINGS_KEYS.MCP_SERVERS) field.defaultValue = '[]';
   }
 }
 function getAllSettings(): SettingsEntry[] {`);
 // Persisted/imported settings cannot restore unsupported features.
-const fixed = "Object.assign(this.config, {mcpServers:'[]',preEncodeConversation:false,titleGenerationUseLLM:false,titleGenerationUseFirstLine:true});";
+const fixed = "Object.assign(this.config, {preEncodeConversation:false,titleGenerationUseLLM:false,titleGenerationUseFirstLine:true});";
 methods('src/lib/stores/settings/index.svelte.ts',{}, {saveConfig:fixed});
 // The first EXL3 build forced disableReasoningParsing on and persisted it; reset it once.
 const migrate = "if (localStorage.getItem('exl3.reasoningParsingMigrated') !== '1') { this.config.disableReasoningParsing = false; localStorage.setItem('exl3.reasoningParsingMigrated', '1'); }";
@@ -106,7 +101,6 @@ export function usePwa() {
   return { needRefresh: writable(false), needRefreshByStorage: false,
     updateServiceWorker: async (_reloadPage?: boolean) => {} };
 }\n`);
-replace(add+'ChatFormActionAddSheet.svelte','Add files, system prompt or configure MCP servers','Add files or system prompt');
 // Branding remains attributable to llama.cpp.
 replace('src/routes/+layout.svelte','<svelte:head>', '<svelte:head>\n\t<title>EXL3 · llama.cpp WebUI</title>');
 console.log('EXL3 adaptations applied.');

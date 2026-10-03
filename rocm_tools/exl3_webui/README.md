@@ -27,6 +27,7 @@ O lançador nunca instala dependências nem recompila automaticamente.
 cd /path/to/rocm_exl3
 ./rocm_tools/exl3_webui/run.sh
 ./rocm_tools/exl3_webui/run.sh --backend http://127.0.0.1:OUTRA_PORTA --port 3954
+./rocm_tools/exl3_webui/run.sh --mcp-proxy   # habilita o proxy para servidores MCP sem CORS
 ```
 
 Inicie seu servidor EXL3 com o comando habitual. Abra a interface e converse.
@@ -80,7 +81,16 @@ chamada de cada ferramenta pede permissão (Allow once / Always allow / Deny). E
 as do navegador, `get_datetime` e `get_info`, e, ligando Settings → Developer →
 JavaScript sandbox tool, `run_javascript` (Web Worker num iframe isolado, com tempo
 limite), opcionalmente com nerdamer para matemática simbólica (Symbolic math).
-Ferramentas de servidor (`/tools`, arquivos/shell) e MCP ainda não existem no EXL3.
+Ferramentas de servidor (`/tools`, arquivos/shell) ainda não existem no EXL3.
+
+MCP: em **+ → MCP Servers** (ou Settings → Tools) adicione a URL de um servidor MCP
+remoto (Streamable HTTP, SSE ou WebSocket). O navegador conecta-se diretamente,
+então o servidor precisa liberar CORS. Para servidores sem CORS, inicie o auxiliar
+com `--mcp-proxy` e marque **Use proxy** no servidor: as requisições passam por
+`/cors-proxy` do auxiliar (como `--webui-mcp-proxy` do llama.cpp). O proxy só aceita
+GET/POST para `http(s)`, repassa apenas os cabeçalhos `x-llama-server-proxy-header-*`
+e recusa requisições de outra origem, para que páginas abertas no navegador não o
+usem para alcançar a rede local. Prompts MCP aparecem no seletor de prompts.
 
 Imagens: com o servidor iniciado com `-vision`, a UI oferece anexar imagens
 (`/props` informa `modalities.vision`).

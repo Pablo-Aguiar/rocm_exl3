@@ -32,6 +32,8 @@ export async function mockBackend() {
     const asks=re=>last?.role==='user' && re.test(JSON.stringify(last.content));
     const call=offered.has('get_datetime') && asks(/que horas/i) ? {id:'call_mock1',name:'get_datetime',arguments:'{}'}
       : offered.has('run_javascript') && asks(/calcule/i) ? {id:'call_mock2',name:'run_javascript',arguments:JSON.stringify({code:'console.log(6*7)'})}
+      : offered.has('soma') && asks(/some 2 e 3/i) ? {id:'call_mock3',name:'soma',arguments:JSON.stringify({a:2,b:3})}
+      : offered.has('multiplica') && asks(/multiplique 4 e 5/i) ? {id:'call_mock4',name:'multiplica',arguments:JSON.stringify({a:4,b:5})}
       : null;
     const raw=Buffer.from(call
       ? event({role:'assistant'})+event({tool_calls:[{index:0,id:call.id,type:'function',function:{name:call.name,arguments:call.arguments}}]})+event({},'tool_calls')+'data: [DONE]\n\n'

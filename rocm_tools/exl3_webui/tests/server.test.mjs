@@ -1,3 +1,4 @@
+import http from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp,writeFile,rm } from 'node:fs/promises';
@@ -6,10 +7,10 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createWebui,translate,sampling } from '../server.mjs';
 import { mockBackend,listen } from './mock.mjs';
-async function setup(t){
+async function setup(t,options={}){
  const mock=await mockBackend();const root=await mkdtemp(join(tmpdir(),'exl3-webui-test-'));
  await writeFile(join(root,'index.html'),'<h1>WebUI</h1>');
- const server=createWebui({backend:mock.url,root});const url=await listen(server);
+ const server=createWebui({backend:mock.url,root,...options});const url=await listen(server);
  t.after(async()=>{server.shutdown();mock.close();await rm(root,{recursive:true,force:true});});
  return {...mock,serverUi:server,urlUi:url};
 }
@@ -88,4 +89,34 @@ test('offline API, static fallback, reconnect, and disabled routes',async t=>{
 });
 test('auxiliary shutdown leaves backend available',async t=>{
  const f=await setup(t);f.serverUi.shutdown();assert.equal((await fetch(f.url+'/v1/models')).status,200);
+});
+test('MCP CORS proxy: off by default, same-origin only, explicit headers, streamed both ways',async t=>{
+ const off=await setup(t);
+ assert.equal((await fetch(off.urlUi+'/cors-proxy?url=http://127.0.0.1:1/')).status,403);
+ assert.equal((await (await fetch(off.urlUi+'/props')).json()).cors_proxy_enabled,false);
+ const seen=[];
+ const target=http.createServer(async(req,res)=>{
+  const chunks=[];for await(const c of req)chunks.push(c);
+  seen.push({method:req.method,url:req.url,headers:req.headers,body:Buffer.concat(chunks).toString()});
+  res.writeHead(201,{'content-type':'application/json','mcp-session-id':'s-1'});res.end('{"ok":true}');
+ });
+ const targetUrl=await listen(target);t.after(()=>target.close());
+ const f=await setup(t,{mcpProxy:true});
+ assert.equal((await (await fetch(f.urlUi+'/props')).json()).cors_proxy_enabled,true);
+ const proxied=u=>f.urlUi+'/cors-proxy?url='+encodeURIComponent(u);
+ let r=await fetch(proxied(targetUrl+'/mcp?x=1'),{method:'POST',body:'{"jsonrpc":"2.0"}',headers:{
+  'x-llama-server-proxy-header-content-type':'application/json','x-llama-server-proxy-header-authorization':'Bearer abc',
+  authorization:'Bearer exl3-key','x-other':'1'}});
+ assert.equal(r.status,201);assert.equal(r.headers.get('mcp-session-id'),'s-1');assert.deepEqual(await r.json(),{ok:true});
+ const got=seen.at(-1);
+ assert.equal(got.method,'POST');assert.equal(got.url,'/mcp?x=1');assert.equal(got.body,'{"jsonrpc":"2.0"}');
+ assert.equal(got.headers.authorization,'Bearer abc');assert.equal(got.headers['content-type'],'application/json');
+ assert.equal(got.headers['x-other'],undefined);
+ r=await fetch(proxied(targetUrl+'/'),{headers:{origin:'http://evil.example'}});assert.equal(r.status,403);
+ r=await fetch(proxied(targetUrl+'/'),{headers:{'sec-fetch-site':'same-site'}});assert.equal(r.status,403);
+ assert.equal((await fetch(proxied('file:///etc/passwd'))).status,400);
+ assert.equal((await fetch(proxied('http://u:p@127.0.0.1/'))).status,400);
+ assert.equal((await fetch(proxied(targetUrl+'/'),{method:'DELETE'})).status,405);
+ assert.equal((await fetch(proxied('http://127.0.0.1:1/'))).status,502);
+ assert.equal(seen.length,1,'rejected requests never reach the target');
 });

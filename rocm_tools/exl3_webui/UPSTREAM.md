@@ -12,7 +12,7 @@ compila a aplicação Svelte. Adaptações usam âncoras verificadas e AST TypeS
 uma revisão incompatível deve falhar, não produzir silenciosamente outra UI.
 Fontes, dependências e compilação ficam em `.cache/`, ignorado pelo Git.
 
-Adaptações: sem ferramentas de servidor (`/tools`), MCP, menções @ de arquivos,
+Adaptações: sem ferramentas de servidor (`/tools`), menções @ de arquivos,
 pré-preenchimento automático,
 geração automática de títulos, retomada/replay de streams ou service worker.
 Permanecem os componentes de chat, Markdown/código, IndexedDB, edição, regeneração,
@@ -27,5 +27,6 @@ JSON permite as extensões EXL3 aceitas, inclusive `chat_template_kwargs`.
 Ferramentas: registro, submenu Tools, aba Settings → Tools/Agentic e laço agêntico
 ficam upstream; o `server.py` analisa as chamadas do modelo (`tool_calls`). Só a
 listagem de ferramentas de servidor (`fetchServerTools`) e a busca do diretório
-home por ela ficam desligadas, assim como os campos de MCP e de menções.
+home por ela ficam desligadas, assim como os campos de menções. MCP fica upstream; o
+auxiliar implementa `/cors-proxy` (opcional, `--mcp-proxy`) e informa `cors_proxy_enabled`.
 O sandbox JavaScript e o nerdamer ficam upstream (desligados por padrão, como no llama.cpp).

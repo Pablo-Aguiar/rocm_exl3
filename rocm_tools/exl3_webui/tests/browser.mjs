@@ -3,9 +3,10 @@ import { expect } from '../.cache/ui/node_modules/@playwright/test/index.mjs';
 import assert from 'node:assert/strict';
 import { createWebui } from '../server.mjs';
 import { mockBackend,listen } from './mock.mjs';
+import { mcpServer } from './mcp-server.mjs';
 import { mkdir,writeFile } from 'node:fs/promises';
 const mock=await mockBackend();
-const server=createWebui({backend:mock.url});
+const server=createWebui({backend:mock.url,mcpProxy:true});
 const url=await listen(server);
 const output=new URL('../test-results/',import.meta.url);
 await mkdir(output,{recursive:true});
@@ -127,11 +128,37 @@ try {
  const sandboxResult=completions().at(-1).body.messages.find(m=>m.role==='tool'&&m.tool_call_id==='call_mock2');
  assert.match(sandboxResult?.content??'',/42/);
  checks.push('JavaScript sandbox tool enabled in settings and run in the browser');
+ // MCP: one server reachable directly (CORS), one only through the auxiliary's /cors-proxy
+ const direct=await mcpServer({name:'calc',tool:'soma',op:(a,b)=>a+b,cors:true});
+ const proxiedMcp=await mcpServer({name:'calc2',tool:'multiplica',op:(a,b)=>a*b,cors:false});
+ try{
+  const mcpContext=await browser.newContext();
+  await mcpContext.addInitScript(servers=>{const k='LlamaUi.config';const c=JSON.parse(localStorage.getItem(k)||'{}');
+   if(!c.mcpServers||c.mcpServers==='[]'){c.mcpServers=JSON.stringify(servers);localStorage.setItem(k,JSON.stringify(c));}},
+   [{id:'mcp-direct',name:'calc',url:direct.url,enabled:true},{id:'mcp-proxied',name:'calc2',url:proxiedMcp.url,enabled:true,useProxy:true}]);
+  const mcpPage=await mcpContext.newPage();mcpPage.on('pageerror',e=>errors.push(e.message));
+  await mcpPage.goto(url);await expect(mcpPage.locator('textarea')).toBeVisible();
+  for(const [question,id,expected] of [['Some 2 e 3','call_mock3','5'],['Multiplique 4 e 5','call_mock4','20']]){
+   const before=completions().length;
+   await mcpPage.locator('textarea').fill(question);await mcpPage.locator('textarea').press('Enter');
+   await mcpPage.getByRole('button',{name:'Allow once',exact:true}).click({timeout:20000});
+   await expect.poll(()=>completions().length).toBe(before+2);
+   await expect(mcpPage.getByRole('button',{name:'Send',exact:true})).toBeVisible();
+   const offered=completions().at(-1).body.tools.map(t=>t.function.name);
+   assert.ok(offered.includes('soma')&&offered.includes('multiplica'),`MCP tools offered: ${offered}`);
+   assert.equal(completions().at(-1).body.messages.find(m=>m.role==='tool'&&m.tool_call_id===id)?.content,expected);
+  }
+  assert.deepEqual(direct.state.calls,[{a:2,b:3}]);assert.deepEqual(proxiedMcp.state.calls,[{a:4,b:5}]);
+  assert.ok(direct.state.origins.some(o=>o&&o.startsWith('http://127.0.0.1:')),'direct server reached from the page');
+  assert.ok(proxiedMcp.state.origins.every(o=>o===null),'CORS-less server reached only through /cors-proxy');
+  await mcpContext.close();
+  checks.push('MCP tools: direct server (CORS) and CORS-less server through /cors-proxy');
+ }finally{direct.close();proxiedMcp.close();}
  await page.screenshot({path:new URL('chat.png',output).pathname,fullPage:true});
  // Exercise mobile menu as well as desktop controls.
  await page.setViewportSize({width:390,height:844});
- await page.getByRole('button',{name:'Add files or system message',exact:true}).last().click();
- await expect(page.locator('body')).not.toContainText('MCP Servers');
+ await page.getByRole('button',{name:'Add files, prompts, tools or MCP Servers',exact:true}).last().click();
+ await expect(page.locator('body')).toContainText('MCP Servers');
  await page.screenshot({path:new URL('mobile.png',output).pathname,fullPage:true});
  await page.keyboard.press('Escape');
  // Offline and auth use fresh tabs, preserving the same running helper.

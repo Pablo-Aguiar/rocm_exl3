@@ -25,13 +25,51 @@ export function translate(body) {
   if (Array.isArray(out.tools) && out.tools.length === 0) delete out.tools;
   return out;
 }
-export function propsForUi(p) {
+export function propsForUi(p, {mcpProxy=false}={}) {
   return {...p, role:'model', model_alias:p.model, modalities:{vision:!!p.modalities?.vision,audio:false,video:false},
     default_generation_settings:{...p.default_generation_settings,
       n_ctx:p.n_ctx ?? p.default_generation_settings?.n_ctx,
       params:p.default_generation_settings?.params ?? {}},
     ui_settings:{showRawOutputSwitch:true, preEncodeConversation:false, titleGenerationUseLLM:false},
-    cors_proxy_enabled:false};
+    cors_proxy_enabled:mcpProxy};
+}
+// llama.cpp's /cors-proxy (--webui-mcp-proxy): only headers carrying this prefix reach the target
+const PROXY_HEADER_PREFIX = 'x-llama-server-proxy-header-';
+const HOP_BY_HOP = new Set(['connection','keep-alive','proxy-authenticate','proxy-authorization','te','trailer',
+  'transfer-encoding','upgrade','content-length']);
+/** Forward a UI request to an MCP server the browser cannot reach directly (no CORS). Off unless
+ * --mcp-proxy; same-origin only, since any page open in the browser could otherwise use it to
+ * reach the local network. */
+function corsProxy(req, res, active) {
+  if (!['GET','POST'].includes(req.method)) return json(res,405,{error:{message:'Método não permitido'}});
+  const site = req.headers['sec-fetch-site'];
+  if ((req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) || (site && site !== 'same-origin' && site !== 'none'))
+    return json(res,403,{error:{message:'Origem não permitida'}});
+  let target;
+  try { target = new URL(new URL(req.url,'http://localhost').searchParams.get('url') ?? ''); }
+  catch { return json(res,400,{error:{message:'URL de destino inválida'}}); }
+  if (!['http:','https:'].includes(target.protocol)) return json(res,400,{error:{message:`Esquema não suportado: ${target.protocol}`}});
+  if (target.username || target.password) return json(res,400,{error:{message:'Credenciais na URL de destino não são suportadas'}});
+  const headers = {};
+  for (const [key, value] of Object.entries(req.headers))
+    if (key.startsWith(PROXY_HEADER_PREFIX) && key.length > PROXY_HEADER_PREFIX.length) headers[key.slice(PROXY_HEADER_PREFIX.length)] = value;
+  const outgoing = (target.protocol === 'https:' ? https:http).request(target, {method:req.method,headers}, incoming => {
+    const out = {};
+    for (const [key, value] of Object.entries(incoming.headers)) if (!HOP_BY_HOP.has(key)) out[key] = value;
+    res.writeHead(incoming.statusCode, {...out,'cache-control':'no-store','x-accel-buffering':'no'});
+    res.flushHeaders();
+    incoming.pipe(res);
+    incoming.on('error', () => res.destroy());
+    res.once('close', () => incoming.destroy());
+  });
+  active.add(outgoing);
+  outgoing.once('close', () => active.delete(outgoing));
+  res.once('close', () => outgoing.destroy());
+  outgoing.on('error', e => {
+    if (res.headersSent) res.destroy();
+    else json(res,502,{error:{message:`Falha ao conectar a ${target.origin}: ${e.message}`}});
+  });
+  if (req.method === 'POST') req.pipe(outgoing); else outgoing.end();
 }
 const mime = {'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css',
   '.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon',
@@ -42,7 +80,7 @@ function json(res, status, value) {
     res.end(JSON.stringify(value));
   }
 }
-export function createWebui({backend='http://127.0.0.1:3953', root=resolve(import.meta.dirname,'.cache/ui/dist')}={}) {
+export function createWebui({backend='http://127.0.0.1:3953', root=resolve(import.meta.dirname,'.cache/ui/dist'), mcpProxy=false}={}) {
   const upstream = new URL(backend);
   if (!['http:','https:'].includes(upstream.protocol) || upstream.username || upstream.password || upstream.search || upstream.hash) throw new Error('Backend HTTP(S) inválido');
   root = resolve(root);
@@ -88,7 +126,7 @@ export function createWebui({backend='http://127.0.0.1:3953', root=resolve(impor
           const chunks = []; let bytes = 0;
           incoming.on('data', c => { bytes += c.length; if (bytes > 8 * 1024 * 1024) incoming.destroy(new Error('Metadados excessivos')); else chunks.push(c); });
           incoming.on('end', () => {
-            try { json(res,200,propsForUi(JSON.parse(Buffer.concat(chunks).toString()))); }
+            try { json(res,200,propsForUi(JSON.parse(Buffer.concat(chunks).toString()),{mcpProxy})); }
             catch { json(res,502,{error:{message:'Resposta /props inválida do EXL3'}}); }
           });
         } else {
@@ -116,6 +154,10 @@ export function createWebui({backend='http://127.0.0.1:3953', root=resolve(impor
       outgoing.end(body);
       return;
     }
+    if (pathname === '/cors-proxy') {
+      if (!mcpProxy) return json(res,403,{error:{message:'Proxy MCP desativado; inicie o auxiliar com --mcp-proxy'}});
+      return corsProxy(req, res, active);
+    }
     if (!['GET','HEAD'].includes(req.method) || /^\/(v1|props|slots|tools|models|mcp|stream|completion|apply-template|tokenize|cors-proxy)(\/|$)/.test(pathname)) {
       return json(res,404,{error:{message:'Recurso indisponível nesta WebUI EXL3'}});
     }
@@ -138,14 +180,15 @@ export function createWebui({backend='http://127.0.0.1:3953', root=resolve(impor
   return server;
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const {values} = parseArgs({options:{backend:{type:'string',default:'http://127.0.0.1:3953'},port:{type:'string',default:'3954'},help:{type:'boolean'}}});
-  if (values.help) { console.log('run.sh [--backend http://127.0.0.1:3953] [--port 3954]'); process.exit(0); }
+  const {values} = parseArgs({options:{backend:{type:'string',default:'http://127.0.0.1:3953'},port:{type:'string',default:'3954'},
+    'mcp-proxy':{type:'boolean'},help:{type:'boolean'}}});
+  if (values.help) { console.log('run.sh [--backend http://127.0.0.1:3953] [--port 3954] [--mcp-proxy]'); process.exit(0); }
   const port = Number(values.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Porta inválida');
   const root = resolve(import.meta.dirname,'.cache/ui/dist');
   await stat(resolve(root,'index.html')).catch(() => { throw new Error('Execute prepare.sh antes de iniciar.'); });
-  const server = createWebui({backend:values.backend,root});
+  const server = createWebui({backend:values.backend,root,mcpProxy:!!values['mcp-proxy']});
   server.on('error',e=>{console.error(e.message);process.exitCode=1;});
-  server.listen(port,'127.0.0.1',()=>console.log(`WebUI EXL3: http://127.0.0.1:${port} → ${values.backend}`));
+  server.listen(port,'127.0.0.1',()=>console.log(`WebUI EXL3: http://127.0.0.1:${port} → ${values.backend}${values['mcp-proxy'] ? ' (proxy MCP ativo)' : ''}`));
   for (const signal of ['SIGINT','SIGTERM']) process.on(signal,()=>server.shutdown());
 }

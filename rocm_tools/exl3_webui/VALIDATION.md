@@ -27,16 +27,22 @@ Executada em 2026-10-02 com Qwen3.8-27B-exl3-SC_3.00bpw_H4_V4 (`-cs 65536 -cq 8 
 Qwen3.8-Flash-Next-exl3-3.05bpw_h5_ng5 (`-gs 18 -mcl 40 -mct 18 -cs 32768 -cq 8,8 -pcs 2048
 -mtp -ndt 2 -dds -vision`), RX 7900 XT, Chrome do sistema.
 
-- `node --test tests/server.test.mjs`: 9/9 (inclui `modalities.vision` repassado e campos de
-  ferramentas `tools`/`tool_choice`/`parallel_tool_calls` com histórico de `tool_calls`).
+- `node --test tests/server.test.mjs`: 10/10. Inclui `modalities.vision` repassado; campos de
+  ferramentas (`tools`, `tool_choice`, `parallel_tool_calls`) com histórico de `tool_calls`; e o
+  `/cors-proxy` do MCP (desligado por padrão, só mesma origem, só cabeçalhos com prefixo, POST e
+  cabeçalho de sessão repassados, destinos inválidos recusados).
 - `python ../exl3_server/test_messages.py` 13/13, `test_tool_calls.py` 13/13,
   `test_reasoning.py` 8/8.
-- `tests/browser.mjs` (mock): 13/13, inclui o laço agêntico (chamada `get_datetime`, pedido de
+- `tests/browser.mjs` (mock): 14/14. Inclui o laço agêntico (chamada `get_datetime`, pedido de
   permissão, ferramenta do navegador, segundo turno com o resultado), o sandbox JavaScript ligado
-  nas configurações (`console.log(6*7)` → 42 volta ao modelo) e nenhuma chamada a `/tools`.
+  nas configurações (`console.log(6*7)` → 42 volta ao modelo), MCP com um servidor direto (CORS)
+  e outro sem CORS pelo `/cors-proxy` (servidores de teste em `tests/mcp-server.mjs`) e nenhuma
+  chamada a `/tools`.
 - Modelo real pela UI: imagem anexada e descrita (círculo vermelho e quadrado azul); "Que dia
   e que horas são agora?" → `get_datetime` → Allow once → resposta com a hora retornada.
 - Modelo real pela API: chamada → resultado → resposta; duas chamadas paralelas em stream com
   argumentos tipados pelo schema; `tool_choice` `none` e `required` (400).
 - Modelo real pela UI, sandbox e nerdamer ligados: soma dos quadrados de 1 a 1000 por
   `run_javascript` → 333833500; `nerdamer('diff(x^3*sin(x), x)')` → `3*sin(x)*x^2+cos(x)*x^3`.
+- Modelo real pela UI com MCP: `soma(1234, 4321)` → 5555 (direto) e `multiplica(12, 34)` → 408
+  (pelo `/cors-proxy`); Settings → Tools lista Browser, calc e calc2.
