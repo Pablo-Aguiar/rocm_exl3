@@ -27,17 +27,19 @@ Executada em 2026-10-02 com Qwen3.8-27B-exl3-SC_3.00bpw_H4_V4 (`-cs 65536 -cq 8 
 Qwen3.8-Flash-Next-exl3-3.05bpw_h5_ng5 (`-gs 18 -mcl 40 -mct 18 -cs 32768 -cq 8,8 -pcs 2048
 -mtp -ndt 2 -dds -vision`), RX 7900 XT, Chrome do sistema.
 
-- `node --test tests/server.test.mjs`: 10/10. Inclui `modalities.vision` repassado; campos de
+- `node --test tests/server.test.mjs`: 11/11. Inclui `modalities.vision` repassado; campos de
   ferramentas (`tools`, `tool_choice`, `parallel_tool_calls`) com histórico de `tool_calls`; e o
   `/cors-proxy` do MCP (desligado por padrão, só mesma origem, só cabeçalhos com prefixo, POST e
-  cabeçalho de sessão repassados, destinos inválidos recusados).
+  cabeçalho de sessão repassados, destinos inválidos recusados) e a requisição acima de 64 MiB
+  lida até o fim antes do 413 (antes a conexão era cortada e a UI dizia "Unable to connect").
 - `python ../exl3_server/test_messages.py` 13/13, `test_tool_calls.py` 13/13,
   `test_reasoning.py` 8/8.
-- `tests/browser.mjs` (mock): 14/14. Inclui o laço agêntico (chamada `get_datetime`, pedido de
+- `tests/browser.mjs` (mock): 15/15. Inclui o laço agêntico (chamada `get_datetime`, pedido de
   permissão, ferramenta do navegador, segundo turno com o resultado), o sandbox JavaScript ligado
   nas configurações (`console.log(6*7)` → 42 volta ao modelo), MCP com um servidor direto (CORS)
-  e outro sem CORS pelo `/cors-proxy` (servidores de teste em `tests/mcp-server.mjs`) e nenhuma
-  chamada a `/tools`.
+  e outro sem CORS pelo `/cors-proxy` (servidores de teste em `tests/mcp-server.mjs`), a migração
+  única das configurações salvas (limite de imagem 2 MP gravado e mantido após recarregar) e uma
+  foto de 6 MP reduzida a 2 MP antes do envio, e nenhuma chamada a `/tools`.
 - Modelo real pela UI: imagem anexada e descrita (círculo vermelho e quadrado azul); "Que dia
   e que horas são agora?" → `get_datetime` → Allow once → resposta com a hora retornada.
 - Modelo real pela API: chamada → resultado → resposta; duas chamadas paralelas em stream com

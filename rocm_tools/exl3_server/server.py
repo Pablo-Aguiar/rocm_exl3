@@ -511,7 +511,7 @@ def image_embeddings(images: list[bytes]) -> list:
         return []
     if state.vision_model is None:
         raise HTTPException(400, "This server was started without -vision; images are not supported")
-    from PIL import Image
+    from PIL import Image, ImageOps
     embs, seen = [], set()
     for data in images:
         key = hashlib.sha256(data).hexdigest()
@@ -522,6 +522,8 @@ def image_embeddings(images: list[bytes]) -> list:
             try:
                 image = Image.open(io.BytesIO(data))
                 image.load()
+                # Phone photos store their rotation in EXIF; the encoder sees raw pixel order
+                image = ImageOps.exif_transpose(image)
             except Exception as e:
                 raise HTTPException(400, f"Could not decode image: {e}")
             t0 = time.time()

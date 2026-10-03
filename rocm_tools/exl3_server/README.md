@@ -72,7 +72,7 @@ without `-vision`. `/props` reports `"modalities": {"vision": true}` so the WebU
 
 - The encoder loads on the first GPU **before** the text model (~0.5 GiB of weights for Qwen3.8-Flash-Next; about
   1.1 GiB less free VRAM after the text model loads), so lower `-gs` if the text model no longer fits.
-- Images are resized to at most `-vmp` pixels (the checkpoint allows 16.7 MP, which for a phone photo means
+- Images are rotated upright from their EXIF orientation (phone photos) and resized to at most `-vmp` pixels (the checkpoint allows 16.7 MP, which for a phone photo means
   ~12k prompt tokens and a very large encoder pass); the log shows `image (W, H) -> (w, h): N tokens`.
 - Embeddings are cached per image (32, LRU), so a conversation that keeps an image in its history keeps reusing the
   prefix cache across turns instead of re-encoding it with fresh token ids.

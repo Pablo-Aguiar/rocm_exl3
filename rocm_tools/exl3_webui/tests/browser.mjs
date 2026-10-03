@@ -154,6 +154,29 @@ try {
   await mcpContext.close();
   checks.push('MCP tools: direct server (CORS) and CORS-less server through /cors-proxy');
  }finally{direct.close();proxiedMcp.close();}
+ // Stored settings from older builds are fixed once and stay fixed; big photos are capped
+ mock.state.vision=true;
+ const imgContext=await browser.newContext();const imgPage=await imgContext.newPage();
+ imgPage.on('pageerror',e=>errors.push(e.message));
+ await imgPage.goto(url);
+ await imgPage.evaluate(()=>{localStorage.setItem('LlamaUi.config',JSON.stringify({maxImageMPixels:0,disableReasoningParsing:true}));
+  localStorage.removeItem('exl3.imageCapMigrated');localStorage.removeItem('exl3.reasoningParsingMigrated');});
+ for(let i=0;i<2;i++){
+  await imgPage.reload();await expect(imgPage.locator('textarea')).toBeVisible();
+  const stored=await imgPage.evaluate(()=>JSON.parse(localStorage.getItem('LlamaUi.config')));
+  assert.equal(stored.maxImageMPixels,2);assert.equal(stored.disableReasoningParsing,false);
+ }
+ const photo=Buffer.from(await imgPage.evaluate(()=>{const c=document.createElement('canvas');c.width=3000;c.height=2000;
+  const x=c.getContext('2d');x.fillStyle='#c22';x.fillRect(0,0,3000,2000);return c.toDataURL('image/jpeg').split(',')[1];}),'base64');
+ await imgPage.locator('input[type=file]').first().setInputFiles({name:'foto.jpg',mimeType:'image/jpeg',buffer:photo});
+ const beforeImage=completions().length;
+ await imgPage.locator('textarea').fill('Descreva a foto');await imgPage.locator('textarea').press('Enter');
+ await expect.poll(()=>completions().length).toBe(beforeImage+1);
+ const sentImage=completions().at(-1).body.messages.at(-1).content.find(p=>p.type==='image_url').image_url.url;
+ const pixels=await imgPage.evaluate(u=>new Promise(r=>{const i=new Image();i.onload=()=>r(i.naturalWidth*i.naturalHeight);i.src=u;}),sentImage);
+ assert.ok(pixels<=2*1024*1024&&pixels>1.5e6,`photo capped to ~2 MP (got ${pixels} px)`);
+ await imgContext.close();mock.state.vision=undefined;
+ checks.push('stored settings migrated once and persisted; 6 MP photo capped to 2 MP before upload');
  await page.screenshot({path:new URL('chat.png',output).pathname,fullPage:true});
  // Exercise mobile menu as well as desktop controls.
  await page.setViewportSize({width:390,height:844});

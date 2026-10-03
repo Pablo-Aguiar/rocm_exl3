@@ -34,6 +34,7 @@ export function propsForUi(p, {mcpProxy=false}={}) {
     cors_proxy_enabled:mcpProxy};
 }
 // llama.cpp's /cors-proxy (--webui-mcp-proxy): only headers carrying this prefix reach the target
+const MAX_REQUEST_BYTES = 64 * 1024 * 1024;
 const PROXY_HEADER_PREFIX = 'x-llama-server-proxy-header-';
 const HOP_BY_HOP = new Set(['connection','keep-alive','proxy-authenticate','proxy-authorization','te','trailer',
   'transfer-encoding','upgrade','content-length']);
@@ -105,10 +106,14 @@ export function createWebui({backend='http://127.0.0.1:3953', root=resolve(impor
           const chunks = []; let size = 0;
           for await (const chunk of req) {
             size += chunk.length;
-            // Images travel as base64 data URLs and the whole history is resent each turn
-            if (size > 64 * 1024 * 1024) return json(res,413,{error:{message:'Requisição excede 64 MiB'}});
-            chunks.push(chunk);
+            // Images travel as base64 data URLs and the whole history is resent each turn. Past
+            // the limit keep reading (and dropping) the body: answering mid-upload resets the
+            // connection, which the browser reports as "Unable to connect to server"
+            if (size <= MAX_REQUEST_BYTES) chunks.push(chunk);
           }
+          if (size > MAX_REQUEST_BYTES) return json(res,413,{error:{message:
+            `Requisição de ${Math.round(size / 2 ** 20)} MiB excede ${MAX_REQUEST_BYTES / 2 ** 20} MiB. Reduza as imagens em `+
+            'Settings → General → Maximum image resolution (ou envie menos imagens por conversa).'}});
           const parsed = JSON.parse(Buffer.concat(chunks).toString());
           // Control requests only carry {id, action, model}: forwarded as received
           body = Buffer.from(JSON.stringify(isChat ? translate(parsed) : parsed));

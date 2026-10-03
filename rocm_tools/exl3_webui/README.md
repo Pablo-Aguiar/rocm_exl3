@@ -93,7 +93,10 @@ e recusa requisições de outra origem, para que páginas abertas no navegador n
 usem para alcançar a rede local. Prompts MCP aparecem no seletor de prompts.
 
 Imagens: com o servidor iniciado com `-vision`, a UI oferece anexar imagens
-(`/props` informa `modalities.vision`).
+(`/props` informa `modalities.vision`). Antes do envio, imagens acima de 2 MP são
+reduzidas no navegador (Settings → General → Maximum image resolution; 0 desativa),
+o que também aplica a rotação EXIF das fotos de celular. O histórico inteiro, com as
+imagens, é reenviado a cada turno, e o auxiliar recusa requisições acima de 64 MiB.
 
 O SSE passa sem alterações. Parar ou fechar/recarregar a página fecha a
 conexão upstream. Nenhuma geração é repetida automaticamente. Não há retomada de

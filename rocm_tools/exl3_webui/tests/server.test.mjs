@@ -120,3 +120,10 @@ test('MCP CORS proxy: off by default, same-origin only, explicit headers, stream
  assert.equal((await fetch(proxied('http://127.0.0.1:1/'))).status,502);
  assert.equal(seen.length,1,'rejected requests never reach the target');
 });
+test('oversized request: body read to the end, then a 413 that names the image setting',async t=>{
+ const f=await setup(t);
+ const r=await chat(f.urlUi,{messages:[{role:'user',content:'x'.repeat(65*1024*1024)}]});
+ assert.equal(r.status,413);
+ assert.match((await r.json()).error.message,/excede 64 MiB.*Maximum image resolution/s);
+ assert.equal(f.state.requests.filter(q=>q.path==='/v1/chat/completions').length,0,'never forwarded');
+});

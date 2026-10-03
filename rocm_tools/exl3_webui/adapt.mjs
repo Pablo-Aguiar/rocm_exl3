@@ -61,6 +61,7 @@ replace(server,'if (this.status === 503) {','if (this.status === 503 || this.sta
 // With EXL3 offline the start page's model fetch rejects unhandled; the banner already reports it
 replace('src/routes/(chat)/+page.svelte','chatStore.clearUIState();\n\n\t\tawait modelsStore.fetch();',
   "chatStore.clearUIState();\n\n\t\tawait modelsStore.fetch().catch((error) => console.error('Unable to load models:', error));");
+const EXL3_IMAGE_MP = 2;
 const settings='src/lib/constants/settings.constants.ts';
 replace(settings,'function getAllSettings(): SettingsEntry[] {',`
 const exl3Sampling = new Set(['temperature','top_k','top_p','min_p','xtc_probability','xtc_threshold',
@@ -69,7 +70,7 @@ const exl3Sampling = new Set(['temperature','top_k','top_p','min_p','xtc_probabi
 const exl3Hidden = new Set<string>([
   SETTINGS_KEYS.PRE_ENCODE_CONVERSATION, SETTINGS_KEYS.TITLE_GENERATION_USE_FIRST_LINE,
   SETTINGS_KEYS.TITLE_GENERATION_USE_LLM, SETTINGS_KEYS.TITLE_GENERATION_PROMPT,
-  SETTINGS_KEYS.AUTO_MIC_ON_EMPTY, SETTINGS_KEYS.PDF_AS_IMAGE, SETTINGS_KEYS.MAX_IMAGE_RESOLUTION,
+  SETTINGS_KEYS.AUTO_MIC_ON_EMPTY,
   // @-mentions need server tools, which EXL3 does not provide
   SETTINGS_KEYS.SHOW_FULL_PATH_IN_MENTIONS, SETTINGS_KEYS.MENTION_SEARCH_MAX_DEPTH
 ]);
@@ -86,14 +87,35 @@ for (const section of SETTINGS_REGISTRY) {
     }
     if (field.key === SETTINGS_KEYS.MAX_TOKENS) field.help = 'Limite de saída. Vazio, zero ou -1 herda o limite do EXL3 e do contexto.';
     if (field.key === SETTINGS_KEYS.SHOW_RAW_OUTPUT_SWITCH) field.defaultValue = true;
+    // Phone photos are ~12 MP and resent with the whole history every turn; the EXL3 server
+    // downscales to ~1 MP (-vmp) anyway. Capping also bakes the JPEG EXIF orientation in.
+    if (field.key === SETTINGS_KEYS.MAX_IMAGE_RESOLUTION) {
+      field.defaultValue = ${EXL3_IMAGE_MP};
+      field.help = 'Imagens maiores são reduzidas no navegador antes do envio (0 desativa). O servidor EXL3 reduz para -vmp (~1 MP por padrão) de qualquer forma; fotos inteiras deixam a requisição enorme.';
+    }
   }
 }
 function getAllSettings(): SettingsEntry[] {`);
 // Persisted/imported settings cannot restore unsupported features.
 const fixed = "Object.assign(this.config, {preEncodeConversation:false,titleGenerationUseLLM:false,titleGenerationUseFirstLine:true});";
 methods('src/lib/stores/settings/index.svelte.ts',{}, {saveConfig:fixed});
-// The first EXL3 build forced disableReasoningParsing on and persisted it; reset it once.
-const migrate = "if (localStorage.getItem('exl3.reasoningParsingMigrated') !== '1') { this.config.disableReasoningParsing = false; localStorage.setItem('exl3.reasoningParsingMigrated', '1'); }";
+// One-time fixes of stored settings, written back to storage (loadConfig never persists the
+// merged config, and saveConfig here would drop the user overrides loaded after this point):
+// the first EXL3 build forced disableReasoningParsing on; builds before vision left image
+// capping off (0), which lets a few phone photos exceed the auxiliary's request limit.
+const migrate = `{
+  const exl3Migrate = (flag: string, apply: (c: Record<string, unknown>) => void) => {
+    if (localStorage.getItem(flag) === '1') return;
+    apply(this.config as unknown as Record<string, unknown>);
+    try {
+      const stored = JSON.parse(localStorage.getItem('LlamaUi.config') || '{}');
+      if (Object.keys(stored).length) { apply(stored); localStorage.setItem('LlamaUi.config', JSON.stringify(stored)); }
+    } catch { /* unreadable stored config: the in-memory fix still applies */ }
+    localStorage.setItem(flag, '1');
+  };
+  exl3Migrate('exl3.reasoningParsingMigrated', (c) => { c.disableReasoningParsing = false; });
+  exl3Migrate('exl3.imageCapMigrated', (c) => { if (!Number(c.maxImageMPixels)) c.maxImageMPixels = ${EXL3_IMAGE_MP}; });
+}`;
 replace('src/lib/stores/settings/index.svelte.ts', '...savedVal\n\t\t};', '...savedVal\n\t\t};\n' + fixed + '\n' + migrate);
 // No offline service worker: each reload uses current metadata and assets.
 edit('src/lib/hooks/use-pwa.svelte.ts', () => `import { writable } from 'svelte/store';
