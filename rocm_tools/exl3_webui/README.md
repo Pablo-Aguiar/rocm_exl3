@@ -52,8 +52,9 @@ Settings → Developer → Custom JSON aceita, por exemplo:
 ```
 
 O template é aplicado exclusivamente pelo EXL3. O auxiliar mantém os campos
-aceitos por `ChatCompletionRequest`/`SamplingFields` do servidor atual, exceto
-ferramentas; campos exclusivos do llama.cpp são descartados. Extensões aceitas
+aceitos por `ChatCompletionRequest`/`SamplingFields` do servidor atual, inclusive
+`tools`, `tool_choice` e `parallel_tool_calls`; campos exclusivos do llama.cpp são
+descartados. Extensões aceitas
 incluem XTC, DRY, `logit_bias`, `banned_strings`, `decode_special_tokens` e
 `continue_final_message` (lista exata em `server.mjs`).
 
@@ -71,6 +72,17 @@ Settings → Developer permite desligar o parsing (saída bruta com `<think>`) o
 excluir o raciocínio do contexto. Isso requer o `server.py` deste repositório; o
 Qwen Code e outros clientes que não pedem `reasoning_format` recebem a saída de antes.
 
+Ferramentas funcionam como no llama.cpp: a UI envia as ferramentas habilitadas,
+o EXL3 devolve as chamadas do modelo em `tool_calls` e a UI as executa e continua
+a conversa (laço agêntico, até Settings → Agentic → Agentic turns). A primeira
+chamada de cada ferramenta pede permissão (Allow once / Always allow / Deny). Em
+**+ → Tools** e Settings → Tools liga-se ou desliga-se cada ferramenta. Disponíveis
+agora: as do navegador (`get_datetime`, `get_info`). Ferramentas de servidor
+(`/tools`, arquivos/shell) e MCP ainda não existem no EXL3.
+
+Imagens: com o servidor iniciado com `-vision`, a UI oferece anexar imagens
+(`/props` informa `modalities.vision`).
+
 O SSE passa sem alterações. Parar ou fechar/recarregar a página fecha a
 conexão upstream. Nenhuma geração é repetida automaticamente. Não há retomada de
 streams nem geração automática de títulos/pré-preenchimento.
@@ -83,6 +95,8 @@ Histórico e configurações ficam no armazenamento local do navegador, por orig
 ```bash
 node --test rocm_tools/exl3_webui/tests/server.test.mjs
 python rocm_tools/exl3_server/test_reasoning.py
+python rocm_tools/exl3_server/test_messages.py
+python rocm_tools/exl3_server/test_tool_calls.py
 # Navegador: use o Chrome do sistema (o download do Playwright pode travar)
 EXL3_TEST_CHROMIUM=/usr/bin/google-chrome-stable node rocm_tools/exl3_webui/tests/browser.mjs
 ```

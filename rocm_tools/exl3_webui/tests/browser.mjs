@@ -23,7 +23,8 @@ try {
  await expect(page.getByRole('button',{name:'Mock-A-EXL3',exact:true})).toBeVisible();
  await send('Teste de conversa');await expect(page.getByRole('button',{name:'Regenerate',exact:true})).toBeVisible();await idle();
  assert.equal(completions().length,1);
- assert.deepEqual(Object.keys(completions()[0].body).sort(),['messages','reasoning_format','stream','timings_per_token']);
+ assert.deepEqual(Object.keys(completions()[0].body).sort(),['messages','reasoning_format','stream','timings_per_token','tools']);
+ assert.ok(completions()[0].body.tools.some(t=>t.function.name==='get_datetime'),'browser tools offered to the model');
  assert.equal(completions()[0].body.reasoning_format,'auto');
  // Reasoning goes to the collapsible thinking block, never inline as tags
  await expect(page.locator('body')).not.toContainText('<think>');
@@ -102,6 +103,16 @@ try {
  assert.equal(completions().length,generationCount);
  assert.equal((await (await fetch(url+'/props')).json()).default_generation_settings.n_ctx,32768);
  checks.push('reload cancels stream, no generation retry, model/context switch without restarting helper');
+ const beforeTool=completions().length;
+ await send('Que horas são agora?');
+ await page.getByRole('button',{name:'Allow once',exact:true}).click();
+ await expect.poll(()=>completions().length).toBe(beforeTool+2);await idle();
+ const toolTurn=completions().at(-1).body;
+ assert.equal(toolTurn.messages.find(m=>m.role==='assistant'&&m.tool_calls)?.tool_calls[0].function.name,'get_datetime');
+ const toolResult=toolTurn.messages.find(m=>m.role==='tool');
+ assert.equal(toolResult?.tool_call_id,'call_mock1');assert.ok(toolResult.content.length>0,'datetime result sent back');
+ await expect(page.locator('body')).toContainText('Resultado da ferramenta recebido.');
+ checks.push('agentic loop: tool call, permission prompt, browser tool, follow-up turn');
  await page.screenshot({path:new URL('chat.png',output).pathname,fullPage:true});
  // Exercise mobile menu as well as desktop controls.
  await page.setViewportSize({width:390,height:844});

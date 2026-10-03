@@ -21,6 +21,11 @@ test('only defined supported fields, aliases, explicit zero and template kwargs'
  const history=[{role:'assistant',content:'4',reasoning_content:'2+2'}];
  assert.deepEqual(translate({messages:history,reasoning_format:'auto',thinking_budget_tokens:512,timings_per_token:true,return_progress:true}),
   {messages:history,reasoning_format:'auto',thinking_budget_tokens:512,timings_per_token:true});
+ // Tool calling fields the EXL3 server implements pass through, tool history included
+ const tools=[{type:'function',function:{name:'get_datetime',parameters:{type:'object',properties:{}}}}];
+ const toolHistory=[{role:'user',content:'Que horas são?'},{role:'assistant',content:'',tool_calls:[{id:'c1',type:'function',function:{name:'get_datetime',arguments:'{}'}}]},{role:'tool',tool_call_id:'c1',content:'12:00'}];
+ assert.deepEqual(translate({messages:toolHistory,tools,tool_choice:'auto',parallel_tool_calls:false}),
+  {messages:toolHistory,tools,tool_choice:'auto',parallel_tool_calls:false});
  for(const name of sampling)assert.equal(translate({messages:[],[name]:0})[name],0);
 });
 test('dynamic models, context, template; no synthetic sampling defaults',async t=>{

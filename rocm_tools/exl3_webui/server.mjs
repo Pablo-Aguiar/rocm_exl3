@@ -12,7 +12,8 @@ export const sampling = ['temperature','top_p','top_k','min_p','frequency_penalt
   'banned_strings','decode_special_tokens'];
 const accepted = new Set([...sampling, 'model','messages','max_tokens','max_completion_tokens','stream',
   'stream_options','stop','n','chat_template_kwargs','add_generation_prompt','continue_final_message',
-  'reasoning_format','thinking_budget_tokens','timings_per_token']);
+  'reasoning_format','thinking_budget_tokens','timings_per_token',
+  'tools','tool_choice','parallel_tool_calls']);
 export function translate(body) {
   if (!body || !Array.isArray(body.messages)) throw new Error('messages deve ser uma lista');
   const out = {};
@@ -21,6 +22,7 @@ export function translate(body) {
     if (accepted.has(mapped) && value !== null && value !== '' && value !== undefined) out[mapped] = value;
   }
   for (const key of ['max_tokens','max_completion_tokens']) if (out[key] <= 0) delete out[key];
+  if (Array.isArray(out.tools) && out.tools.length === 0) delete out.tools;
   return out;
 }
 export function propsForUi(p) {

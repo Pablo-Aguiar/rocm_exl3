@@ -37,20 +37,21 @@ methods(chat,{
 replace(chat,'if (!conversationId) break;',"if (!conversationId) throw new Error('Conexão interrompida antes do término da resposta.');");
 replace(chat,"const message = errorData.error?.message || 'Unknown server error';",`const detail = (errorData as unknown as { detail?: unknown }).detail;
       const message = errorData.error?.message || (typeof detail === 'string' ? detail : detail ? JSON.stringify(detail) : 'Unknown server error');`);
-methods('src/lib/stores/tools.svelte.ts',{initialize:'return;',fetchServerTools:'return;',resolveServerHome:'return null;',allTools:'return [];'});
+// Tool registry and agentic loop stay upstream (browser tools; the EXL3 server parses tool calls).
+// EXL3 has no server tools (/tools), so the listing and the home lookup through it are skipped.
+methods('src/lib/stores/tools.svelte.ts',{fetchServerTools:'return;',resolveServerHome:'return null;'});
 methods('src/lib/stores/mcp/index.svelte.ts',{ensureInitialized:'return false;',runHealthChecksForServers:'return;',getServers:'return [];'});
 methods('src/lib/services/tools.service.ts', {list:'return [];',executeToolRaw:"throw new Error('Tools unavailable on EXL3');",executeTool:"throw new Error('Tools unavailable on EXL3');"});
 edit('src/lib/components/app/chat/ChatForm/ChatFormPickers/ChatFormPickers.svelte',s=>s.replace(/<ChatFormPickerMcpPrompts[\s\S]*?\/>/,'').replace(/<ChatFormPickerMention[\s\S]*?\/>/,''));
 replace('src/lib/constants/attachment-menu.constants.ts','Add files, prompts, tools or MCP Servers','Add files or system message');
-// Remove tool affordances on desktop and mobile, leaving chat/file actions intact.
 const add='src/lib/components/app/chat/ChatForm/ChatFormActions/ChatFormActionAdd/';
 // Upstream offers the reasoning effort menu on desktop only in router mode (model selector);
-// single-model EXL3 gets it where the tools submenu was, gated like the mobile sheet.
+// single-model EXL3 gets it next to the tools submenu, gated like the mobile sheet.
 const dropdown=add+'ChatFormActionAddDropdown.svelte';
 replace(dropdown,"import { ChatFormActionAddToolsSubmenu, McpLogo } from '$lib/components/app';",
-  "import { ChatFormActionAddReasoningSubmenu, McpLogo } from '$lib/components/app';\n\timport { useReasoningMenu } from '$lib/hooks/use-reasoning-menu.svelte';");
+  "import { ChatFormActionAddReasoningSubmenu, ChatFormActionAddToolsSubmenu, McpLogo } from '$lib/components/app';\n\timport { useReasoningMenu } from '$lib/hooks/use-reasoning-menu.svelte';");
 replace(dropdown,'</script>','\n\tconst exl3Reasoning = useReasoningMenu();\n</script>');
-replace(dropdown,'<ChatFormActionAddToolsSubmenu />','{#if exl3Reasoning.modelSupportsThinking}\n\t\t\t\t<ChatFormActionAddReasoningSubmenu />\n\t\t\t{/if}');
+replace(dropdown,'<ChatFormActionAddToolsSubmenu />','<ChatFormActionAddToolsSubmenu />\n\t\t\t{#if exl3Reasoning.modelSupportsThinking}\n\t\t\t\t<ChatFormActionAddReasoningSubmenu />\n\t\t\t{/if}');
 edit(dropdown,s=>s.replace(/\s*<DropdownMenu.Item\s+class="[^"]*"\s+onclick=\{chatFormActions.onMcpSettingsClick\}[\s\S]*?<\/DropdownMenu.Item>/,''));
 edit(add+'ChatFormActionAddSheet.svelte',s=>s.replace(/<button\b[^>]*onclick=\{[^}]*onMcpSettingsClick[^}]*\}[\s\S]*?<\/button>/g,''));
 // The EXL3 server returns reasoning_content, honors thinking_budget_tokens (effort menu) and
@@ -73,8 +74,9 @@ const exl3Hidden = new Set<string>([
   SETTINGS_KEYS.SYMBOLIC_MATH_ENABLED, SETTINGS_KEYS.TITLE_GENERATION_USE_FIRST_LINE,
   SETTINGS_KEYS.TITLE_GENERATION_USE_LLM, SETTINGS_KEYS.TITLE_GENERATION_PROMPT,
   SETTINGS_KEYS.AUTO_MIC_ON_EMPTY, SETTINGS_KEYS.PDF_AS_IMAGE, SETTINGS_KEYS.MAX_IMAGE_RESOLUTION,
-  SETTINGS_KEYS.SHOW_AGENTIC_TURN_STATS, SETTINGS_KEYS.ALWAYS_SHOW_TOOL_CALL_CONTENT,
-  SETTINGS_KEYS.SHOW_FULL_PATH_IN_MENTIONS
+  // @-mentions and MCP need server tools / MCP clients, which EXL3 does not provide (yet)
+  SETTINGS_KEYS.SHOW_FULL_PATH_IN_MENTIONS, SETTINGS_KEYS.MENTION_SEARCH_MAX_DEPTH,
+  SETTINGS_KEYS.MCP_REQUEST_TIMEOUT_SECONDS
 ]);
 for (const section of SETTINGS_REGISTRY) {
   for (const field of section.settings) {
@@ -93,7 +95,6 @@ for (const section of SETTINGS_REGISTRY) {
   }
 }
 function getAllSettings(): SettingsEntry[] {`);
-replace(settings,'SETTINGS_REGISTRY.map(toSettingsSection)',"SETTINGS_REGISTRY.filter(s => s.slug !== 'tools' && s.slug !== 'agentic').map(toSettingsSection)");
 // Persisted/imported settings cannot restore unsupported features.
 const fixed = "Object.assign(this.config, {mcpServers:'[]',jsSandboxEnabled:false,symbolicMathEnabled:false,preEncodeConversation:false,titleGenerationUseLLM:false,titleGenerationUseFirstLine:true});";
 methods('src/lib/stores/settings/index.svelte.ts',{}, {saveConfig:fixed});

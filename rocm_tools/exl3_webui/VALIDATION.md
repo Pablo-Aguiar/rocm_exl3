@@ -21,3 +21,19 @@ Executada em 2026-10-02 com Qwen3.8-27B-exl3-SC_3.00bpw_H4_V4 (`-cs 65536 -cq 8 
   `auto` separa raciocínio e resposta; orçamento de 64 tokens encerra o raciocínio;
   `/apply-template` gera um único bloco `<think>` limpo para histórico bruto ou estruturado.
 - `npm run check`: 0 erros; `npm run build` concluído via `prepare.sh`.
+
+## Imagens e ferramentas (2026-10-03)
+
+Qwen3.8-Flash-Next-exl3-3.05bpw_h5_ng5 (`-gs 18 -mcl 40 -mct 18 -cs 32768 -cq 8,8 -pcs 2048
+-mtp -ndt 2 -dds -vision`), RX 7900 XT, Chrome do sistema.
+
+- `node --test tests/server.test.mjs`: 9/9 (inclui `modalities.vision` repassado e campos de
+  ferramentas `tools`/`tool_choice`/`parallel_tool_calls` com histórico de `tool_calls`).
+- `python ../exl3_server/test_messages.py` 13/13, `test_tool_calls.py` 13/13,
+  `test_reasoning.py` 8/8.
+- `tests/browser.mjs` (mock): 12/12, inclui o laço agêntico (chamada `get_datetime`, pedido de
+  permissão, ferramenta do navegador, segundo turno com o resultado) e nenhuma chamada a `/tools`.
+- Modelo real pela UI: imagem anexada e descrita (círculo vermelho e quadrado azul); "Que dia
+  e que horas são agora?" → `get_datetime` → Allow once → resposta com a hora retornada.
+- Modelo real pela API: chamada → resultado → resposta; duas chamadas paralelas em stream com
+  argumentos tipados pelo schema; `tool_choice` `none` e `required` (400).

@@ -26,7 +26,14 @@ export async function mockBackend() {
     let completed=false;
     res.on('close',()=>{if(!completed) state.cancelled++;});
     const event=(delta,finish_reason=null)=>`data: ${JSON.stringify({id:'mock-chat',object:'chat.completion.chunk',model:state.model,choices:[{index:0,delta,finish_reason}]})}\n\n`;
-    const raw=Buffer.from(event({role:'assistant'})+(parse?event({reasoning_content:thought}):'')+event({content:answer.slice(0,20)})+event({content:answer.slice(20)})+event({},'stop')+'data: [DONE]\n\n');
+    // Like exl3_server with tools: a time question gets a get_datetime call, a tool result an answer
+    const last=body.messages.at(-1);
+    const callsTool=(body.tools??[]).some(t=>t.function?.name==='get_datetime') && last?.role==='user' && /que horas/i.test(JSON.stringify(last.content));
+    const raw=Buffer.from(callsTool
+      ? event({role:'assistant'})+event({tool_calls:[{index:0,id:'call_mock1',type:'function',function:{name:'get_datetime',arguments:'{}'}}]})+event({},'tool_calls')+'data: [DONE]\n\n'
+      : last?.role==='tool'
+      ? event({role:'assistant'})+event({content:'Resultado da ferramenta recebido.'})+event({},'stop')+'data: [DONE]\n\n'
+      : event({role:'assistant'})+(parse?event({reasoning_content:thought}):'')+event({content:answer.slice(0,20)})+event({content:answer.slice(20)})+event({},'stop')+'data: [DONE]\n\n');
     state.raw=raw;
     if(state.slow) {
       for(let i=0;i<500&&!res.destroyed;i++){res.write(event({content:`Palavra ${i} `}));await delay(40);}
