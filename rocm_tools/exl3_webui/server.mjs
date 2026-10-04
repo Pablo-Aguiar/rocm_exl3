@@ -240,10 +240,11 @@ export function createWebui({backend='http://127.0.0.1:3953', root=resolve(impor
   server.shutdown = () => { for (const r of active) r.destroy(); server.closeAllConnections(); server.close(); };
   return server;
 }
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const USAGE = 'run.sh [--backend http://127.0.0.1:3953] [--port 3954] [--mcp-proxy] [--tools all|LISTA --tools-root DIR]';
+async function main() {
   const {values} = parseArgs({options:{backend:{type:'string',default:'http://127.0.0.1:3953'},port:{type:'string',default:'3954'},
     'mcp-proxy':{type:'boolean'},tools:{type:'string'},'tools-root':{type:'string'},help:{type:'boolean'}}});
-  if (values.help) { console.log('run.sh [--backend http://127.0.0.1:3953] [--port 3954] [--mcp-proxy] [--tools all|LISTA --tools-root DIR]'); process.exit(0); }
+  if (values.help) { console.log(USAGE); process.exit(0); }
   const port = Number(values.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Porta inválida');
   const root = resolve(import.meta.dirname,'.cache/ui/dist');
@@ -264,4 +265,14 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   server.on('error',e=>{console.error(e.message);process.exitCode=1;});
   server.listen(port,'127.0.0.1',()=>console.log(`WebUI EXL3: http://127.0.0.1:${port} → ${values.backend}${values['mcp-proxy'] ? ' (proxy MCP ativo)' : ''}`));
   for (const signal of ['SIGINT','SIGTERM']) process.on(signal,()=>server.shutdown());
+}
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // startup mistakes (bad flag, missing value, wrong directory) get a message, not a stack trace
+  main().catch(e => {
+    const flag = /'(--[\w-]+)/.exec(e.message)?.[1];
+    const message = e.code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' ? `faltou o valor de ${flag}`
+      : e.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' ? `opção desconhecida ${flag ?? ''}`.trim() : e.message;
+    console.error(`Erro: ${message}\nUso: ${USAGE}`);
+    process.exit(2);
+  });
 }
