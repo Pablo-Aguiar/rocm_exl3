@@ -240,13 +240,15 @@ export function createWebui({backend='http://127.0.0.1:3953', root=resolve(impor
   server.shutdown = () => { for (const r of active) r.destroy(); server.closeAllConnections(); server.close(); };
   return server;
 }
-const USAGE = 'run.sh [--backend http://127.0.0.1:3953] [--port 3954] [--mcp-proxy] [--tools all|LISTA --tools-root DIR]';
+const USAGE = 'run.sh [--backend http://127.0.0.1:3953] [--port 3954] [--mcp-proxy] [--tools all|LISTA --tools-root DIR] [--parent-pid PID]';
 async function main() {
   const {values} = parseArgs({options:{backend:{type:'string',default:'http://127.0.0.1:3953'},port:{type:'string',default:'3954'},
-    'mcp-proxy':{type:'boolean'},tools:{type:'string'},'tools-root':{type:'string'},help:{type:'boolean'}}});
+    'mcp-proxy':{type:'boolean'},tools:{type:'string'},'tools-root':{type:'string'},'parent-pid':{type:'string'},help:{type:'boolean'}}});
   if (values.help) { console.log(USAGE); process.exit(0); }
   const port = Number(values.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Porta inválida');
+  const parentPid = values['parent-pid'] === undefined ? null : Number(values['parent-pid']);
+  if (parentPid !== null && !(Number.isInteger(parentPid) && parentPid > 0)) throw new Error(`--parent-pid inválido: ${values['parent-pid']}`);
   const root = resolve(import.meta.dirname,'.cache/ui/dist');
   await stat(resolve(root,'index.html')).catch(() => { throw new Error('Execute prepare.sh antes de iniciar.'); });
   let tools = null;
@@ -262,9 +264,18 @@ async function main() {
       console.warn('AVISO: exec_shell_command roda comandos com as suas permissões e NÃO fica restrito à raiz.');
   }
   const server = createWebui({backend:values.backend,root,mcpProxy:!!values['mcp-proxy'],tools});
-  server.on('error',e=>{console.error(e.message);process.exitCode=1;});
+  // listen failures (port in use) end the process, watcher included, so a parent server sees the exit
+  server.on('error',e=>{console.error(e.message);process.exit(1);});
   server.listen(port,'127.0.0.1',()=>console.log(`WebUI EXL3: http://127.0.0.1:${port} → ${values.backend}${values['mcp-proxy'] ? ' (proxy MCP ativo)' : ''}`));
-  for (const signal of ['SIGINT','SIGTERM']) process.on(signal,()=>server.shutdown());
+  let watcher = null;
+  const stop = () => { clearInterval(watcher); server.shutdown(); };
+  for (const signal of ['SIGINT','SIGTERM']) process.on(signal,stop);
+  // Started by exl3_server: exit with it. Linux also gets PDEATHSIG from the parent; this covers
+  // the rest (other systems, a signal that never arrives)
+  if (parentPid !== null) watcher = setInterval(() => {
+    try { process.kill(parentPid, 0); }
+    catch (e) { if (e.code === 'ESRCH') { console.log('Servidor EXL3 encerrado; encerrando a WebUI.'); stop(); } }
+  }, 1000);
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   // startup mistakes (bad flag, missing value, wrong directory) get a message, not a stack trace

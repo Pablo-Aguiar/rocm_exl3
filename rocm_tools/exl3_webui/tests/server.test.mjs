@@ -5,6 +5,9 @@ import { mkdtemp,writeFile,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import net from 'node:net';
 import { createWebui,translate,sampling } from '../server.mjs';
 import { mockBackend,listen } from './mock.mjs';
 async function setup(t,options={}){
@@ -128,4 +131,38 @@ test('oversized request: body read to the end, then a 413 that names the image s
  assert.equal(r.status,413);
  assert.match((await r.json()).error.message,/excede 64 MiB.*Maximum image resolution/s);
  assert.equal(f.state.requests.filter(q=>q.path==='/v1/chat/completions').length,0,'never forwarded');
+});
+
+// Started by exl3_server (--parent-pid): the auxiliary exits when its parent process does
+const cli=new URL('../server.mjs',import.meta.url).pathname;
+const built=existsSync(new URL('../.cache/ui/dist/index.html',import.meta.url));
+const freePort=()=>new Promise(r=>{const s=net.createServer().listen(0,'127.0.0.1',()=>{const {port}=s.address();s.close(()=>r(port));});});
+test('--parent-pid: the WebUI exits when the parent process is gone',{skip:!built&&'prepare.sh not run'},async t=>{
+ const mock=await mockBackend();t.after(()=>mock.close());
+ const parent=spawn('sleep',['1.5']);
+ const port=await freePort();
+ const child=spawn(process.execPath,[cli,'--backend',mock.url,'--port',String(port),'--parent-pid',String(parent.pid)]);
+ t.after(()=>child.kill('SIGKILL'));
+ let out='';child.stdout.on('data',d=>out+=d);
+ const exited=new Promise(r=>child.on('exit',code=>r(code)));
+ for(let i=0;i<50&&!out.includes('WebUI EXL3:');i++)await delay(100);
+ assert.match(out,/WebUI EXL3: http:\/\/127\.0\.0\.1:\d+/);
+ assert.equal((await fetch(`http://127.0.0.1:${port}/props`)).status,200,'serving while the parent lives');
+ const code=await Promise.race([exited,delay(6000).then(()=>'still running')]);
+ assert.equal(code,0);
+ assert.match(out,/Servidor EXL3 encerrado/);
+});
+test('--parent-pid must be a positive integer',async()=>{
+ const child=spawn(process.execPath,[cli,'--parent-pid','abc','--port','1']);
+ let err='';child.stderr.on('data',d=>err+=d);
+ const code=await new Promise(r=>child.on('exit',r));
+ assert.equal(code,2);assert.match(err,/--parent-pid inválido: abc/);
+});
+test('--parent-pid: a port already in use still ends the process',{skip:!built&&'prepare.sh not run'},async t=>{
+ const busy=net.createServer().listen(0,'127.0.0.1');await new Promise(r=>busy.once('listening',r));t.after(()=>busy.close());
+ const child=spawn(process.execPath,[cli,'--port',String(busy.address().port),'--parent-pid',String(process.pid)]);
+ t.after(()=>child.kill('SIGKILL'));
+ let err='';child.stderr.on('data',d=>err+=d);
+ const code=await Promise.race([new Promise(r=>child.on('exit',r)),delay(5000).then(()=>'still running')]);
+ assert.equal(code,1);assert.match(err,/EADDRINUSE/);
 });
