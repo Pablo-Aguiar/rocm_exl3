@@ -114,10 +114,11 @@ e recusa requisições de outra origem, para que páginas abertas no navegador n
 usem para alcançar a rede local. Prompts MCP aparecem no seletor de prompts.
 
 Imagens: com o servidor iniciado com `-vision`, a UI oferece anexar imagens
-(`/props` informa `modalities.vision`). Antes do envio, imagens acima de 2 MP são
+(`/props` informa `modalities.vision`). Ao anexar, imagens acima de 2 MP são
 reduzidas no navegador (Settings → General → Maximum image resolution; 0 desativa),
-o que também aplica a rotação EXIF das fotos de celular. O histórico inteiro, com as
-imagens, é reenviado a cada turno, e o auxiliar recusa requisições acima de 64 MiB.
+o que também aplica a rotação EXIF das fotos de celular. O histórico guarda a versão
+reduzida, não o original. O histórico inteiro, com as imagens, é reenviado a cada
+turno, e o auxiliar recusa requisições acima de 64 MiB.
 
 O SSE passa sem alterações. Parar ou fechar/recarregar a página fecha a
 conexão upstream. Nenhuma geração é repetida automaticamente. Não há retomada de
@@ -125,6 +126,10 @@ streams nem geração automática de títulos/pré-preenchimento.
 
 Histórico e configurações ficam no armazenamento local do navegador, por origem
 (host/porta). Use Import/Export para transferir conversas ou antes de limpar dados.
+No primeiro anexo de imagem a UI pede armazenamento persistente (o Firefox pergunta;
+aceitar aumenta a cota e impede que o navegador apague conversas sozinho). Se a cota
+estourar, a UI avisa "Armazenamento do navegador cheio": apague conversas antigas com
+imagens.
 
 ## Verificação
 

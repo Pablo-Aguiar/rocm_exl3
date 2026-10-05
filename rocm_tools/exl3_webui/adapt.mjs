@@ -112,6 +112,66 @@ const migrate = `{
   exl3Migrate('exl3.imageCapMigrated', (c) => { if (!Number(c.maxImageMPixels)) c.maxImageMPixels = ${EXL3_IMAGE_MP}; });
 }`;
 replace('src/lib/stores/settings/index.svelte.ts', '...savedVal\n\t\t};', '...savedVal\n\t\t};\n' + fixed + '\n' + migrate);
+// Browser storage: the conversation history (IndexedDB) kept every photo as attached, so a few
+// dozen phone photos (7-13 MB each as base64) filled the origin's quota and every later save
+// failed with QuotaExceededError, shown as a server error. Store the photo capped like the
+// upload, ask once for persistent storage (higher quota, no eviction) and name the real cause.
+const extras='src/lib/utils/convert-files-to-extra.ts';
+replace(extras,"import { convertPDFToImage, convertPDFToText } from './pdf-processing';",
+  "import { capImageDataURLSize } from './cap-img-size';\nimport { convertPDFToImage, convertPDFToText } from './pdf-processing';");
+replace(extras,'export async function parseFilesToMessageExtras(',`let exl3PersistRequested = false;
+function exl3RequestPersistentStorage(): void {
+	if (exl3PersistRequested || !navigator.storage?.persist) return;
+	exl3PersistRequested = true;
+	navigator.storage.persisted().then((granted) => granted || navigator.storage.persist()).catch(() => {});
+}
+
+export async function parseFilesToMessageExtras(`);
+replace(extras,`				extras.push({
+					base64Url,
+					name: file.name,
+					size: file.size,
+					type: AttachmentType.IMAGE
+				});`,`				let size = file.size;
+				try {
+					const maxMegapixels = Number(settingsStore.getConfig(SETTINGS_KEYS.MAX_IMAGE_RESOLUTION)) || 0;
+					const capped = await capImageDataURLSize(base64Url, maxMegapixels);
+					if (capped !== base64Url) {
+						base64Url = capped;
+						size = Math.floor(((capped.length - capped.indexOf(',') - 1) * 3) / 4);
+					}
+				} catch (error) {
+					console.error('Failed to cap image for database storage:', error);
+				}
+				exl3RequestPersistentStorage();
+
+				extras.push({
+					base64Url,
+					name: file.name,
+					size,
+					type: AttachmentType.IMAGE
+				});`);
+const EXL3_QUOTA = 'Armazenamento do navegador cheio';
+methods('src/lib/stores/chat/index.svelte.ts',{},{showErrorDialog:`if (state && /QuotaExceeded|exceeded its quota|quota (has been )?exceeded/i.test(state.message))
+  state = { ...state, contextInfo: undefined, message: '${EXL3_QUOTA}: o navegador recusou salvar a conversa (' + state.message +
+    '). As imagens anexadas ocupam quase todo o espaço; apague conversas antigas com imagens e tente de novo.' };`});
+// A new chat's first write (the conversation record) ran outside the error handling: with the
+// store full the typed message vanished without a word
+replace('src/lib/stores/chat/index.svelte.ts','\t\tlet isNewConversation = false;\n\n\t\tif (!activeConv) {\n\t\t\tawait conversationsStore.createConversation();',`\t\tlet isNewConversation = false;\n\n\t\tif (!activeConv) {
+\t\t\ttry {
+\t\t\t\tawait conversationsStore.createConversation();
+\t\t\t} catch (error) {
+\t\t\t\tconsole.error('Failed to create conversation:', error);
+\t\t\t\tthis.showErrorDialog({ message: error instanceof Error ? error.message : String(error), type: ErrorDialogType.SERVER });
+\t\t\t\treturn;
+\t\t\t}`);
+const errorDialog='src/lib/components/app/dialogs/DialogChatError.svelte';
+replace(errorDialog,"const isTimeout = $derived(type === ErrorDialogType.TIMEOUT);",
+  "const isTimeout = $derived(type === ErrorDialogType.TIMEOUT);\n\tconst isStorage = $derived(message.startsWith('" + EXL3_QUOTA + "'));");
+replace(errorDialog,"const title = $derived(isTimeout ? 'TCP Timeout' : 'Server Error');",
+  "const title = $derived(isTimeout ? 'TCP Timeout' : isStorage ? 'Armazenamento cheio' : 'Server Error');");
+replace(errorDialog,"\t\t\t: 'The server responded with an error message. Review the details below.'",
+  "\t\t\t: isStorage\n\t\t\t\t? 'O navegador não conseguiu salvar a conversa. Veja os detalhes abaixo.'\n\t\t\t\t: 'The server responded with an error message. Review the details below.'");
 // No offline service worker: each reload uses current metadata and assets.
 edit('src/lib/hooks/use-pwa.svelte.ts', () => `import { writable } from 'svelte/store';
 export function usePwa() {

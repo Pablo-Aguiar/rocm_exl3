@@ -192,7 +192,10 @@ try {
  }finally{toolsServer.shutdown();await rm(toolsRoot,{recursive:true,force:true});}
  // Stored settings from older builds are fixed once and stay fixed; big photos are capped
  mock.state.vision=true;
- const imgContext=await browser.newContext();const imgPage=await imgContext.newPage();
+ const imgContext=await browser.newContext();
+ // Counts persistent-storage requests; resolves granted so a single request is expected
+ await imgContext.addInitScript(()=>{window.__persistCalls=0;if(navigator.storage)navigator.storage.persist=async()=>{window.__persistCalls++;return true;};});
+ const imgPage=await imgContext.newPage();
  imgPage.on('pageerror',e=>errors.push(e.message));
  await imgPage.goto(url);
  await imgPage.evaluate(()=>{localStorage.setItem('LlamaUi.config',JSON.stringify({maxImageMPixels:0,disableReasoningParsing:true}));
@@ -211,8 +214,29 @@ try {
  const sentImage=completions().at(-1).body.messages.at(-1).content.find(p=>p.type==='image_url').image_url.url;
  const pixels=await imgPage.evaluate(u=>new Promise(r=>{const i=new Image();i.onload=()=>r(i.naturalWidth*i.naturalHeight);i.src=u;}),sentImage);
  assert.ok(pixels<=2*1024*1024&&pixels>1.5e6,`photo capped to ~2 MP (got ${pixels} px)`);
- await imgContext.close();mock.state.vision=undefined;
- checks.push('stored settings migrated once and persisted; 6 MP photo capped to 2 MP before upload');
+ // The conversation history in IndexedDB keeps the capped photo, not the original
+ const storedImage=await imgPage.evaluate(()=>new Promise((r,j)=>{const o=indexedDB.open('LlamaUi');o.onerror=()=>j(o.error);
+  o.onsuccess=()=>{const q=o.result.transaction('messages').objectStore('messages').getAll();q.onerror=()=>j(q.error);
+   q.onsuccess=()=>{const e=q.result.flatMap(m=>m.extra||[]).find(x=>x.type==='IMAGE'||x.base64Url);r(e&&{url:e.base64Url,size:e.size});};};}));
+ assert.ok(storedImage,'image stored with the message');
+ const storedPixels=await imgPage.evaluate(u=>new Promise(r=>{const i=new Image();i.onload=()=>r(i.naturalWidth*i.naturalHeight);i.src=u;}),storedImage.url);
+ assert.ok(storedPixels<=2*1024*1024,`stored photo capped to 2 MP (got ${storedPixels} px)`);
+ assert.ok(storedImage.size<photo.length,`stored size reflects the capped photo (${storedImage.size} >= ${photo.length})`);
+ assert.equal(await imgPage.evaluate(()=>window.__persistCalls),1,'persistent storage requested once');
+ await imgContext.close();
+ // A full browser store (IndexedDB quota) is reported as such, in Portuguese, not as a server error
+ const quotaContext=await browser.newContext();const quotaPage=await quotaContext.newPage();
+ quotaPage.on('pageerror',e=>errors.push(e.message));
+ await quotaPage.goto(url);await expect(quotaPage.locator('textarea')).toBeVisible();
+ await quotaPage.evaluate(()=>{for(const m of ['add','put'])IDBObjectStore.prototype[m]=function(){
+  throw new DOMException('The current transaction exceeded its quota limitations.','QuotaExceededError');};});
+ await quotaPage.locator('textarea').fill('Olá');await quotaPage.locator('textarea').press('Enter');
+ const quotaDialog=quotaPage.getByRole('alertdialog');
+ await expect(quotaDialog).toContainText('Armazenamento do navegador cheio');
+ await expect(quotaDialog).toContainText('apague conversas antigas');
+ await expect(quotaDialog).not.toContainText('The server responded');
+ await quotaContext.close();mock.state.vision=undefined;
+ checks.push('stored settings migrated once and persisted; 6 MP photo capped to 2 MP before upload and in storage; persistent storage requested; full storage reported in Portuguese');
  await page.screenshot({path:new URL('chat.png',output).pathname,fullPage:true});
  // Exercise mobile menu as well as desktop controls.
  await page.setViewportSize({width:390,height:844});
