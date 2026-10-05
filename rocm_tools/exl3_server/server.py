@@ -811,6 +811,72 @@ async def collect_chat(out: ChatOutput, request: Request) -> tuple[dict, dict]:
 # App
 # ---------------------------------------------------------------------------
 
+WEBUI_DIR = Path(__file__).resolve().parents[1] / "exl3_webui"
+
+
+def _child_dies_with_parent():
+    """preexec_fn for the WebUI child: on Linux the kernel sends it SIGTERM when this process
+    dies, however it dies (abort on a GPU fault, os._exit, kill -9)."""
+    try:
+        import ctypes, signal
+        ctypes.CDLL("libc.so.6", use_errno = True).prctl(1, signal.SIGTERM)  # PR_SET_PDEATHSIG
+    except Exception:
+        pass   # the child's --parent-pid watcher still ends it
+
+
+def start_webui(args):
+    """Start the llama.cpp WebUI auxiliary (rocm_tools/exl3_webui/server.mjs) as a child that
+    lives and dies with this server, like llama-server's built-in UI. Returns the Popen, or None
+    when -no_webui is set or it cannot start (the server runs on either way)."""
+    import shutil, subprocess
+    if args.no_webui:
+        return None
+    node = shutil.which("node")
+    if node is None:
+        print(" !! WebUI not started: node not found in PATH (-no_webui silences this)", flush = True)
+        return None
+    if not (WEBUI_DIR / ".cache" / "ui" / "dist" / "index.html").exists():
+        print(f" !! WebUI not started: run {WEBUI_DIR / 'prepare.sh'} first (-no_webui silences this)", flush = True)
+        return None
+    host = "127.0.0.1" if args.host in ("", "0.0.0.0", "::") else args.host
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    cmd = [node, str(WEBUI_DIR / "server.mjs"), "--backend", f"http://{host}:{args.port}",
+           "--port", str(args.webui_port), "--parent-pid", str(os.getpid())]
+    if args.webui_mcp_proxy:
+        cmd.append("--mcp-proxy")
+    if args.webui_tools:
+        cmd += ["--tools", args.webui_tools]
+    if args.webui_tools_root:
+        cmd += ["--tools-root", args.webui_tools_root]
+    # Relative --tools-root paths are given from the directory the server was started in
+    env = dict(os.environ, EXL3_WEBUI_CALLER_CWD = os.getcwd())
+    try:
+        return subprocess.Popen(cmd, cwd = WEBUI_DIR, env = env,
+                                preexec_fn = _child_dies_with_parent if sys.platform == "linux" else None)
+    except OSError as e:
+        print(f" !! WebUI not started: {e}", flush = True)
+        return None
+
+
+async def watch_webui_start(proc, port: int):
+    """Report a WebUI that exited right away (port in use, bad -webui_* option)."""
+    await asyncio.sleep(1.5)
+    code = proc.poll()
+    if code is not None:
+        print(f" !! WebUI exited (code {code}); is port {port} in use? The API server keeps running.", flush = True)
+
+
+def stop_webui(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout = 3)
+    except Exception:
+        proc.kill()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # AsyncGenerator must be created inside a running event loop
@@ -835,8 +901,14 @@ async def lifespan(app: FastAPI):
         print(f" -- HIP graphs {'ON (EXL3_ROCM_HIP_GRAPHS=1)' if graphs else 'off (EXL3_ROCM_HIP_GRAPHS=1 turns them on)'}", flush = True)
     print(f" -- Server ready: http://{a.host}:{a.port} (model: {state.model_name}, "
           f"context: {state.context_length} tokens)", flush = True)
-    yield
-    await state.generator.close()
+    webui = start_webui(a)
+    if webui is not None:
+        asyncio.create_task(watch_webui_start(webui, a.webui_port))
+    try:
+        yield
+    finally:
+        stop_webui(webui)
+        await state.generator.close()
 
 app = FastAPI(title = "exl3_server", lifespan = lifespan)
 app.add_middleware(
@@ -1474,4 +1546,9 @@ if __name__ == "__main__":
     parser.add_argument("-dryln", "--dry_penalty_last_n", type = int, default = -1, help = "DRY scan range in tokens, -1 = whole context (default), 0 disables")
     parser.add_argument("-vision", "--vision", action = "store_true", help = "Load the model's vision encoder and accept images (image_url parts with base64 data: URLs) in chat messages. Loads before the text model, on the first GPU (~0.5 GiB of weights for Qwen3.8-Flash-Next, about 1.1 GiB less free VRAM in total), so lower -gs if the text model no longer fits")
     parser.add_argument("-vmp", "--vision_max_pixels", type = int, default = 1048576, help = "With -vision, resize images larger than this many pixels down to it before encoding (one prompt token per 32x32 pixels on Qwen-VL models), default: 1048576 (~1 MP, ~1024 tokens)")
+    parser.add_argument("-no_webui", "--no_webui", action = "store_true", help = "Do not start the llama.cpp WebUI. By default it starts once the model is loaded (rocm_tools/exl3_webui, needs node and prepare.sh) and stops with this server")
+    parser.add_argument("-webui_port", "--webui_port", type = int, default = 3954, help = "WebUI port, default: 3954")
+    parser.add_argument("-webui_tools", "--webui_tools", type = str, default = None, help = "WebUI server tools, as its --tools: \"all\" (files) or a list, e.g. all,exec_shell_command; needs -webui_tools_root")
+    parser.add_argument("-webui_tools_root", "--webui_tools_root", type = str, default = None, help = "Directory the WebUI server tools are confined to (its --tools-root)")
+    parser.add_argument("-webui_mcp_proxy", "--webui_mcp_proxy", action = "store_true", help = "Enable the WebUI's /cors-proxy for MCP servers without CORS (its --mcp-proxy)")
     main(parser.parse_args())

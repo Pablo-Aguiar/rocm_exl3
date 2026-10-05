@@ -62,6 +62,19 @@ Server flags:
 | `-ngl` | n-gram table (PLE models, e.g. Qwen3.8-Flash-Next) in RAM like `-ngr`, **and locked** there (`mlock`): never swapped out or reclaimed |
 | `-vision` | load the model's vision encoder and accept images in chat messages (see below) |
 | `-vmp N` | with `-vision`, downscale images above N pixels before encoding (default 1048576, ~1 MP, ~1024 prompt tokens on Qwen-VL models) |
+| `-no_webui` | do not start the llama.cpp WebUI (see below) |
+| `-webui_port N` | WebUI port (default 3954) |
+| `-webui_tools LIST` / `-webui_tools_root DIR` | WebUI server tools, as `run.sh --tools` / `--tools-root` (relative paths from the current directory) |
+| `-webui_mcp_proxy` | WebUI `/cors-proxy` for MCP servers without CORS (`run.sh --mcp-proxy`) |
+
+### WebUI
+
+Like llama-server, the server brings up the llama.cpp WebUI ([../exl3_webui](../exl3_webui)) itself: once the
+model is loaded it starts `server.mjs` as a child process on `-webui_port` (log line `WebUI EXL3:
+http://127.0.0.1:3954 → ...`), and the child ends with the server however it ends (Ctrl-C, SIGTERM, a crash or
+`kill -9`: Linux PDEATHSIG, plus a parent-pid check in the child). It needs `node` and a built UI
+(`prepare.sh`); without them, or with the port taken, the server prints a `!!` line and serves the API as usual.
+`-no_webui` turns it off; `run.sh` still runs the WebUI on its own (another backend, or detached from the server).
 
 ### Images (`-vision`)
 
