@@ -1,0 +1,103 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+A ROCm/RDNA fork of turboderp's ExLlamaV3 (tracking upstream **v1.5.3**; the fork is `CarouselAether/rocm_exl3`, remote `upstream`). The package is still `exllamav3`. Local work lives on topic branches (see "Branches" below): two library fixes, and `feat/exl3-server-webui`, which adds to the bundled OpenAI-compatible server (`rocm_tools/exl3_server/`) and a llama.cpp-WebUI front end for it (`rocm_tools/exl3_webui/`).
+
+The machine is a single AMD Radeon RX 7900 XT (gfx1100, 20 GB) using the ROCm 10 pip SDK in `.venv/` (Python 3.14, torch `+rocm10.0`, `hipcc` lives in `.venv/bin`).
+
+## The core constraint: the sibling rule
+
+**Do not edit upstream C++/CUDA sources.** All ROCm kernel work lives in `exllamav3/exllamav3_ext/rocm/` as `*_rdna.hip` "siblings" of the upstream files they replace. `setup.py`'s `HIPBuildExtension` drives `hipcc` directly on the pristine sources (no torch hipify):
+- `-include rocm/hip_compat.hip.h` injects the CUDA→HIP compat layer into every TU.
+- `-I rocm/cuda_shim` comes before torch's includes, so `<cuda_fp16.h>`, `<ATen/cuda/...>` and similar resolve to the HIP equivalents.
+- `ROCM_EXCLUDE` in `setup.py` drops the upstream originals that have siblings, plus `parallel/` (no tensor parallelism on ROCm) and the inline-PTX `quant/comp_units/`, which are replaced by `rocm/quant/comp_units_rdna/`.
+
+Python divergences follow the same idea. They are monkeypatches in `exllamav3/rocm_py/`, applied by `rocm_py.apply()` at the end of `exllamav3/__init__.py`, and do nothing when `torch.version.hip` is None. Each patch has an `EXL3_ROCM_*` off switch, listed in the module docstring of `rocm_py/__init__.py`. A patch that fails to apply must report `!! FAILED` rather than be swallowed. Any unavoidable edit to an upstream-owned `.py` must be logged in `rocm_patches/UPSTREAM_PY_CHANGES.md` with the reason, the change, and how to verify it. The README's "What this fork changes" lists the whole permitted diff surface against `v1.5.3`.
+
+Exception: branch `fix/reduce-lane0-store` edits upstream `exllamav3_ext/reduction.cuh`. It is a correctness fix (a block-reduce race) that upstream exllamav3 already carries.
+
+`exllamav3/exllamav3_ext/rocm/RDNA_NOTES.md` is the maintainer reference. It covers the switches table, WMMA operand order `(B, A, C)`, the 64 KB LDS budget, why each sibling differs from its upstream file, the HIP-graph gating, the upstream-sync procedure and the verification tool list. Kernel comments that say `see RDNA_NOTES "X"` point at a heading there. `exllamav3/exllamav3_ext/rocm/README.md` explains the shim and exclusion mechanics.
+
+## Branches
+
+- `main`: mirror of `upstream/main` (`CarouselAether/rocm_exl3`). Never commit to it; update with `git fetch upstream && git switch main && git merge --ff-only upstream/main`.
+- Topic branches start from `main`, one subject each, and stay independent of each other:
+  - `fix/reduce-lane0-store`: kernel block-reduce race (library);
+  - `fix/rocm-hip-graphs-default`: HIP graphs off by default (library, `graph_rdna.hip`, `rocm_py`, RDNA_NOTES);
+  - `feat/exl3-server-webui`: `rocm_tools/` only (server, WebUI) and this file.
+- `develop`: `main` plus a `merge --no-ff` of every topic branch. It is what gets built and run; never commit to it directly.
+- New work: `git switch -c feat/<subject> main` (or `fix/`), one commit per logical change with tests passing, then merge into `develop`. After `main` moves, rebase unpublished topic branches onto it (or merge `main` into published ones) and rebuild `develop`.
+- Remotes: `origin` is the private `Pablo-Aguiar/rocm_exl3`; `upstream` is fetch-only (its push URL is disabled).
+- Commit subjects: `component: summary` in English, as upstream does; the body says why.
+
+## Build
+
+```sh
+. .venv/bin/activate.fish            # shell is fish
+rocm_tools/build_rocm10.sh           # scrubs /opt/rocm from env, points ROCM_PATH/ROCM_HOME at the wheel SDK, pip install --no-build-isolation .
+rocm_tools/build_rocm10.sh -e        # editable install
+MAX_JOBS=8 PYTORCH_ROCM_ARCH=gfx1100 rocm_tools/build_rocm10.sh   # limit parallelism / pin arch
+```
+
+- `--no-build-isolation` is mandatory: the extension must compile against the torch that will run it.
+- The current venv has a **non-editable** install, with the package and `exllamav3_ext*.so` in site-packages. Scripts run as `python examples/x.py` or `python rocm_tools/.../x.py` import that installed copy, not the repo tree. After editing `exllamav3/**/*.py`, reinstall (or switch to `-e`) before testing through those scripts.
+- Fast compile check without a full build: `rocm_tools/hipcc_probe.sh <file.cu>` or `--all` (`GPU_ARCH=gfx1201` for other archs).
+- Build env: `EXL3_BACKEND=rocm|cuda`, `EXL3_RDNA_MOE_TILESIZE_K=16` (the first bisect step if fused MoE output looks wrong), `EXL3_SKIP_ROCM_VERSION_CHECK` (not advised).
+
+## Tests
+
+**Server and WebUI work (no GPU or model needed):**
+```sh
+python rocm_tools/exl3_server/test_tool_calls.py      # plain scripts, not pytest
+python rocm_tools/exl3_server/test_reasoning.py
+python rocm_tools/exl3_server/test_messages.py
+node --test rocm_tools/exl3_webui/tests/server.test.mjs rocm_tools/exl3_webui/tests/tools.test.mjs
+node --test --test-name-pattern '<regex>' rocm_tools/exl3_webui/tests/tools.test.mjs   # single test
+EXL3_TEST_CHROMIUM=/usr/bin/google-chrome-stable node rocm_tools/exl3_webui/tests/browser.mjs  # use system Chrome
+```
+
+**Library and kernels (`tests/`):**
+- Upstream tests hardcode `cuda:1` / `cuda:2`. Don't edit them; rewrite device strings in a scratch copy, as `bench/run_gates.sh` does.
+- Single test: `python -m pytest tests/test_sampler.py::<name> -q`.
+- Several `tests/test_*.py` are `main()` scripts that pytest reports as "no tests collected". Run those directly: `test_reconstruct_had.py`, `test_dsa_kernels.py`.
+- Known-broken or CUDA-only tests are listed in RDNA_NOTES "Test status on RDNA". A `TypeError: incompatible function arguments` there is upstream staleness, not a port bug.
+- Known flake: `test_dflash2.py::test_topk_cuda_matches_torch`.
+
+**Numerics verification for kernel changes:**
+- Same-arithmetic refactors are checked bit for bit: save on the old build, compare on the new (`rocm_tools/decode_bitwise.py` / `mgemv_bitwise.py` with `--save ref.pt` / `--compare ref.pt`).
+- Legitimate reorderings use `rocm_tools/decode_agree.py`.
+- Greedy decoding is not run-to-run deterministic on this port (split-K atomics). Don't compare outputs as strings.
+- Decode timing has ~5% run-to-run noise. Repeat measurements before trusting a gain under 5%.
+
+`bench/regress.sh` and `bench/run_gates.sh` source the upstream maintainer's `exlproject/` folder (`/home/carousel/Desktop/exlproject`: thermal guard, env, references). That folder doesn't exist on this machine, so those scripts won't run here unmodified. `bench/REGRESS.md` documents the tolerances.
+
+## Running
+
+```sh
+python rocm_tools/exl3_server/server.py -m ~/models/<model>-exl3 -cs 32768 -ngram 2 -dds   # :3953
+python rocm_tools/exl3_server/server.py -m <dir> -cs 32768 -mtp -ndt 2                       # MTP-head models
+rocm_tools/exl3_webui/run.sh [--backend URL] [--mcp-proxy] [--tools all --tools-root DIR]   # :3954
+python examples/chat.py -m <dir> -mode <prompt_mode>
+python convert.py -i <in> -o <out> -w <work> -b <bpw>     # untested on RDNA
+```
+
+Always pass `-cs`: the default cache size is the model's max context, which can be 256K–1M. Model and sampler flags come from `exllamav3.model_init.add_args`, shared with `examples/chat.py`. The README's Server section has the full flag table.
+
+## Server / WebUI architecture
+
+- **`exl3_server/server.py`**: a single-file FastAPI app built around one `Generator`.
+  - Request models (`SamplingFields` → `ChatCompletionRequest` / `CompletionRequest`) map to exllamav3 samplers and jobs (`make_sampler`, `make_job`). DRY sampling is in `dry_sampler.py`.
+  - The prompt is built with the model's own chat template. Message normalisation is in `messages.py`.
+  - `ChatOutput` post-processes streamed text: `reasoning.py` splits `<think>` into `reasoning_content` when `reasoning_format: "auto"`, and `tool_calls.py` is an incremental parser that turns tool-call blocks into OpenAI `tool_calls`.
+  - Endpoints: OpenAI `/v1/chat/completions` and `/v1/completions`, llama.cpp-native `/completion`, `/props`, `/tokenize`, `/apply-template`, and `/v1/chat/completions/control` (skip reasoning).
+  - The process exits with `os._exit` because of the known native teardown segfault after a model load (RDNA_NOTES "Teardown segfault").
+- **`exl3_webui/`**: a Node (>= 22) proxy with no runtime dependencies, which never loads models or touches the GPU.
+  - `prepare.sh` runs `git archive` on a **pinned** llama.cpp revision's `tools/ui` (from a local checkout, default `~/AI/llama.cpp`). It then applies `adapt.mjs` and builds into `.cache/ui/dist` (gitignored).
+  - `adapt.mjs` patches the upstream Svelte sources with anchor checks and TypeScript AST edits that fail loudly when an anchor goes missing. Keep that fail-fast style when adding adaptations, and record them in `UPSTREAM.md`.
+  - `server.mjs` serves the UI and proxies to the EXL3 server. Its `translate()` whitelists request fields: a new server-side field must be added both there and in the Python Pydantic models. It also serves `/cors-proxy` (with `--mcp-proxy`) and `/tools` (with `--tools`).
+  - `tools.mjs` implements llama-server's server tools, confined to `--tools-root`, except `exec_shell_command`, which must be named explicitly.
+  - `/tools` and `/cors-proxy` accept only same-origin requests from localhost.
+  - The WebUI docs (`README.md`, `UPSTREAM.md`, `VALIDATION.md`) and the user-facing strings it adds are in **Portuguese**. Keep that. Commit messages are in English and use a `component: summary` subject.
