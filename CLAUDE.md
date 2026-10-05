@@ -79,7 +79,8 @@ EXL3_TEST_CHROMIUM=/usr/bin/google-chrome-stable node rocm_tools/exl3_webui/test
 ```sh
 python rocm_tools/exl3_server/server.py -m ~/models/<model>-exl3 -cs 32768 -ngram 2 -dds   # :3953
 python rocm_tools/exl3_server/server.py -m <dir> -cs 32768 -mtp -ndt 2                       # MTP-head models
-rocm_tools/exl3_webui/run.sh [--backend URL] [--mcp-proxy] [--tools all --tools-root DIR]   # :3954
+python rocm_tools/exl3_server/server.py -m <dir> -cs 32768 -vision -webui_tools all -webui_tools_root ~/projetos   # also starts the WebUI on :3954 (-no_webui: don't)
+rocm_tools/exl3_webui/run.sh [--backend URL] [--mcp-proxy] [--tools all --tools-root DIR]   # WebUI on its own, :3954
 python examples/chat.py -m <dir> -mode <prompt_mode>
 python convert.py -i <in> -o <out> -w <work> -b <bpw>     # untested on RDNA
 ```

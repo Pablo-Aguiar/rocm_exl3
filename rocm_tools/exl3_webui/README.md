@@ -23,6 +23,20 @@ O lançador nunca instala dependências nem recompila automaticamente.
 
 ## Execução
 
+O jeito normal é deixar o servidor EXL3 subir a interface, como faz o llama-server: ao
+terminar de carregar o modelo, o `server.py` inicia o auxiliar na porta 3954 e o encerra
+quando ele mesmo fecha (Ctrl+C, falha ou `kill`). As opções passam pelo `server.py`:
+
+```bash
+python rocm_tools/exl3_server/server.py -m MODELO -cs 32768 -vision \
+    -webui_tools all -webui_tools_root ~/projetos   # opcional: ferramentas de servidor
+# -webui_port N, -webui_mcp_proxy; -no_webui não inicia a interface
+```
+
+Sem `node` ou sem `prepare.sh`, ou com a porta ocupada, o servidor avisa com uma linha
+`!!` e segue servindo a API. O `run.sh` continua disponível para usar a interface à
+parte (outro backend, ou sem atrelar ao servidor):
+
 ```bash
 cd /path/to/rocm_exl3
 ./rocm_tools/exl3_webui/run.sh
@@ -37,8 +51,8 @@ novamente, incluindo nome, contexto e template. Não há cadastro de modelos.
 O auxiliar permanece ativo durante a troca. Se o EXL3 estiver desligado, a página
 continua disponível e informa indisponibilidade; há nova tentativa de conexão.
 
-**Ctrl+C encerra somente o auxiliar.** O Qwen Code continua acessando diretamente
-3953. Não há serviço de inicialização automática.
+Com o `run.sh`, **Ctrl+C encerra somente o auxiliar**; o Qwen Code continua acessando
+diretamente a 3953.
 
 ## Parâmetros e autenticação
 
