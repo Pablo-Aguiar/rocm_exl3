@@ -87,7 +87,7 @@ passes the gate suite and matches ROCm 10 output (perplexity within 0.03%), but 
 - DeepSeek-V4-Flash decode is about 10% lower (about 17% with MTP);
 - Qwen 3.8 decode is unchanged.
 
-HIP graphs stay off below ROCm 7.14, but graphs on vs off measures flat on ROCm 10, so the gap is the older
+HIP graphs are off by default on both stacks, and graphs on vs off measures flat on ROCm 10, so the gap is the older
 compiler and runtime. The details are in `RDNA_NOTES.md`.
 
 You do **not** need FlashAttention. Upstream uses Triton paged attention, so the FA2 dependency that
@@ -199,10 +199,10 @@ changes were ported into every RDNA sibling and `rocm_py` hook whose original ch
 - **fp16-accumulate `hgemm`, int8 GEMV and the sm_120 quantizer specialisations are CUDA-only.** On RDNA,
   fp16-output and fp32-output GEMMs run on the fork's WMMA GEMM backend (tuned for gfx1151, with a gfx1100 table)
   or on hipBLAS. The fp32 accumulator is free on RDNA.
-- **HIP graph capture is gated on the HIP runtime.** Capture/replay corrupts BC decode across generator jobs and
-  can hang at capture on ROCm 7.2.x, so on runtimes older than 7.14 the BC step runs eagerly. On ROCm 7.14 / 10.x
-  graphs are on with no flag needed. `EXL3_ROCM_HIP_GRAPHS=1` / `=0` overrides the gate either way. On ROCm 10 the
-  speed difference is within noise.
+- **HIP graph capture is off by default.** Capture/replay corrupts BC decode across generator jobs and can hang at
+  capture on ROCm 7.2.x, and on ROCm 10 long serving faults on NULL reads after a few hundred thousand decode tokens
+  (RDNA_NOTES "HIP graphs"), so the BC step runs eagerly on every runtime. `EXL3_ROCM_HIP_GRAPHS=1` turns graphs on.
+  On ROCm 10 the speed difference is within noise.
 - **gfx11 WMMA fp32 accumulation is not IEEE-exact.** It is 8 sequential DOT2 steps with fixed-point accumulation,
   inherent to the silicon. Results match CUDA within normal tolerance, but not bit for bit. See `docs/RDNA_WMMA.md`.
 - **Quantization (`convert.py`) is built but not yet exercised on RDNA.** Convert on CUDA if you can. Reports welcome.

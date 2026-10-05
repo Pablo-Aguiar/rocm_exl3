@@ -76,7 +76,7 @@ import / load. Graph-captured kernels bake the switches in at capture time.
 | `EXL3_ROCM_WMMA_GEMM_CFG` / `_TRACE` | -- / 0 | pin one config / log one line per m > 8 call |
 | `EXL3_RDNA_HGEMM_NARROW_N` | 256 | narrow-N split-K hgemm limit (m <= 8); `0` disables |
 | `EXL3_RDNA_SMS_MULT` | 1 | multiplies the cooperative grid (experiment; `2` is refused for heavy shapes) |
-| `EXL3_ROCM_HIP_GRAPHS` | runtime gate | `1`/`0` forces HIP graph capture; default on for HIP >= 7.14, off below |
+| `EXL3_ROCM_HIP_GRAPHS` | off | `1` turns HIP graph capture/replay on (any runtime) |
 | `EXL3_NGRAM_LOCK_HEADROOM_GB` | 8 | memory headroom the `-ngl` n-gram lock keeps |
 | `EXL3_GDN_PROJ_FP32`, `EXL3_GDN_CONV_TOKEN_MAJOR` | upstream | upstream v1.5.3 GDN prefill numerics (`=1` / `=0` restore v1.5.0) |
 
@@ -717,13 +717,13 @@ Open: hc_apply fold into the next GatedResidual site; GDN launch fusion; vendore
 
 ## HIP graphs
 
-`graph.cu` is excluded on ROCm for `rocm/graph_rdna.hip`, which gates capture on the
-loaded runtime: `hipRuntimeGetVersion() >= 71400000` (7.14+) turns graphs ON; older
-runtimes run each BC step's `run_gr()` eagerly on the live stream (the path of each
-slot's first warmup). `EXL3_ROCM_HIP_GRAPHS=1/0` overrides (bisect handle); rocm_py
-reports the state in `describe()`. A 7.2.4 user never hits the 7.2.x capture hang; a
-ROCm 10 user gets graphs without a flag. `graph_rdna.hip` checks every node-update rc
-(rocm-systems PR #10714, kernarg-exhaustion stale packets): keep it that way.
+`graph.cu` is excluded on ROCm for `rocm/graph_rdna.hip`, which keeps capture off by
+default on every runtime: each BC step's `run_gr()` runs eagerly on the live stream
+(the path of each slot's first warmup). `EXL3_ROCM_HIP_GRAPHS=1` turns graphs on;
+rocm_py reports the state in `describe()`. (Until 2026-10 the default was ON for
+runtimes >= 7.14; see "Long serving with graphs ON" below for why it changed.)
+`graph_rdna.hip` checks every node-update rc (rocm-systems PR #10714,
+kernarg-exhaustion stale packets): keep it that way.
 
 **Proven vs suspected**, so nobody re-litigates the wrong part:
 - 7.2.x: intermittent capture stalls (same class as vLLM's ROCm 7.2.x capture hang;
@@ -737,6 +737,17 @@ ROCm 10 user gets graphs without a flag. `graph_rdna.hip` checks every node-upda
   multi-row patch sites), `chat_probe` token-identical to eager.
 - Graphs buy **nothing** in decode speed (flat on every model and runtime). An old
   "-15% decode without graphs" figure does not reproduce; treat it as stale.
+- **Long serving with graphs ON faults on ROCm 10 (HIP 7.15)** (observed 2026-10-04, RX 7900
+  XT gfx1100): exl3_server on Qwen3.8-27B (MTP and not) and Qwen3.8-Flash-Next died with
+  `Memory access fault ... address 0x1000`; the kernel log shows TCP reads of pages 0x0-0x2000
+  (a NULL base pointer). Reproduced with an HTTP stress client against exl3_server (2 users,
+  long generations, growing histories, regenerate/edit, cancel, thinking budget and
+  `constrain_output_now`, tool rounds) after 222k decode tokens with graphs on; the same load
+  ran 423k tokens clean with `EXL3_ROCM_HIP_GRAPHS=0`, at the same t/s. The faulting kernel is
+  not identified (faulthandler stops at the `receive_sample` sync); suspects are a replay that
+  patches a NULL/stale pointer or a capture taken late under allocator churn (file header of
+  `graph_rdna.hip`). The short validation in the bullet above does not cover this, so the
+  gate now defaults OFF on every runtime.
 
 **Dispatch-gap census** (why graphs are flat). `rocm_tools/gap_profile.py` (Kineto,
 1-token prompt): graphs collapse the host side as designed (53k `hipLaunchKernel` ->

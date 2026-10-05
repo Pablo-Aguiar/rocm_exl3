@@ -55,8 +55,8 @@
 // preserved; only hipGraph replay is dropped, along with capture hangs, by
 // construction.
 //
-// On runtimes >= 7.14 the gate below turns capture/replay back on by default;
-// EXL3_ROCM_HIP_GRAPHS=1 / =0 overrides it either way (bisect handle).
+// Capture/replay is off by default on every runtime; EXL3_ROCM_HIP_GRAPHS=1
+// turns it on (see the gate below).
 // =============================================================================
 
 #include <Python.h>
@@ -73,40 +73,22 @@
 
 //#define GRAPHDEBUG 1
 
-// ROCm sibling: HIP graph capture is gated on the HIP runtime that is actually
-// loaded into the process, not on a build-time constant, so one binary does the
-// right thing on both stacks this port supports:
+// ROCm sibling: HIP graph capture/replay is OFF by default on every runtime;
+// EXL3_ROCM_HIP_GRAPHS=1 turns it on.
 //
-//   runtime <  7.14  (system ROCm 7.2.x)   eager passthrough. Capture hangs and
-//                                          replays corrupt across jobs there; see
-//                                          the file header.
-//   runtime >= 7.14  (ROCm 7.14, 10.x)     capture/replay ON. Validated 2026-08-27
-//                                          on 7.14 and 2026-09-22 on 10.0 (HIP
-//                                          7.15): all graphpatch checks, ordering
-//                                          check 0/300, coherent generation.
-//
-// hipRuntimeGetVersion packs MAJOR*10^7 + MINOR*10^5 + PATCH. Measured: 7.2.4
-// reports 70253211, 7.14 reports 71460850, ROCm 10.0 (HIP 7.15) reports 71526333.
-//
-// EXL3_ROCM_HIP_GRAPHS=1 / =0 overrides the gate in either direction (bisect
-// handle); unset or empty means "decide from the runtime".
-#define EXL3_ROCM_GRAPHS_MIN_RUNTIME 71400000
-
+//   ROCm 7.2.x   capture hangs and replays corrupt across jobs; see the file header.
+//   ROCm 7.14 / 10.x (HIP 7.15)   short validation passes (graphpatch checks,
+//                ordering 0/300, coherent generation; 2026-08-27 / 2026-09-22), but
+//                long serving faults on NULL reads after ~200k decode tokens
+//                (2026-10-04, RDNA_NOTES "HIP graphs"). Graphs buy nothing in decode
+//                speed on ROCm, so eager passthrough is the safe default everywhere.
 static bool hip_graphs_enabled()
 {
     static int v = -1;
     if (v < 0)
     {
         const char* e = getenv("EXL3_ROCM_HIP_GRAPHS");
-        if (e && *e)
-        {
-            v = (*e == '1') ? 1 : 0;
-        }
-        else
-        {
-            int rt = 0;
-            v = (hipRuntimeGetVersion(&rt) == hipSuccess && rt >= EXL3_ROCM_GRAPHS_MIN_RUNTIME) ? 1 : 0;
-        }
+        v = (e && *e == '1') ? 1 : 0;
     }
     return v == 1;
 }
