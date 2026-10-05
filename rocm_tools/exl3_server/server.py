@@ -556,7 +556,14 @@ def image_placeholder() -> str:
     vision start/end tokens, which the embedding's own token string already contains, so the
     whole wrapped form is what the alias replaces."""
     cfg, pieces = state.config, state.tokenizer.id_to_piece
-    pad = pieces[cfg.image_token_id]
+    # Not every architecture's Config keeps it (Qwen3.5/3.8 dense reads only the vision start/end
+    # ids), but config.json has it for every Qwen-VL style checkpoint
+    image_token_id = getattr(cfg, "image_token_id", None)
+    if image_token_id is None:
+        image_token_id = cfg.read_cfg(int, "image_token_id", None)
+    if image_token_id is None:
+        raise HTTPException(500, "The checkpoint's config.json has no image_token_id")
+    pad = pieces[image_token_id]
     start, end = getattr(cfg, "vision_start_token_id", None), getattr(cfg, "vision_end_token_id", None)
     if start is not None and end is not None:
         return pieces[start] + pad + pieces[end]
