@@ -412,6 +412,9 @@ def make_job(req: SamplingFields, ids: torch.Tensor, max_new: int,
     )
 
 
+LIVE_TIMINGS_INTERVAL = 0.25   # seconds between timing-only chunks while nothing else streams
+
+
 class DisconnectWatch:
     """Cancels a job when the client goes away, polling request.is_disconnected() from a
     background task (TabbyAPI-style active poll: passive detection via send() failure or
@@ -690,14 +693,15 @@ class ChatOutput:
         self.budget = budget if self.splitter and budget is not None and budget >= 0 else None
         self.reasoning_ended = False
         self.reasoning_tokens = 0
-        self.emitted = {"reasoning_content": 0, "content": 0, "tool_calls": 0}
+        self.emitted = {"reasoning_content": 0, "content": 0}
         self.new_tokens = 0
         self.t_start = time.time()
         self.t_first = None
         # Content post-processors, each with feed(text) -> dict and flush() -> dict
         self.content_parsers: list = []
         tools = tools_active(req)
-        self.tool_parser = ToolCallParser(tools, req.parallel_tool_calls) if tools else None
+        # Streamed calls go out as they are written (id and name, then argument pieces)
+        self.tool_parser = ToolCallParser(tools, req.parallel_tool_calls, stream = bool(req.stream)) if tools else None
         if self.tool_parser:
             self.content_parsers.append(self.tool_parser)
 
@@ -710,8 +714,7 @@ class ChatOutput:
         for parser in self.content_parsers:
             out = parser.feed(content) if content else {}
             if final:
-                tail = parser.flush()
-                out = {**out, **tail, "content": out.get("content", "") + tail.get("content", "")}
+                out = merge_delta(out, parser.flush())
             content = out.pop("content", "")
             delta.update({k: v for k, v in out.items() if v})
         if content:
@@ -729,8 +732,8 @@ class ChatOutput:
                    else "never closed" if self.splitter.in_reasoning else "closed")
             parts.append(f"reasoning {self.reasoning_tokens} tokens ({how})")
         parts.append(f"content {self.emitted['content']} chars")
-        if self.emitted["tool_calls"]:
-            parts.append(f"{self.emitted['tool_calls']} tool call(s)")
+        if self.made_tool_calls:
+            parts.append(f"{self.tool_parser.calls} tool call(s)")
         return ", ".join(parts)
 
     def feed(self, r: dict) -> dict:
@@ -952,14 +955,19 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
                 state.running_chats[cmpl_id] = out
             try:
                 yield chunk({"role": "assistant", "content": ""})
+                last_sent = time.time()
                 async for r in job:
                     delta = out.feed(r)
                     if r.get("eos"):
                         final = r
                         done = True
                         merge_delta(delta, out.flush())
-                    if delta:
+                    # While output is held back (a typed tool argument, text that may open a
+                    # call) the live timings still go out a few times a second, so the client's
+                    # token counter keeps moving
+                    if delta or (body.timings_per_token and time.time() - last_sent >= LIVE_TIMINGS_INTERVAL):
                         yield chunk(delta, timings = out.live_timings() if body.timings_per_token else None)
+                        last_sent = time.time()
                 if watch.disconnected:
                     done = True
                     return

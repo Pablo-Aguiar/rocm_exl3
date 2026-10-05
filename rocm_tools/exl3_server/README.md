@@ -112,9 +112,12 @@ in available RAM, because a locked table can never be given back. When the lock 
   `chat_template_kwargs`, `continue_final_message`, images with `-vision`
   ([messages.py](messages.py) turns request messages into template messages).
   Tool calling ([tool_calls.py](tool_calls.py)): `tools` go to the model's template and the
-  `<tool_call>` blocks the model writes come back as OpenAI `tool_calls` (complete calls in stream
-  deltas and in the message, `finish_reason: "tool_calls"`, `content: null` when the answer is only
-  calls). Both the Qwen3-Coder/Qwen3.5+ XML body (`<function=...><parameter=...>`, values converted
+  `<tool_call>` blocks the model writes come back as OpenAI `tool_calls` (`finish_reason:
+  "tool_calls"`, `content: null` when the answer is only calls). Streamed XML calls go out as they
+  are written, like llama-server: id and name once `<function=...>` is complete, then the arguments
+  JSON in pieces (string values as generated, typed values when their `</parameter>` arrives); Hermes
+  JSON calls and non-streamed responses carry complete calls. With `timings_per_token`, live timings
+  also go out a few times a second while nothing else streams. Both the Qwen3-Coder/Qwen3.5+ XML body (`<function=...><parameter=...>`, values converted
   to the types the tool's JSON schema declares) and the Hermes JSON body are understood; a block that
   does not parse is returned as content. History may carry assistant `tool_calls` (arguments as the
   usual JSON string) and `tool` messages. `tool_choice`: `"auto"` (default) or `"none"` (tools are

@@ -39,6 +39,34 @@ def run(text: str, parallel: bool = True, pieces: list[int] | None = None) -> tu
     return content, [tuple(c) for c in json.loads(calls)]
 
 
+def run_stream(text: str, parallel: bool = True, pieces: list[int] | None = None) -> tuple[str, list]:
+    """Streaming mode: calls arrive as OpenAI deltas (id and name first, then argument pieces)
+    that a client merges by index, as the WebUI does. Checks every chunking merges to the same
+    calls and returns them like run()."""
+    results = set()
+    for size in pieces or range(1, len(text) + 1):
+        p = ToolCallParser(TOOLS, parallel, stream = True)
+        content, merged = "", {}
+        def take(d):
+            nonlocal content
+            content += d.get("content", "")
+            for e in d.get("tool_calls", []):
+                if e["index"] not in merged:
+                    assert e["id"].startswith("call_") and e["type"] == "function" and e["function"]["name"], e
+                    merged[e["index"]] = {"name": e["function"]["name"], "arguments": ""}
+                else:
+                    assert "id" not in e and "name" not in e["function"], e
+                merged[e["index"]]["arguments"] += e["function"].get("arguments", "")
+        for i in range(0, len(text), size):
+            take(p.feed(text[i:i + size]))
+        take(p.flush())
+        assert sorted(merged) == list(range(len(merged))), merged
+        results.add((content, json.dumps([(merged[i]["name"], json.loads(merged[i]["arguments"])) for i in sorted(merged)])))
+    assert len(results) == 1, f"chunking changed the result: {results}"
+    content, calls = results.pop()
+    return content, [tuple(c) for c in json.loads(calls)]
+
+
 XML_CALL = ("<tool_call>\n<function=get_weather>\n<parameter=city>\nLisboa\n</parameter>\n"
             "<parameter=days>\n3\n</parameter>\n</function>\n</tool_call>")
 
@@ -109,6 +137,57 @@ def test_unterminated_garbage_returned_as_content():
 
 def test_partial_tag_lookalike_is_text():
     assert run("a <tool_cal b") == ("a <tool_cal b", [])
+
+
+STREAM_CASES = [
+    "Olá, tudo bem?\n\nSim.",
+    XML_CALL,
+    "Vou verificar o tempo.\n\n" + XML_CALL,
+    XML_CALL + "\n<tool_call>\n<function=search>\n<parameter=query>\nchuva em Lisboa\n</parameter>\n</function>\n</tool_call>\n",
+    ("<tool_call>\n<function=get_weather>\n<parameter=metric>\nTrue\n</parameter>\n<parameter=coords>\n"
+     "{\"lat\": 38.7, \"lon\": -9.1}\n</parameter>\n<parameter=tags>\n[\"a\", \"b\"]\n</parameter>\n"
+     "<parameter=ratio>\nnull\n</parameter>\n<parameter=city>\n42\n</parameter>\n</function>\n</tool_call>"),
+    "<tool_call>\n<function=search>\n<parameter=query>\nlinha 1\n\n\"aspas\" \\ </param <tool_c\n\n</parameter>\n</function>\n</tool_call>",
+    "<tool_call>\n<function=other>\n<parameter=n>\n5\n</parameter>\n</function>\n</tool_call>",
+    "<tool_call>\n<function=search>\n</function>\n</tool_call>",
+    "<tool_call>\n{\"name\": \"search\", \"arguments\": {\"query\": \"exl3\"}}\n</tool_call>",
+    "Antes <tool_call>isto não é uma chamada</tool_call> depois",
+    "<tool_call>\n<function=search>\n<parameter=query>\nabc\n</parameter>\n</function>\n",
+    "x <tool_call>sem fim",
+    "a <tool_cal b",
+]
+
+
+def test_stream_matches_whole_calls():
+    for text in STREAM_CASES:
+        assert run_stream(text) == run(text), text
+
+
+def test_stream_parallel_false_keeps_first():
+    second = "<tool_call>\n<function=search>\n<parameter=query>\nx\n</parameter>\n</function>\n</tool_call>"
+    assert run_stream(XML_CALL + "\n" + second, parallel = False, pieces = [1, 7, 1000]) == \
+        ("", [("get_weather", {"city": "Lisboa", "days": 3})])
+
+
+def test_stream_shows_name_and_string_value_while_written():
+    """The name goes out with the header and a long string value goes out as it is written,
+    before its </parameter> and the </tool_call> arrive."""
+    p = ToolCallParser(TOOLS, stream = True)
+    first = p.feed("<tool_call>\n<function=search>\n")["tool_calls"]
+    assert first[0]["function"] == {"name": "search", "arguments": ""} and first[0]["index"] == 0
+    args = ""
+    for piece in ["<parameter=query>\n", "um ", "dois ", "três ", "quatro "]:
+        d = p.feed(piece)
+        args += "".join(e["function"]["arguments"] for e in d.get("tool_calls", []))
+    assert args.startswith('{"query": "um dois tr'), args
+    p.feed("\n</parameter>\n</function>\n</tool_call>")
+    assert p.made_calls
+
+
+def test_stream_unterminated_string_value_closed_at_eos():
+    """A value cut by EOS (max_tokens) mid-parameter still yields valid JSON arguments."""
+    content, calls = run_stream("<tool_call>\n<function=search>\n<parameter=query>\nmeio", pieces = [1, 3, 1000])
+    assert content == "" and calls == [("search", {"query": "meio"})]
 
 
 if __name__ == "__main__":
