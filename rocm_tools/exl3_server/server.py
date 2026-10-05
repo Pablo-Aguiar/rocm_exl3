@@ -11,6 +11,8 @@ Endpoints:
     GET  /v1/models               OpenAI model list
     POST /v1/chat/completions     OpenAI chat API; prompt built with the model's
                                   own HF chat template (tokenizer_config.json)
+    POST /v1/chat/completions/control
+                                  end a running completion's reasoning (llama.cpp WebUI)
     POST /v1/completions          OpenAI text-completion API; the prompt is used
                                   verbatim (special tokens encoded), so clients
                                   like SillyTavern in Text Completion mode can
@@ -19,6 +21,11 @@ Endpoints:
     POST /detokenize              {"tokens": [...]} -> {"content": str}
 
 Streaming uses standard OpenAI SSE chunks, terminated with "data: [DONE]".
+
+Reasoning (llama.cpp semantics, see reasoning.py): with reasoning_format "none" (the default,
+-rf/--reasoning_format or per request) <think> output stays in the content. Any other value
+returns it as reasoning_content, honors thinking_budget_tokens, and assistant history may carry
+reasoning_content back. timings_per_token adds llama.cpp-style "timings" to chat chunks.
 """
 
 import sys, os
@@ -76,8 +83,12 @@ from exllamav3.generator.sampler import (
     SS_Temperature, SS_MinP, SS_TopK, SS_TopP, SS_XTC, SS_AdaptiveP, SS_Sample,
 )
 from dry_sampler import SS_DRY, breaker_token_ids
+from reasoning import CLOSE_TAG, OPEN_TAG, ReasoningSplitter, split_reasoning
 
 DEFAULT_DRY_BREAKERS = ("\n", ":", "\"", "*")
+
+# Injected when a thinking budget runs out (llama.cpp ends the block the same way)
+REASONING_BUDGET_END = f"\n{CLOSE_TAG}\n\n"
 
 
 # ---------------------------------------------------------------------------
@@ -99,6 +110,7 @@ class ServerState:
     has_chat_template: bool = False
     default_template_kwargs: dict = {}
     ngram_lock: dict | None = None          # -ngl report (exllamav3/rocm_py/ngram_lock.py)
+    running_chats: dict = {}                # completion id -> ChatOutput, for /v1/chat/completions/control
     lock = None  # asyncio.Lock for load-time init
 
 state = ServerState()
@@ -146,6 +158,11 @@ class ChatCompletionRequest(SamplingFields):
     chat_template_kwargs: dict | None = None
     add_generation_prompt: bool = True
     continue_final_message: bool = False
+    # llama.cpp reasoning extensions: "none" keeps <think> in the content, anything else
+    # ("auto", "deepseek") splits it into reasoning_content; None means the -rf default
+    reasoning_format: str | None = None
+    thinking_budget_tokens: int | None = None
+    timings_per_token: bool = False
 
 class CompletionRequest(SamplingFields):
     model: str | None = None
@@ -189,6 +206,12 @@ class NativeCompletionRequest(BaseModel):
     cache_prompt: bool = True   # accepted for compatibility; exl3 dedups prefix pages anyway
     add_bos: bool = True
     parse_special: bool = True
+
+class ControlRequest(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+    id: str = ""
+    action: str = ""
+
 
 class ApplyTemplateRequest(BaseModel):
     model_config = ConfigDict(extra = "ignore")
@@ -450,6 +473,21 @@ def flatten_content(content: Any) -> str:
     return str(content)
 
 
+def template_message(m: dict) -> dict:
+    """One request message as the chat template sees it. Assistant reasoning goes to the
+    reasoning_content field templates read (Qwen3.x renders it inside <think>); clients that
+    store the raw output send it inline, so a </think> in the content is split out the same way."""
+    role = m.get("role", "user")
+    msg = {"role": role, "content": flatten_content(m.get("content"))}
+    if role == "assistant":
+        reasoning = m.get("reasoning_content")
+        if not isinstance(reasoning, str):
+            reasoning, msg["content"] = split_reasoning(msg["content"])
+        if reasoning:
+            msg["reasoning_content"] = reasoning
+    return msg
+
+
 def chat_prompt_ids(req: ChatCompletionRequest) -> torch.Tensor:
     if not state.has_chat_template:
         raise HTTPException(
@@ -457,10 +495,7 @@ def chat_prompt_ids(req: ChatCompletionRequest) -> torch.Tensor:
             "This model has no chat template in its tokenizer config. Use /v1/completions "
             "with a client-side instruct template instead."
         )
-    messages = [
-        {"role": m.get("role", "user"), "content": flatten_content(m.get("content"))}
-        for m in req.messages
-    ]
+    messages = [template_message(m) for m in req.messages]
     if not messages:
         raise HTTPException(400, "messages must not be empty")
 
@@ -511,6 +546,145 @@ def completion_prompt_ids(req: CompletionRequest) -> torch.Tensor:
             and ids[0, 0].item() == bos and ids[0, 1].item() == bos:
         ids = ids[:, 1:]
     return ids
+
+
+def timings_from_final(final: dict, prompt_len: int = 0) -> dict:
+    """llama.cpp-style timings from a job's final result."""
+    pt = final.get("prompt_tokens", prompt_len)
+    cached = final.get("cached_tokens", 0)
+    nt = final.get("new_tokens", 0)
+    tp, tg = final.get("time_prefill", 0.0), final.get("time_generate", 0.0)
+    timings = {
+        "cache_n": cached,
+        "prompt_n": pt - cached,
+        "prompt_ms": tp * 1000.0,
+        "prompt_per_second": (pt - cached) / tp if tp > 0 else 0.0,
+        "predicted_n": nt,
+        "predicted_ms": tg * 1000.0,
+        "predicted_per_second": nt / tg if tg > 0 else 0.0,
+    }
+    if "accepted_draft_tokens" in final:
+        timings["draft_n"] = final["accepted_draft_tokens"] + final.get("rejected_draft_tokens", 0)
+        timings["draft_n_accepted"] = final["accepted_draft_tokens"]
+    return timings
+
+
+def prompt_opens_reasoning(ids: torch.Tensor) -> bool:
+    """True when the rendered prompt already opened a <think> block (Qwen3.x generation prompt)."""
+    tail = state.tokenizer.decode(ids[:, -8:], decode_special_tokens = True)[0]
+    return tail.rstrip().endswith(OPEN_TAG)
+
+
+class ChatOutput:
+    """
+    Turns a chat job's results into OpenAI delta fields ({"reasoning_content": ...,
+    "content": ...}, empty fields omitted). Without reasoning parsing the text passes through
+    unchanged as content. With it, <think> blocks go to reasoning, and a thinking budget is
+    enforced by injecting the closing tag once the reasoning reaches it. The content then runs
+    through content_parsers in order: each takes content text and returns delta fields, whose
+    "content" (if any) feeds the next parser (tool call extraction plugs in here). Also tracks
+    the counters for live timings.
+    """
+    def __init__(self, req: ChatCompletionRequest, ids: torch.Tensor, job: AsyncJob):
+        self.job = job
+        self.prompt_len = ids.shape[-1]
+        fmt = req.reasoning_format or state.args.reasoning_format
+        self.splitter = ReasoningSplitter(prompt_opens_reasoning(ids)) if fmt != "none" else None
+        budget = req.thinking_budget_tokens
+        self.budget = budget if self.splitter and budget is not None and budget >= 0 else None
+        self.reasoning_ended = False
+        self.reasoning_tokens = 0
+        self.new_tokens = 0
+        self.t_start = time.time()
+        self.t_first = None
+        # Content post-processors, each with feed(text) -> dict and flush() -> dict
+        self.content_parsers: list = []
+
+    def _delta(self, reasoning: str, content: str, final: bool) -> dict:
+        delta = {"reasoning_content": reasoning} if reasoning else {}
+        for parser in self.content_parsers:
+            out = parser.feed(content) if content else {}
+            if final:
+                tail = parser.flush()
+                out = {**out, **tail, "content": out.get("content", "") + tail.get("content", "")}
+            content = out.pop("content", "")
+            delta.update({k: v for k, v in out.items() if v})
+        if content:
+            delta["content"] = content
+        return delta
+
+    def feed(self, r: dict) -> dict:
+        text = r.get("text", "")
+        ids = r.get("token_ids")
+        n = ids.shape[-1] if ids is not None else 0
+        if n:
+            self.new_tokens += n
+            if self.t_first is None:
+                self.t_first = time.time()
+        if self.splitter is None:
+            return self._delta("", text, False)
+        was_reasoning = self.splitter.in_reasoning
+        reasoning, content = self.splitter.feed(text)
+        if was_reasoning or self.splitter.in_reasoning:
+            self.reasoning_tokens += n
+        if self.budget is not None and self.reasoning_tokens >= self.budget:
+            self.end_reasoning()
+        return self._delta(reasoning, content, False)
+
+    def end_reasoning(self) -> bool:
+        """Close the reasoning block now (budget reached or client request); False if not reasoning."""
+        if self.splitter is None or not self.splitter.in_reasoning or self.reasoning_ended:
+            return False
+        self.reasoning_ended = True
+        self.job.constrain_output_now(REASONING_BUDGET_END)
+        return True
+
+    def flush(self) -> dict:
+        reasoning, content = self.splitter.flush() if self.splitter else ("", "")
+        return self._delta(reasoning, content, True)
+
+    def live_timings(self) -> dict:
+        now = time.time()
+        first = self.t_first or now
+        gen_s = now - first
+        return {
+            "prompt_n": self.prompt_len,
+            "prompt_ms": (first - self.t_start) * 1000.0,
+            "predicted_n": self.new_tokens,
+            "predicted_ms": gen_s * 1000.0,
+            "predicted_per_second": self.new_tokens / gen_s if gen_s > 0 else 0.0,
+        }
+
+
+def merge_delta(acc: dict, delta: dict) -> dict:
+    """Accumulate delta fields into acc: text fields concatenate, list fields extend."""
+    for k, v in delta.items():
+        if isinstance(v, str):
+            acc[k] = acc.get(k, "") + v
+        elif isinstance(v, list):
+            acc[k] = acc.get(k, []) + v
+        else:
+            acc[k] = v
+    return acc
+
+
+async def collect_chat(out: ChatOutput, request: Request) -> tuple[dict, dict]:
+    """Non-streaming counterpart of the chat stream: (accumulated delta fields, final_result)."""
+    acc = {}
+    final = {}
+    watch = DisconnectWatch(request, out.job)
+    try:
+        async for r in out.job:
+            merge_delta(acc, out.feed(r))
+            if r.get("eos"):
+                final = r
+    except asyncio.CancelledError:
+        await out.job.cancel()
+        raise
+    finally:
+        watch.stop()
+    merge_delta(acc, out.flush())
+    return acc, final
 
 
 # ---------------------------------------------------------------------------
@@ -626,8 +800,11 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
         job = make_job(body, ids, max_new, body.stop)
         include_usage = bool((body.stream_options or {}).get("include_usage"))
 
+        out = ChatOutput(body, ids, job)
+
         async def stream():
-            def chunk(delta: dict, fin: str | None = None, usage: dict | None = None):
+            def chunk(delta: dict, fin: str | None = None, usage: dict | None = None,
+                      timings: dict | None = None):
                 d = {
                     "id": cmpl_id,
                     "object": "chat.completion.chunk",
@@ -637,28 +814,35 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
                 }
                 if usage is not None:
                     d["usage"] = usage
+                if timings is not None:
+                    d["timings"] = timings
                 return sse(d)
 
             final = {}
             done = False
             watch = DisconnectWatch(request, job)
+            if out.splitter is not None:
+                state.running_chats[cmpl_id] = out
             try:
                 yield chunk({"role": "assistant", "content": ""})
                 async for r in job:
-                    text = r.get("text", "")
-                    if text:
-                        yield chunk({"content": text})
+                    delta = out.feed(r)
                     if r.get("eos"):
                         final = r
                         done = True
+                        merge_delta(delta, out.flush())
+                    if delta:
+                        yield chunk(delta, timings = out.live_timings() if body.timings_per_token else None)
                 if watch.disconnected:
                     done = True
                     return
                 yield chunk({}, fin = finish_reason(final.get("eos_reason")),
-                            usage = usage_dict(final) if include_usage else None)
+                            usage = usage_dict(final) if include_usage else None,
+                            timings = timings_from_final(final, prompt_len) if body.timings_per_token else None)
                 yield "[DONE]"
                 log_request("chat (stream)", final)
             finally:
+                state.running_chats.pop(cmpl_id, None)
                 watch.stop()
                 if not done:
                     await job.cancel()
@@ -671,26 +855,48 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
         return CancellingStreamResponse(stream())
 
     # Non-streaming, n completions
-    jobs = [make_job(body, ids, max_new, body.stop, identifier = i) for i in range(body.n)]
-    results = await asyncio.gather(*(collect_job(j, request) for j in jobs))
+    outs = [ChatOutput(body, ids, make_job(body, ids, max_new, body.stop, identifier = i))
+            for i in range(body.n)]
+    results = await asyncio.gather(*(collect_chat(o, request) for o in outs))
     choices = []
     final = {}
-    for i, (text, fin) in enumerate(results):
+    for i, (acc, fin) in enumerate(results):
         final = fin or final
+        message = {"role": "assistant", **acc, "content": acc.get("content", "")}
+        if outs[i].splitter is not None:
+            message["reasoning_content"] = acc.get("reasoning_content", "")
         choices.append({
             "index": i,
-            "message": {"role": "assistant", "content": text},
+            "message": message,
             "finish_reason": finish_reason(fin.get("eos_reason")),
         })
         log_request("chat", fin)
-    return JSONResponse({
+    response = {
         "id": cmpl_id,
         "object": "chat.completion",
         "created": created,
         "model": state.model_name,
         "choices": choices,
         "usage": usage_dict(final),
-    })
+    }
+    if body.timings_per_token:
+        response["timings"] = timings_from_final(final, prompt_len)
+    return JSONResponse(response)
+
+
+@app.post("/v1/chat/completions/control")
+async def chat_control(request: Request, body: ControlRequest):
+    """llama.cpp's realtime control: "reasoning_end" closes the running completion's reasoning
+    block so the model moves on to the answer (the WebUI's stop-thinking button)."""
+    check_auth(request)
+    if body.action != "reasoning_end":
+        return {"success": False, "message": f"Unsupported action: {body.action!r}"}
+    out = state.running_chats.get(body.id)
+    if out is None:
+        return {"success": False, "message": "No running completion with reasoning parsing has this id"}
+    if not out.end_reasoning():
+        return {"success": False, "message": "The completion is not reasoning"}
+    return {"success": True}
 
 
 # ---------------------------------------------------------------------------
@@ -806,10 +1012,7 @@ async def apply_template(request: Request, body: ApplyTemplateRequest):
     check_auth(request)
     if not state.has_chat_template:
         raise HTTPException(400, "Model has no chat template")
-    messages = [
-        {"role": m.get("role", "user"), "content": flatten_content(m.get("content"))}
-        for m in body.messages
-    ]
+    messages = [template_message(m) for m in body.messages]
     kwargs = dict(state.default_template_kwargs)
     if body.chat_template_kwargs:
         kwargs.update(body.chat_template_kwargs)
@@ -868,18 +1071,7 @@ async def native_completion(request: Request, body: NativeCompletionRequest):
         pt = final.get("prompt_tokens", prompt_len)
         cached = final.get("cached_tokens", 0)
         nt = final.get("new_tokens", 0)
-        tp, tg = final.get("time_prefill", 0.0), final.get("time_generate", 0.0)
-        timings = {
-            "prompt_n": pt - cached,
-            "prompt_ms": tp * 1000.0,
-            "prompt_per_second": (pt - cached) / tp if tp > 0 else 0.0,
-            "predicted_n": nt,
-            "predicted_ms": tg * 1000.0,
-            "predicted_per_second": nt / tg if tg > 0 else 0.0,
-        }
-        if "accepted_draft_tokens" in final:
-            timings["draft_n"] = final["accepted_draft_tokens"] + final.get("rejected_draft_tokens", 0)
-            timings["draft_n_accepted"] = final["accepted_draft_tokens"]
+        timings = timings_from_final(final, prompt_len)
         return {
             "index": 0,
             "content": text,
@@ -1092,6 +1284,7 @@ if __name__ == "__main__":
     parser.add_argument("-key", "--api_key", type = str, default = None, help = "Require this API key (Bearer token or x-api-key header)")
     parser.add_argument("-smn", "--served_model_name", type = str, default = None, help = "Model name reported by the API, default: model directory name")
     parser.add_argument("-maxr", "--max_response_tokens", type = int, default = None, help = "Server-side cap on tokens per response, default: fill remaining context")
+    parser.add_argument("-rf", "--reasoning_format", type = str, default = "none", help = "Default reasoning_format for chat completions: \"none\" (default) leaves <think> blocks in the content, \"auto\"/\"deepseek\" return them as reasoning_content. Requests may override it, as the llama.cpp WebUI does")
     parser.add_argument("-ctk", "--chat_template_kwargs", type = str, default = None, help = "Default kwargs for the chat template as JSON, e.g. '{\"enable_thinking\": false}'")
     parser.add_argument("-lw", "--loop_window", type = int, default = 0, help = "Loop detection window in tokens, 0 to disable (default)")
     parser.add_argument("-lmr", "--loop_min_reps", type = int, default = 3, help = "Min. reps for loop detection, default = 3")

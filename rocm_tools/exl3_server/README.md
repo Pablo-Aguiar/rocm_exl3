@@ -55,6 +55,7 @@ Server flags:
 | `-smn` | model name reported by the API (default: model dir name) |
 | `-maxr` | server-side cap on response tokens (default: fill remaining context) |
 | `-ctk` | default chat-template kwargs as JSON, e.g. `'{"enable_thinking": false}'` |
+| `-rf` | default `reasoning_format` for chat completions: `none` (default, `<think>` stays in the content) or `auto` (returned as `reasoning_content`); requests override it |
 | `-lw` / `-lmr` | loop-detection stop (off by default) |
 | `-pcs N` | prefill chunk size (Generator `max_chunk_size`, default 2048) |
 | `-nwu` (alias of model_init's `-nw`) | skip the startup warmups (v1.5.3 `model.warmup()` and the server's two-job Generator warmup) |
@@ -93,8 +94,18 @@ in available RAM, because a locked table can never be given back. When the lock 
   template** (`tokenizer_config.json`, rendered by HF `apply_chat_template`).
   Streaming and non-streaming, `n > 1` (non-streaming only), `stop`, `logit_bias`, `seed`, `tools`
   (passed to the template), `chat_template_kwargs`, `continue_final_message`.
+  Reasoning with llama.cpp semantics ([reasoning.py](reasoning.py)): `reasoning_format`
+  `"auto"` (or `"deepseek"`) returns `<think>` blocks as `reasoning_content` (stream deltas
+  and message), whether the template opened the block (Qwen3.x) or the model did;
+  `thinking_budget_tokens` closes the block after that many tokens; `timings_per_token` adds
+  llama.cpp `timings` to the chunks. Without them (default `none`, `-rf`) output is unchanged.
+  Assistant history may carry `reasoning_content`; a raw `...</think>` in an assistant
+  `content` is split into it too, so the template renders one clean `<think>` block.
   Without `max_tokens` a response may fill the remaining context, less the speculative draft
   window (`-ndt`) the generator reserves past the limit.
+- `POST /v1/chat/completions/control` — `{"id": <completion id>, "action": "reasoning_end"}`
+  ends that running completion's reasoning (llama.cpp WebUI's skip-reasoning button). Needs
+  reasoning parsing on the original request; returns `{"success": bool, "message"?}`.
 - `POST /v1/completions` — raw prompt used **verbatim** (special tokens are
   encoded), so the client's own instruct template applies. Extensions:
   `add_bos` (default true), `parse_special` (default true).
