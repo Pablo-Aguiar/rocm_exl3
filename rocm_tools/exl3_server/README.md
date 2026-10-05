@@ -60,6 +60,22 @@ Server flags:
 | `-pcs N` | prefill chunk size (Generator `max_chunk_size`, default 2048) |
 | `-nwu` (alias of model_init's `-nw`) | skip the startup warmups (v1.5.3 `model.warmup()` and the server's two-job Generator warmup) |
 | `-ngl` | n-gram table (PLE models, e.g. Qwen3.8-Flash-Next) in RAM like `-ngr`, **and locked** there (`mlock`): never swapped out or reclaimed |
+| `-vision` | load the model's vision encoder and accept images in chat messages (see below) |
+| `-vmp N` | with `-vision`, downscale images above N pixels before encoding (default 1048576, ~1 MP, ~1024 prompt tokens on Qwen-VL models) |
+
+### Images (`-vision`)
+
+Multimodal checkpoints (Qwen3.8-Flash-Next, Qwen3.x-VL, ...) accept images when the server is started with
+`-vision`. Messages carry them as OpenAI `image_url` parts with **base64 `data:` URLs** (what the llama.cpp WebUI
+sends); remote `http(s)` URLs, video and audio parts are rejected with a 400, as is any image when the server runs
+without `-vision`. `/props` reports `"modalities": {"vision": true}` so the WebUI offers image attachments.
+
+- The encoder loads on the first GPU **before** the text model (~0.5 GiB of weights for Qwen3.8-Flash-Next; about
+  1.1 GiB less free VRAM after the text model loads), so lower `-gs` if the text model no longer fits.
+- Images are resized to at most `-vmp` pixels (the checkpoint allows 16.7 MP, which for a phone photo means
+  ~12k prompt tokens and a very large encoder pass); the log shows `image (W, H) -> (w, h): N tokens`.
+- Embeddings are cached per image (32, LRU), so a conversation that keeps an image in its history keeps reusing the
+  prefix cache across turns instead of re-encoding it with fresh token ids.
 
 ### N-gram table: disk, RAM or locked RAM
 
@@ -93,7 +109,8 @@ in available RAM, because a locked table can never be given back. When the lock 
 - `POST /v1/chat/completions` — prompt is built with the **model's own chat
   template** (`tokenizer_config.json`, rendered by HF `apply_chat_template`).
   Streaming and non-streaming, `n > 1` (non-streaming only), `stop`, `logit_bias`, `seed`, `tools`
-  (passed to the template), `chat_template_kwargs`, `continue_final_message`.
+  (passed to the template), `chat_template_kwargs`, `continue_final_message`, images with `-vision`
+  ([messages.py](messages.py) turns request messages into template messages).
   Reasoning with llama.cpp semantics ([reasoning.py](reasoning.py)): `reasoning_format`
   `"auto"` (or `"deepseek"`) returns `<think>` blocks as `reasoning_content` (stream deltas
   and message), whether the template opened the block (Qwen3.x) or the model did;

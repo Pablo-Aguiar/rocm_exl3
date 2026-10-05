@@ -26,6 +26,10 @@ Reasoning (llama.cpp semantics, see reasoning.py): with reasoning_format "none" 
 -rf/--reasoning_format or per request) <think> output stays in the content. Any other value
 returns it as reasoning_content, honors thinking_budget_tokens, and assistant history may carry
 reasoning_content back. timings_per_token adds llama.cpp-style "timings" to chat chunks.
+
+Images (-vision): chat messages may carry image_url parts with base64 data: URLs; the model's
+vision encoder turns them into embeddings placed where the chat template renders each image
+(see messages.py). /props reports modalities.vision accordingly.
 """
 
 import sys, os
@@ -46,11 +50,13 @@ except ImportError:
 
 import argparse
 import asyncio
+import hashlib
+import io
 import json
 import time
 import uuid
+from collections import OrderedDict
 from contextlib import asynccontextmanager
-from typing import Any
 
 import torch
 import uvicorn
@@ -76,14 +82,15 @@ class CancellingStreamResponse(EventSourceResponse):
                 await aclose()
 from pydantic import BaseModel, ConfigDict, Field
 
-from exllamav3 import AsyncGenerator, AsyncJob, Generator, Job, model_init
+from exllamav3 import AsyncGenerator, AsyncJob, Generator, Job, Model, model_init
 from exllamav3.constants import PAGE_SIZE
 from exllamav3.generator.sampler import (
     ComboSampler, CustomSampler, SS_LogitBias, SS_RepP, SS_PresFreqP, SS_Argmax,
     SS_Temperature, SS_MinP, SS_TopK, SS_TopP, SS_XTC, SS_AdaptiveP, SS_Sample,
 )
 from dry_sampler import SS_DRY, breaker_token_ids
-from reasoning import CLOSE_TAG, OPEN_TAG, ReasoningSplitter, split_reasoning
+from messages import normalize_messages, substitute_placeholders
+from reasoning import CLOSE_TAG, OPEN_TAG, ReasoningSplitter
 
 DEFAULT_DRY_BREAKERS = ("\n", ":", "\"", "*")
 
@@ -110,6 +117,8 @@ class ServerState:
     has_chat_template: bool = False
     default_template_kwargs: dict = {}
     ngram_lock: dict | None = None          # -ngl report (exllamav3/rocm_py/ngram_lock.py)
+    vision_model = None                     # -vision: the model's image encoder component
+    image_cache: OrderedDict = OrderedDict()  # sha256 of image bytes -> MMEmbedding (LRU)
     running_chats: dict = {}                # completion id -> ChatOutput, for /v1/chat/completions/control
     lock = None  # asyncio.Lock for load-time init
 
@@ -348,11 +357,12 @@ def finish_reason(eos_reason: str | None) -> str:
 
 def make_job(req: SamplingFields, ids: torch.Tensor, max_new: int,
              stop: str | list[str] | None, identifier: int = 0,
-             ignore_eos: bool = False) -> AsyncJob:
+             ignore_eos: bool = False, embeddings: list | None = None) -> AsyncJob:
     a = state.args
     return AsyncJob(
         state.generator,
         input_ids = ids,
+        embeddings = embeddings or None,
         max_new_tokens = max_new,
         stop_conditions = stop_conditions_for(stop, ignore_eos),
         sampler = make_sampler(req),
@@ -456,48 +466,71 @@ def check_auth(request: Request):
     raise HTTPException(401, "Invalid API key")
 
 
-def flatten_content(content: Any) -> str:
-    """OpenAI message content may be a string or a list of typed parts."""
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for part in content:
-            if isinstance(part, str):
-                parts.append(part)
-            elif isinstance(part, dict) and part.get("type") == "text":
-                parts.append(part.get("text", ""))
-        return "".join(parts)
-    return str(content)
+IMAGE_CACHE_SIZE = 32
 
 
-def template_message(m: dict) -> dict:
-    """One request message as the chat template sees it. Assistant reasoning goes to the
-    reasoning_content field templates read (Qwen3.x renders it inside <think>); clients that
-    store the raw output send it inline, so a </think> in the content is split out the same way."""
-    role = m.get("role", "user")
-    msg = {"role": role, "content": flatten_content(m.get("content"))}
-    if role == "assistant":
-        reasoning = m.get("reasoning_content")
-        if not isinstance(reasoning, str):
-            reasoning, msg["content"] = split_reasoning(msg["content"])
-        if reasoning:
-            msg["reasoning_content"] = reasoning
-    return msg
+def image_embeddings(images: list[bytes]) -> list:
+    """MMEmbeddings for the request's images, in order. Embeddings are kept per image (sha256 of
+    the bytes, LRU): an MMEmbedding allocates fresh alias token ids on creation and cache pages
+    are hashed by token id, so re-encoding the same image every turn would defeat prefix reuse
+    for the whole conversation after it. A repeat of an image within one request gets its own
+    embedding, since one embedding's ids may appear only once in a prompt."""
+    if not images:
+        return []
+    if state.vision_model is None:
+        raise HTTPException(400, "This server was started without -vision; images are not supported")
+    from PIL import Image
+    embs, seen = [], set()
+    for data in images:
+        key = hashlib.sha256(data).hexdigest()
+        emb = state.image_cache.get(key) if key not in seen else None
+        if emb is not None:
+            state.image_cache.move_to_end(key)
+        else:
+            try:
+                image = Image.open(io.BytesIO(data))
+                image.load()
+            except Exception as e:
+                raise HTTPException(400, f"Could not decode image: {e}")
+            t0 = time.time()
+            with torch.inference_mode():
+                emb = state.vision_model.get_image_embeddings(tokenizer = state.tokenizer, image = image)
+            md = emb.metadata
+            print(f" -- image {md.get('original_size')} -> {md.get('preprocessed_size')}: "
+                  f"{emb.mm_length} tokens in {time.time() - t0:.2f}s", flush = True)
+            if key not in seen:
+                state.image_cache[key] = emb
+                while len(state.image_cache) > IMAGE_CACHE_SIZE:
+                    state.image_cache.popitem(last = False)
+        seen.add(key)
+        embs.append(emb)
+    return embs
 
 
-def chat_prompt_ids(req: ChatCompletionRequest) -> torch.Tensor:
+def image_placeholder() -> str:
+    """The text the chat template renders for one image. Qwen-VL templates wrap the pad token in
+    vision start/end tokens, which the embedding's own token string already contains, so the
+    whole wrapped form is what the alias replaces."""
+    cfg, pieces = state.config, state.tokenizer.id_to_piece
+    pad = pieces[cfg.image_token_id]
+    start, end = getattr(cfg, "vision_start_token_id", None), getattr(cfg, "vision_end_token_id", None)
+    if start is not None and end is not None:
+        return pieces[start] + pad + pieces[end]
+    return pad
+
+
+def chat_prompt_ids(req: ChatCompletionRequest) -> tuple[torch.Tensor, list]:
+    """(prompt ids, image embeddings) for a chat request."""
     if not state.has_chat_template:
         raise HTTPException(
             400,
             "This model has no chat template in its tokenizer config. Use /v1/completions "
             "with a client-side instruct template instead."
         )
-    messages = [template_message(m) for m in req.messages]
+    messages, images = normalize_messages(req.messages)
     if not messages:
         raise HTTPException(400, "messages must not be empty")
+    embs = image_embeddings(images)
 
     kwargs = dict(state.default_template_kwargs)
     if req.chat_template_kwargs:
@@ -511,16 +544,27 @@ def chat_prompt_ids(req: ChatCompletionRequest) -> torch.Tensor:
         add_gen = False
 
     try:
-        ids = state.tokenizer.hf_chat_template(
-            messages,
-            add_generation_prompt = add_gen,
-            **kwargs,
-        )
+        if embs:
+            # Render to text, put each embedding's alias where the template placed its image,
+            # and tokenize with the aliases expanded to the embeddings' token ranges
+            rendered = state.tokenizer.hf_render_chat_template(
+                messages,
+                add_generation_prompt = add_gen,
+                **kwargs,
+            )
+            rendered = substitute_placeholders(rendered, image_placeholder(), [e.text_alias for e in embs])
+            ids = state.tokenizer.encode(rendered, encode_special_tokens = True, embeddings = embs)
+        else:
+            ids = state.tokenizer.hf_chat_template(
+                messages,
+                add_generation_prompt = add_gen,
+                **kwargs,
+            )
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(400, f"Chat template rendering failed: {e}")
-    return ids
+    return ids, embs
 
 
 def completion_prompt_ids(req: CompletionRequest) -> torch.Tensor:
@@ -742,6 +786,8 @@ async def props():
         "default_generation_settings": {"n_ctx": state.context_length},
         "stop_token_ids": state.stop_token_ids,
         "default_template_kwargs": state.default_template_kwargs,
+        # llama.cpp field the WebUI gates attachments on (images need -vision)
+        "modalities": {"vision": state.vision_model is not None, "audio": False, "video": False},
         # n-gram table mode (PLE models): "disk" (default), "ram" (-ngr), "ram_locked" (-ngl)
         "ngram_table": ("ram_locked" if state.ngram_lock else
                         "ram" if getattr(state.args, "ngram_ram", False) else "disk"),
@@ -787,7 +833,7 @@ async def detokenize(request: Request, body: DetokenizeRequest):
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request, body: ChatCompletionRequest):
     check_auth(request)
-    ids = chat_prompt_ids(body)
+    ids, embs = chat_prompt_ids(body)
     prompt_len = ids.shape[-1]
     requested = body.max_completion_tokens or body.max_tokens
     max_new = token_budget(prompt_len, requested)
@@ -797,7 +843,7 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
     if body.stream:
         if body.n != 1:
             raise HTTPException(400, "n > 1 is not supported with streaming")
-        job = make_job(body, ids, max_new, body.stop)
+        job = make_job(body, ids, max_new, body.stop, embeddings = embs)
         include_usage = bool((body.stream_options or {}).get("include_usage"))
 
         out = ChatOutput(body, ids, job)
@@ -855,7 +901,7 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
         return CancellingStreamResponse(stream())
 
     # Non-streaming, n completions
-    outs = [ChatOutput(body, ids, make_job(body, ids, max_new, body.stop, identifier = i))
+    outs = [ChatOutput(body, ids, make_job(body, ids, max_new, body.stop, identifier = i, embeddings = embs))
             for i in range(body.n)]
     results = await asyncio.gather(*(collect_chat(o, request) for o in outs))
     choices = []
@@ -1012,7 +1058,7 @@ async def apply_template(request: Request, body: ApplyTemplateRequest):
     check_auth(request)
     if not state.has_chat_template:
         raise HTTPException(400, "Model has no chat template")
-    messages = [template_message(m) for m in body.messages]
+    messages, _ = normalize_messages(body.messages)
     kwargs = dict(state.default_template_kwargs)
     if body.chat_template_kwargs:
         kwargs.update(body.chat_template_kwargs)
@@ -1174,8 +1220,46 @@ def warmup(args):
         gen.enqueue(Job(input_ids = prompt, max_new_tokens = 32))
         while gen.num_remaining_jobs():
             gen.iterate()
+    if state.vision_model is not None:
+        # One small image through the encoder and a job carrying it (multimodal prefill path)
+        from PIL import Image
+        emb = state.vision_model.get_image_embeddings(
+            tokenizer = state.tokenizer, image = Image.new("RGB", (320, 240), (128, 64, 32)))
+        prompt = state.tokenizer.encode(emb.text_alias, encode_special_tokens = True, embeddings = [emb])
+        gen.enqueue(Job(input_ids = torch.cat([ids[:, :37], prompt], dim = -1), max_new_tokens = 8,
+                        embeddings = [emb]))
+        while gen.num_remaining_jobs():
+            gen.iterate()
     del gen
     print(f" -- Warmup done in {time.time() - t0:.1f}s", flush = True)
+
+
+def load_vision(args):
+    """-vision: load the model's image encoder on the first GPU, capping the image size the
+    preprocessor resizes to (a phone photo at the checkpoint's own limit would be thousands of
+    prompt tokens and a very large encoder pass). Runs BEFORE the text model loads, from its own
+    Config: Model.load() frees cached VRAM (torch.cuda.empty_cache), and with the expandable
+    segments exllamav3 enables, that fails on ROCm once the text model is resident
+    (hipErrorInvalidValue, then an allocator assert)."""
+    from exllamav3 import Config
+    cfg = Config.from_directory(args.model_dir)
+    if "vision" not in cfg.model_classes:
+        print(f" !! -vision: {cfg.architecture} has no vision component in this checkpoint", flush = True)
+        os._exit(2)
+    pp = getattr(cfg, "vision_pp", None)
+    if pp is not None and getattr(pp, "max_pixels", None):
+        pp.max_pixels = max(min(pp.max_pixels, args.vision_max_pixels), getattr(pp, "min_pixels", 0) or 0)
+    free0 = torch.cuda.mem_get_info(0)[0]
+    t0 = time.time()
+    try:
+        state.vision_model = Model.from_config(cfg, component = "vision")
+        state.vision_model.load(device = "cuda:0")
+    except torch.OutOfMemoryError:
+        print(" !! -vision: out of VRAM loading the image encoder", flush = True)
+        os._exit(2)
+    used = (free0 - torch.cuda.mem_get_info(0)[0]) / 2 ** 30
+    cap = f", images capped at {pp.max_pixels / 1e6:.2f} MP" if pp is not None and getattr(pp, "max_pixels", None) else ""
+    print(f" -- Vision encoder loaded in {time.time() - t0:.1f}s ({used:.2f} GiB VRAM{cap})", flush = True)
 
 
 @torch.inference_mode()
@@ -1212,6 +1296,9 @@ def main(args):
             print(f" !! {e}", flush = True)
             sys.exit(2)
         print(f" -- -ngl: n-gram table {need / 2**30:.1f} GiB will be loaded to RAM and locked", flush = True)
+
+    if args.vision:
+        load_vision(args)
 
     # Load model, cache, tokenizer, optional draft model (same as chat.py)
     (state.model, state.config, state.cache, state.tokenizer,
@@ -1300,4 +1387,6 @@ if __name__ == "__main__":
     # skips both that and the server's own two-job Generator warmup below
     parser.add_argument("-nwu", dest = "no_warmup", action = "store_true", help = "Alias of -nw: skip model_init's post-load warmup and the server's startup warmup (two short jobs that absorb JIT/graph-capture cost before the first request)")
     parser.add_argument("-dryln", "--dry_penalty_last_n", type = int, default = -1, help = "DRY scan range in tokens, -1 = whole context (default), 0 disables")
+    parser.add_argument("-vision", "--vision", action = "store_true", help = "Load the model's vision encoder and accept images (image_url parts with base64 data: URLs) in chat messages. Loads before the text model, on the first GPU (~0.5 GiB of weights for Qwen3.8-Flash-Next, about 1.1 GiB less free VRAM in total), so lower -gs if the text model no longer fits")
+    parser.add_argument("-vmp", "--vision_max_pixels", type = int, default = 1048576, help = "With -vision, resize images larger than this many pixels down to it before encoding (one prompt token per 32x32 pixels on Qwen-VL models), default: 1048576 (~1 MP, ~1024 tokens)")
     main(parser.parse_args())
