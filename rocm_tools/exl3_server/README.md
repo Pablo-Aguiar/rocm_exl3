@@ -93,6 +93,8 @@ in available RAM, because a locked table can never be given back. When the lock 
   template** (`tokenizer_config.json`, rendered by HF `apply_chat_template`).
   Streaming and non-streaming, `n > 1` (non-streaming only), `stop`, `logit_bias`, `seed`, `tools`
   (passed to the template), `chat_template_kwargs`, `continue_final_message`.
+  Without `max_tokens` a response may fill the remaining context, less the speculative draft
+  window (`-ndt`) the generator reserves past the limit.
 - `POST /v1/completions` — raw prompt used **verbatim** (special tokens are
   encoded), so the client's own instruct template applies. Extensions:
   `add_bos` (default true), `parse_special` (default true).

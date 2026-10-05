@@ -301,9 +301,11 @@ def stop_conditions_for(req_stop: str | list[str] | None, ignore_eos: bool = Fal
 
 
 def token_budget(prompt_len: int, requested: int | None) -> int:
-    """Largest completion length that still fits the cache (jobs occupy whole pages)."""
+    """Largest completion length that still fits the cache (jobs occupy whole pages).
+    The job reserves max_new + 1 + num_draft_tokens past the prompt (one speculative window
+    beyond the limit, see Job.prepare_for_queue), so the draft window comes off the budget too."""
     usable = state.context_length // PAGE_SIZE * PAGE_SIZE
-    budget = usable - prompt_len - 1
+    budget = usable - prompt_len - 1 - state.generator.generator.num_draft_tokens
     if budget <= 0:
         raise HTTPException(
             400,
