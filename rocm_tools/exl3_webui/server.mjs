@@ -1,0 +1,149 @@
+import http from 'node:http';
+import https from 'node:https';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { resolve, extname, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+export const sampling = ['temperature','top_p','top_k','min_p','frequency_penalty','presence_penalty',
+  'repetition_penalty','penalty_range','logit_bias','seed','xtc_probability','xtc_threshold',
+  'dry_multiplier','dry_base','dry_allowed_length','dry_penalty_last_n','dry_sequence_breakers',
+  'banned_strings','decode_special_tokens'];
+const accepted = new Set([...sampling, 'model','messages','max_tokens','max_completion_tokens','stream',
+  'stream_options','stop','n','chat_template_kwargs','add_generation_prompt','continue_final_message',
+  'reasoning_format','thinking_budget_tokens','timings_per_token']);
+export function translate(body) {
+  if (!body || !Array.isArray(body.messages)) throw new Error('messages deve ser uma lista');
+  const out = {};
+  for (const [key, value] of Object.entries(body)) {
+    const mapped = ({repeat_penalty:'repetition_penalty', repeat_last_n:'penalty_range'})[key] ?? key;
+    if (accepted.has(mapped) && value !== null && value !== '' && value !== undefined) out[mapped] = value;
+  }
+  for (const key of ['max_tokens','max_completion_tokens']) if (out[key] <= 0) delete out[key];
+  return out;
+}
+export function propsForUi(p) {
+  return {...p, role:'model', model_alias:p.model, modalities:{vision:!!p.modalities?.vision,audio:false,video:false},
+    default_generation_settings:{...p.default_generation_settings,
+      n_ctx:p.n_ctx ?? p.default_generation_settings?.n_ctx,
+      params:p.default_generation_settings?.params ?? {}},
+    ui_settings:{showRawOutputSwitch:true, preEncodeConversation:false, titleGenerationUseLLM:false},
+    cors_proxy_enabled:false};
+}
+const mime = {'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css',
+  '.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.ico':'image/x-icon',
+  '.woff2':'font/woff2','.woff':'font/woff','.wasm':'application/wasm','.webmanifest':'application/manifest+json'};
+function json(res, status, value) {
+  if (!res.destroyed && !res.headersSent) {
+    res.writeHead(status, {'content-type':'application/json; charset=utf-8','cache-control':'no-store'});
+    res.end(JSON.stringify(value));
+  }
+}
+export function createWebui({backend='http://127.0.0.1:3953', root=resolve(import.meta.dirname,'.cache/ui/dist')}={}) {
+  const upstream = new URL(backend);
+  if (!['http:','https:'].includes(upstream.protocol) || upstream.username || upstream.password || upstream.search || upstream.hash) throw new Error('Backend HTTP(S) inválido');
+  root = resolve(root);
+  const active = new Set();
+  const server = http.createServer(async (req,res) => {
+    res.setHeader('cache-control','no-store');
+    let pathname;
+    try { pathname = decodeURIComponent(new URL(req.url,'http://localhost').pathname); }
+    catch { return json(res,400,{error:{message:'URL inválida'}}); }
+    const isChat = pathname === '/v1/chat/completions';
+    const isControl = pathname === '/v1/chat/completions/control';
+    const isProps = pathname === '/props';
+    const isModels = pathname === '/v1/models';
+    const isPost = isChat || isControl;
+    if (isPost || isProps || isModels) {
+      if (req.method !== (isPost ? 'POST':'GET')) return json(res,405,{error:{message:'Método não permitido'}});
+      // The auxiliary is a same-origin UI, not a public CORS proxy.
+      if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) return json(res,403,{error:{message:'Origem não permitida'}});
+      let body;
+      if (isPost) {
+        try {
+          const chunks = []; let size = 0;
+          for await (const chunk of req) {
+            size += chunk.length;
+            // Images travel as base64 data URLs and the whole history is resent each turn
+            if (size > 64 * 1024 * 1024) return json(res,413,{error:{message:'Requisição excede 64 MiB'}});
+            chunks.push(chunk);
+          }
+          const parsed = JSON.parse(Buffer.concat(chunks).toString());
+          // Control requests only carry {id, action, model}: forwarded as received
+          body = Buffer.from(JSON.stringify(isChat ? translate(parsed) : parsed));
+        } catch (e) { return json(res,400,{error:{message:e.message}}); }
+      }
+      if (res.destroyed) return;
+      const target = new URL(upstream);
+      target.pathname = upstream.pathname.replace(/\/$/,'') + pathname;
+      const headers = {accept:isChat ? 'text/event-stream, application/json':'application/json'};
+      if (req.headers.authorization) headers.authorization = req.headers.authorization;
+      if (body) { headers['content-type']='application/json'; headers['content-length']=body.length; }
+      const outgoing = (upstream.protocol === 'https:' ? https:http).request(target, {method:req.method,headers}, incoming => {
+        outgoing.setTimeout(0);
+        if (isProps && incoming.statusCode === 200) {
+          const chunks = []; let bytes = 0;
+          incoming.on('data', c => { bytes += c.length; if (bytes > 8 * 1024 * 1024) incoming.destroy(new Error('Metadados excessivos')); else chunks.push(c); });
+          incoming.on('end', () => {
+            try { json(res,200,propsForUi(JSON.parse(Buffer.concat(chunks).toString()))); }
+            catch { json(res,502,{error:{message:'Resposta /props inválida do EXL3'}}); }
+          });
+        } else {
+          res.writeHead(incoming.statusCode, {'content-type':incoming.headers['content-type'] ?? 'application/json',
+            'cache-control':'no-store','x-accel-buffering':'no',
+            ...(incoming.headers['www-authenticate'] ? {'www-authenticate':incoming.headers['www-authenticate']} : {})});
+          res.flushHeaders();
+          incoming.pipe(res); // byte-for-byte SSE, with native backpressure
+        }
+        incoming.on('error', () => {
+          if (res.headersSent) res.destroy();
+          else json(res,502,{error:{message:'Conexão com EXL3 interrompida'}});
+        });
+        res.once('close', () => incoming.destroy());
+      });
+      active.add(outgoing);
+      outgoing.once('close', () => active.delete(outgoing));
+      res.once('close', () => outgoing.destroy());
+      outgoing.on('error', () => {
+        if (res.headersSent) res.destroy();
+        // 502, not 503: the UI reads 503 as "model loading" and hides the message
+        else json(res,502,{error:{message:`EXL3 indisponível em ${upstream.origin}. Inicie seu servidor; a página reconecta sozinha.`}});
+      });
+      if (!isChat) outgoing.setTimeout(15000, () => outgoing.destroy());
+      outgoing.end(body);
+      return;
+    }
+    if (!['GET','HEAD'].includes(req.method) || /^\/(v1|props|slots|tools|models|mcp|stream|completion|apply-template|tokenize|cors-proxy)(\/|$)/.test(pathname)) {
+      return json(res,404,{error:{message:'Recurso indisponível nesta WebUI EXL3'}});
+    }
+    let file = resolve(root, '.' + pathname);
+    if (file !== root && !file.startsWith(root + sep)) return json(res,403,{error:{message:'Caminho inválido'}});
+    try {
+      let info = await stat(file).catch(() => null);
+      if (!info?.isFile()) {
+        if (extname(pathname)) return json(res,404,{error:{message:'Arquivo não encontrado'}});
+        file = resolve(root,'index.html');
+        info = await stat(file);
+      }
+      res.writeHead(200,{'content-type':mime[extname(file)] ?? 'application/octet-stream','content-length':info.size});
+      if (req.method === 'HEAD') res.end(); else createReadStream(file).on('error',()=>res.destroy()).pipe(res);
+    } catch { json(res,503,{error:{message:'Interface não preparada. Execute prepare.sh.'}}); }
+  });
+  server.requestTimeout = 0;
+  server.headersTimeout = 60000;
+  server.shutdown = () => { for (const r of active) r.destroy(); server.closeAllConnections(); server.close(); };
+  return server;
+}
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const {values} = parseArgs({options:{backend:{type:'string',default:'http://127.0.0.1:3953'},port:{type:'string',default:'3954'},help:{type:'boolean'}}});
+  if (values.help) { console.log('run.sh [--backend http://127.0.0.1:3953] [--port 3954]'); process.exit(0); }
+  const port = Number(values.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Porta inválida');
+  const root = resolve(import.meta.dirname,'.cache/ui/dist');
+  await stat(resolve(root,'index.html')).catch(() => { throw new Error('Execute prepare.sh antes de iniciar.'); });
+  const server = createWebui({backend:values.backend,root});
+  server.on('error',e=>{console.error(e.message);process.exitCode=1;});
+  server.listen(port,'127.0.0.1',()=>console.log(`WebUI EXL3: http://127.0.0.1:${port} → ${values.backend}`));
+  for (const signal of ['SIGINT','SIGTERM']) process.on(signal,()=>server.shutdown());
+}

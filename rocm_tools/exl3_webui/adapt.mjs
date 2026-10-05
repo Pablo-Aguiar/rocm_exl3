@@ -1,0 +1,112 @@
+// Reproducible, fail-fast adaptations for the pinned upstream revision.
+import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { createRequire } from 'node:module';
+const root = resolve(process.argv[2]);
+const require = createRequire(resolve(root,'package.json'));
+const ts = require('typescript');
+function edit(path, fn) { const file=resolve(root,path); writeFileSync(file,fn(readFileSync(file,'utf8'))); }
+function replace(path, old, next) { edit(path,s=>{if (!s.includes(old)) throw new Error(`Patch anchor missing: ${path}: ${old}`);return s.replace(old,next);}); }
+function methods(path, bodies, prepend={}) {
+  edit(path,s=>{
+    const ast=ts.createSourceFile(path,s,ts.ScriptTarget.Latest,true);
+    const edits=[], found=new Set();
+    function walk(n) {
+      if ((ts.isMethodDeclaration(n)||ts.isGetAccessorDeclaration(n)) && n.body) {
+        const name=n.name.getText(ast);
+        if (Object.hasOwn(bodies,name)) { edits.push([n.body.pos,n.body.end,` {\n${bodies[name]}\n\t}`]);found.add(name); }
+        if (Object.hasOwn(prepend,name)) { edits.push([n.body.getStart(ast)+1,n.body.getStart(ast)+1,'\n'+prepend[name]+'\n']);found.add(name); }
+      }
+      ts.forEachChild(n,walk);
+    }
+    walk(ast);
+    for (const key of [...Object.keys(bodies),...Object.keys(prepend)]) if(!found.has(key)) throw new Error(`Missing method ${path}:${key}`);
+    for (const [a,b,c] of edits.sort((a,b)=>b[0]-a[0])) s=s.slice(0,a)+c+s.slice(b);
+    return s;
+  });
+}
+const chat='src/lib/services/chat.service.ts';
+methods(chat,{
+  areAllSlotsIdle:'return true;', cancelServerStream:'return;', lookupStreamSessions:'return [];',
+  preEncode:'return;', probeResumeStatus:'return 404;', resumeStream:'return null;',
+  getStreamState:'return null;', saveStreamState:'return;', saveStreamStateThrottled:'return;',
+  fetchStreamReplay:"throw new Error('Stream replay unavailable on EXL3');",
+  generateTitle:"return '';"
+},{sendMessage:'conversationId = undefined; // EXL3 streams are never replayed or retried.',
+   handleStreamResponse:'conversationId = undefined; // No replay, including restored conversations.'});
+replace(chat,'if (!conversationId) break;',"if (!conversationId) throw new Error('Conexão interrompida antes do término da resposta.');");
+replace(chat,"const message = errorData.error?.message || 'Unknown server error';",`const detail = (errorData as unknown as { detail?: unknown }).detail;
+      const message = errorData.error?.message || (typeof detail === 'string' ? detail : detail ? JSON.stringify(detail) : 'Unknown server error');`);
+methods('src/lib/stores/tools.svelte.ts',{initialize:'return;',fetchServerTools:'return;',resolveServerHome:'return null;',allTools:'return [];'});
+methods('src/lib/stores/mcp/index.svelte.ts',{ensureInitialized:'return false;',runHealthChecksForServers:'return;',getServers:'return [];'});
+methods('src/lib/services/tools.service.ts', {list:'return [];',executeToolRaw:"throw new Error('Tools unavailable on EXL3');",executeTool:"throw new Error('Tools unavailable on EXL3');"});
+edit('src/lib/components/app/chat/ChatForm/ChatFormPickers/ChatFormPickers.svelte',s=>s.replace(/<ChatFormPickerMcpPrompts[\s\S]*?\/>/,'').replace(/<ChatFormPickerMention[\s\S]*?\/>/,''));
+replace('src/lib/constants/attachment-menu.constants.ts','Add files, prompts, tools or MCP Servers','Add files or system message');
+// Remove tool affordances on desktop and mobile, leaving chat/file actions intact.
+const add='src/lib/components/app/chat/ChatForm/ChatFormActions/ChatFormActionAdd/';
+// Upstream offers the reasoning effort menu on desktop only in router mode (model selector);
+// single-model EXL3 gets it where the tools submenu was, gated like the mobile sheet.
+const dropdown=add+'ChatFormActionAddDropdown.svelte';
+replace(dropdown,"import { ChatFormActionAddToolsSubmenu, McpLogo } from '$lib/components/app';",
+  "import { ChatFormActionAddReasoningSubmenu, McpLogo } from '$lib/components/app';\n\timport { useReasoningMenu } from '$lib/hooks/use-reasoning-menu.svelte';");
+replace(dropdown,'</script>','\n\tconst exl3Reasoning = useReasoningMenu();\n</script>');
+replace(dropdown,'<ChatFormActionAddToolsSubmenu />','{#if exl3Reasoning.modelSupportsThinking}\n\t\t\t\t<ChatFormActionAddReasoningSubmenu />\n\t\t\t{/if}');
+edit(dropdown,s=>s.replace(/\s*<DropdownMenu.Item\s+class="[^"]*"\s+onclick=\{chatFormActions.onMcpSettingsClick\}[\s\S]*?<\/DropdownMenu.Item>/,''));
+edit(add+'ChatFormActionAddSheet.svelte',s=>s.replace(/<button\b[^>]*onclick=\{[^}]*onMcpSettingsClick[^}]*\}[\s\S]*?<\/button>/g,''));
+// The EXL3 server returns reasoning_content, honors thinking_budget_tokens (effort menu) and
+// /v1/chat/completions/control (skip reasoning button) like llama.cpp, so those stay upstream.
+// Offline backend: the auxiliary answers 502 (503 would read as "Loading model" and hide the
+// message); keep polling on 502 as upstream does on 503, without clearing the banner per retry.
+const server='src/lib/stores/server.svelte.ts';
+replace(server,'if (this.status !== 503) {','if (this.status !== 503 && this.status !== 502) {');
+replace(server,'if (this.status === 503) {','if (this.status === 503 || this.status === 502) {');
+// With EXL3 offline the start page's model fetch rejects unhandled; the banner already reports it
+replace('src/routes/(chat)/+page.svelte','chatStore.clearUIState();\n\n\t\tawait modelsStore.fetch();',
+  "chatStore.clearUIState();\n\n\t\tawait modelsStore.fetch().catch((error) => console.error('Unable to load models:', error));");
+const settings='src/lib/constants/settings.constants.ts';
+replace(settings,'function getAllSettings(): SettingsEntry[] {',`
+const exl3Sampling = new Set(['temperature','top_k','top_p','min_p','xtc_probability','xtc_threshold',
+  'max_tokens','repeat_last_n','repeat_penalty','presence_penalty','frequency_penalty',
+  'dry_multiplier','dry_base','dry_allowed_length','dry_penalty_last_n']);
+const exl3Hidden = new Set<string>([
+  SETTINGS_KEYS.PRE_ENCODE_CONVERSATION, SETTINGS_KEYS.JS_SANDBOX_ENABLED,
+  SETTINGS_KEYS.SYMBOLIC_MATH_ENABLED, SETTINGS_KEYS.TITLE_GENERATION_USE_FIRST_LINE,
+  SETTINGS_KEYS.TITLE_GENERATION_USE_LLM, SETTINGS_KEYS.TITLE_GENERATION_PROMPT,
+  SETTINGS_KEYS.AUTO_MIC_ON_EMPTY, SETTINGS_KEYS.PDF_AS_IMAGE, SETTINGS_KEYS.MAX_IMAGE_RESOLUTION,
+  SETTINGS_KEYS.SHOW_AGENTIC_TURN_STATS, SETTINGS_KEYS.ALWAYS_SHOW_TOOL_CALL_CONTENT,
+  SETTINGS_KEYS.SHOW_FULL_PATH_IN_MENTIONS
+]);
+for (const section of SETTINGS_REGISTRY) {
+  for (const field of section.settings) {
+    if (exl3Hidden.has(field.key)) field.standaloneField = false;
+    if (section.slug === SETTINGS_SECTION_SLUGS.SAMPLING_PENALTIES) {
+      if (!exl3Sampling.has(field.key)) field.standaloneField = false;
+      else {
+        field.defaultValue = undefined;
+        field.placeholder = 'Herdar do servidor';
+        field.help += ' Deixe vazio para herdar do EXL3.';
+      }
+    }
+    if (field.key === SETTINGS_KEYS.MAX_TOKENS) field.help = 'Limite de saída. Vazio, zero ou -1 herda o limite do EXL3 e do contexto.';
+    if (field.key === SETTINGS_KEYS.SHOW_RAW_OUTPUT_SWITCH) field.defaultValue = true;
+    if (field.key === SETTINGS_KEYS.MCP_SERVERS) field.defaultValue = '[]';
+  }
+}
+function getAllSettings(): SettingsEntry[] {`);
+replace(settings,'SETTINGS_REGISTRY.map(toSettingsSection)',"SETTINGS_REGISTRY.filter(s => s.slug !== 'tools' && s.slug !== 'agentic').map(toSettingsSection)");
+// Persisted/imported settings cannot restore unsupported features.
+const fixed = "Object.assign(this.config, {mcpServers:'[]',jsSandboxEnabled:false,symbolicMathEnabled:false,preEncodeConversation:false,titleGenerationUseLLM:false,titleGenerationUseFirstLine:true});";
+methods('src/lib/stores/settings/index.svelte.ts',{}, {saveConfig:fixed});
+// The first EXL3 build forced disableReasoningParsing on and persisted it; reset it once.
+const migrate = "if (localStorage.getItem('exl3.reasoningParsingMigrated') !== '1') { this.config.disableReasoningParsing = false; localStorage.setItem('exl3.reasoningParsingMigrated', '1'); }";
+replace('src/lib/stores/settings/index.svelte.ts', '...savedVal\n\t\t};', '...savedVal\n\t\t};\n' + fixed + '\n' + migrate);
+// No offline service worker: each reload uses current metadata and assets.
+edit('src/lib/hooks/use-pwa.svelte.ts', () => `import { writable } from 'svelte/store';
+export function usePwa() {
+  return { needRefresh: writable(false), needRefreshByStorage: false,
+    updateServiceWorker: async (_reloadPage?: boolean) => {} };
+}\n`);
+replace(add+'ChatFormActionAddSheet.svelte','Add files, system prompt or configure MCP servers','Add files or system prompt');
+// Branding remains attributable to llama.cpp.
+replace('src/routes/+layout.svelte','<svelte:head>', '<svelte:head>\n\t<title>EXL3 · llama.cpp WebUI</title>');
+console.log('EXL3 adaptations applied.');

@@ -1,0 +1,41 @@
+import http from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
+export async function listen(server) {
+  await new Promise((resolve,reject) => {server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+  return `http://127.0.0.1:${server.address().port}`;
+}
+export async function mockBackend() {
+  const state={model:'Mock-A-EXL3',context:4096,requests:[],key:null,error:null,slow:false,cancelled:0,done:0};
+  const server=http.createServer(async(req,res)=>{
+    const chunks=[];for await (const c of req) chunks.push(c);
+    const body=chunks.length ? JSON.parse(Buffer.concat(chunks)) : null;
+    state.requests.push({path:req.url,body,auth:req.headers.authorization});
+    const json=(status,data)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(data));};
+    if (state.key && req.headers.authorization!==`Bearer ${state.key}`) return json(401,{detail:'Invalid API key'});
+    if (req.url==='/props') return json(200,{model:state.model,n_ctx:state.context,chat_template:'{{ messages }}',has_chat_template:true,default_generation_settings:{n_ctx:state.context},...(state.vision!==undefined?{modalities:{vision:state.vision,audio:false,video:false}}:{})});
+    if (req.url==='/v1/models') return json(200,{object:'list',data:[{id:state.model,object:'model',created:1,owned_by:'exl3_server'}]});
+    if(req.url==='/v1/chat/completions/control') return json(200,{success:true});
+    if(req.url!=='/v1/chat/completions') return json(404,{detail:'Unsupported route'});
+    if(state.error) return json(state.error.status,{detail:state.error.message});
+    // Like exl3_server: reasoning_format other than "none" splits <think> into reasoning_content
+    const thought='raciocínio original', reply='Resposta **EXL3**.\n\n```python\nprint("olá")\n```';
+    const parse=body.reasoning_format && body.reasoning_format!=='none';
+    const answer=parse ? reply : `<think>${thought}</think>\n\n${reply}`;
+    if(!body.stream) return json(200,{id:'mock-chat',model:state.model,choices:[{message:{role:'assistant',content:answer,...(parse?{reasoning_content:thought}:{})},finish_reason:'stop'}]});
+    res.writeHead(200,{'content-type':'text/event-stream'});res.flushHeaders();
+    let completed=false;
+    res.on('close',()=>{if(!completed) state.cancelled++;});
+    const event=(delta,finish_reason=null)=>`data: ${JSON.stringify({id:'mock-chat',object:'chat.completion.chunk',model:state.model,choices:[{index:0,delta,finish_reason}]})}\n\n`;
+    const raw=Buffer.from(event({role:'assistant'})+(parse?event({reasoning_content:thought}):'')+event({content:answer.slice(0,20)})+event({content:answer.slice(20)})+event({},'stop')+'data: [DONE]\n\n');
+    state.raw=raw;
+    if(state.slow) {
+      for(let i=0;i<500&&!res.destroyed;i++){res.write(event({content:`Palavra ${i} `}));await delay(40);}
+    } else {
+      // Split JSON, SSE delimiters and UTF-8 across writes.
+      for(let i=0;i<raw.length&&!res.destroyed;i+=7){res.write(raw.subarray(i,i+7));await delay(2);}
+    }
+    if(!res.destroyed){completed=true;state.done++;res.end();}
+  });
+  const url=await listen(server);
+  return {server,state,url,close:()=>{server.closeAllConnections();server.close();}};
+}
