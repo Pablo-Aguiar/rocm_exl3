@@ -737,6 +737,17 @@ kernarg-exhaustion stale packets): keep it that way.
   multi-row patch sites), `chat_probe` token-identical to eager.
 - Graphs buy **nothing** in decode speed (flat on every model and runtime). An old
   "-15% decode without graphs" figure does not reproduce; treat it as stale.
+- **Long serving with graphs ON faults on ROCm 10 (HIP 7.15)** (observed 2026-10-04, RX 7900
+  XT gfx1100): exl3_server on Qwen3.8-27B (MTP and not) and Qwen3.8-Flash-Next died with
+  `Memory access fault ... address 0x1000`; the kernel log shows TCP reads of pages 0x0-0x2000
+  (a NULL base pointer). Reproduced with an HTTP stress client against exl3_server (2 users,
+  long generations, growing histories, regenerate/edit, cancel, thinking budget and
+  `constrain_output_now`, tool rounds) after 222k decode tokens with graphs on; the same load
+  ran 423k tokens clean with `EXL3_ROCM_HIP_GRAPHS=0`, at the same t/s. The faulting kernel is
+  not identified (faulthandler stops at the `receive_sample` sync); suspects are a replay that
+  patches a NULL/stale pointer or a capture taken late under allocator churn (file header of
+  `graph_rdna.hip`). The short validation in the bullet above does not cover this, so the
+  gate now defaults OFF on every runtime.
 
 **Dispatch-gap census** (why graphs are flat). `rocm_tools/gap_profile.py` (Kineto,
 1-token prompt): graphs collapse the host side as designed (53k `hipLaunchKernel` ->
