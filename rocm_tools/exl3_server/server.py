@@ -11,6 +11,8 @@ Endpoints:
     GET  /v1/models               OpenAI model list
     POST /v1/chat/completions     OpenAI chat API; prompt built with the model's
                                   own HF chat template (tokenizer_config.json)
+    POST /v1/chat/completions/control
+                                  end a running completion's reasoning (llama.cpp WebUI)
     POST /v1/completions          OpenAI text-completion API; the prompt is used
                                   verbatim (special tokens encoded), so clients
                                   like SillyTavern in Text Completion mode can
@@ -19,10 +21,28 @@ Endpoints:
     POST /detokenize              {"tokens": [...]} -> {"content": str}
 
 Streaming uses standard OpenAI SSE chunks, terminated with "data: [DONE]".
+
+Reasoning (llama.cpp semantics, see reasoning.py): with reasoning_format "none" (the default,
+-rf/--reasoning_format or per request) <think> output stays in the content. Any other value
+returns it as reasoning_content, honors thinking_budget_tokens, and assistant history may carry
+reasoning_content back. timings_per_token adds llama.cpp-style "timings" to chat chunks.
+
+Images (-vision): chat messages may carry image_url parts with base64 data: URLs; the model's
+vision encoder turns them into embeddings placed where the chat template renders each image
+(see messages.py). /props reports modalities.vision accordingly.
+
+Tool calling (see tool_calls.py): request tools go to the chat template; the model's <tool_call>
+blocks come back as OpenAI tool_calls with finish_reason "tool_calls".
 """
 
 import sys, os
 from pathlib import Path
+
+# HIP graphs off unless asked for (EXL3_ROCM_HIP_GRAPHS=1). With them on (the ROCm >= 7.14
+# default), long serving sessions on hybrid models died with a GPU memory access fault reading
+# near address 0 after ~200k decode tokens; the same load with them off ran 423k tokens clean,
+# at the same decode speed. Read by the extension at the first graph step, so set it early.
+os.environ.setdefault("EXL3_ROCM_HIP_GRAPHS", "0")
 
 # Prefer an installed exllamav3; fall back to the repo this script lives in
 # (rocm_tools/exl3_server -> repo root), then to sibling checkouts
@@ -39,11 +59,13 @@ except ImportError:
 
 import argparse
 import asyncio
+import hashlib
+import io
 import json
 import time
 import uuid
+from collections import OrderedDict
 from contextlib import asynccontextmanager
-from typing import Any
 
 import torch
 import uvicorn
@@ -69,15 +91,21 @@ class CancellingStreamResponse(EventSourceResponse):
                 await aclose()
 from pydantic import BaseModel, ConfigDict, Field
 
-from exllamav3 import AsyncGenerator, AsyncJob, Generator, Job, model_init
+from exllamav3 import AsyncGenerator, AsyncJob, Generator, Job, Model, model_init
 from exllamav3.constants import PAGE_SIZE
 from exllamav3.generator.sampler import (
     ComboSampler, CustomSampler, SS_LogitBias, SS_RepP, SS_PresFreqP, SS_Argmax,
     SS_Temperature, SS_MinP, SS_TopK, SS_TopP, SS_XTC, SS_AdaptiveP, SS_Sample,
 )
 from dry_sampler import SS_DRY, breaker_token_ids
+from messages import normalize_messages, substitute_placeholders
+from reasoning import CLOSE_TAG, OPEN_TAG, ReasoningSplitter
+from tool_calls import ToolCallParser
 
 DEFAULT_DRY_BREAKERS = ("\n", ":", "\"", "*")
+
+# Injected when a thinking budget runs out (llama.cpp ends the block the same way)
+REASONING_BUDGET_END = f"\n{CLOSE_TAG}\n\n"
 
 
 # ---------------------------------------------------------------------------
@@ -99,6 +127,9 @@ class ServerState:
     has_chat_template: bool = False
     default_template_kwargs: dict = {}
     ngram_lock: dict | None = None          # -ngl report (exllamav3/rocm_py/ngram_lock.py)
+    vision_model = None                     # -vision: the model's image encoder component
+    image_cache: OrderedDict = OrderedDict()  # sha256 of image bytes -> MMEmbedding (LRU)
+    running_chats: dict = {}                # completion id -> ChatOutput, for /v1/chat/completions/control
     lock = None  # asyncio.Lock for load-time init
 
 state = ServerState()
@@ -142,10 +173,19 @@ class ChatCompletionRequest(SamplingFields):
     stop: str | list[str] | None = None
     n: int = 1
     tools: list[dict] | None = None
+    # "auto" (the default with tools) or "none"; forcing a call ("required" or a named function)
+    # would need constrained decoding, which is not implemented
+    tool_choice: str | dict | None = None
+    parallel_tool_calls: bool = True
     # Template control extensions (llama.cpp / vLLM style)
     chat_template_kwargs: dict | None = None
     add_generation_prompt: bool = True
     continue_final_message: bool = False
+    # llama.cpp reasoning extensions: "none" keeps <think> in the content, anything else
+    # ("auto", "deepseek") splits it into reasoning_content; None means the -rf default
+    reasoning_format: str | None = None
+    thinking_budget_tokens: int | None = None
+    timings_per_token: bool = False
 
 class CompletionRequest(SamplingFields):
     model: str | None = None
@@ -189,6 +229,12 @@ class NativeCompletionRequest(BaseModel):
     cache_prompt: bool = True   # accepted for compatibility; exl3 dedups prefix pages anyway
     add_bos: bool = True
     parse_special: bool = True
+
+class ControlRequest(BaseModel):
+    model_config = ConfigDict(extra = "ignore")
+    id: str = ""
+    action: str = ""
+
 
 class ApplyTemplateRequest(BaseModel):
     model_config = ConfigDict(extra = "ignore")
@@ -301,9 +347,11 @@ def stop_conditions_for(req_stop: str | list[str] | None, ignore_eos: bool = Fal
 
 
 def token_budget(prompt_len: int, requested: int | None) -> int:
-    """Largest completion length that still fits the cache (jobs occupy whole pages)."""
+    """Largest completion length that still fits the cache (jobs occupy whole pages).
+    The job reserves max_new + 1 + num_draft_tokens past the prompt (one speculative window
+    beyond the limit, see Job.prepare_for_queue), so the draft window comes off the budget too."""
     usable = state.context_length // PAGE_SIZE * PAGE_SIZE
-    budget = usable - prompt_len - 1
+    budget = usable - prompt_len - 1 - state.generator.generator.num_draft_tokens
     if budget <= 0:
         raise HTTPException(
             400,
@@ -317,17 +365,42 @@ def token_budget(prompt_len: int, requested: int | None) -> int:
     return budget
 
 
-def finish_reason(eos_reason: str | None) -> str:
-    return "length" if eos_reason == "max_new_tokens" else "stop"
+def finish_reason(eos_reason: str | None, tool_calls: bool = False) -> str:
+    if eos_reason == "max_new_tokens":
+        return "length"
+    return "tool_calls" if tool_calls else "stop"
+
+
+def template_caps(template: str) -> dict:
+    calls = "tool_call" in template
+    return {
+        "supports_tools": "tools" in template,
+        "supports_tool_calls": calls,
+        "supports_parallel_tool_calls": calls,
+        "supports_tool_responses": "tool_response" in template or "'tool'" in template or '"tool"' in template,
+    }
+
+
+def tools_active(req: "ChatCompletionRequest") -> list[dict] | None:
+    """The request's tools if the model may call them: tools given and tool_choice "auto"/unset.
+    "none" hides them from the template (llama.cpp does the same); a forced choice is refused,
+    since it would need constrained decoding to guarantee."""
+    choice = req.tool_choice
+    if not req.tools or choice == "none":
+        return None
+    if choice not in (None, "auto"):
+        raise HTTPException(400, f"tool_choice {choice!r} is not supported; use \"auto\" or \"none\"")
+    return req.tools
 
 
 def make_job(req: SamplingFields, ids: torch.Tensor, max_new: int,
              stop: str | list[str] | None, identifier: int = 0,
-             ignore_eos: bool = False) -> AsyncJob:
+             ignore_eos: bool = False, embeddings: list | None = None) -> AsyncJob:
     a = state.args
     return AsyncJob(
         state.generator,
         input_ids = ids,
+        embeddings = embeddings or None,
         max_new_tokens = max_new,
         stop_conditions = stop_conditions_for(stop, ignore_eos),
         sampler = make_sampler(req),
@@ -394,7 +467,7 @@ def usage_dict(final: dict, completion_tokens_hint: int = 0) -> dict:
     return {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
 
 
-def log_request(kind: str, final: dict):
+def log_request(kind: str, final: dict, detail: str = ""):
     if not final:
         return
     try:
@@ -406,10 +479,14 @@ def log_request(kind: str, final: dict):
         tps = nt / tg if tg > 0 else 0.0
         msg = (f" -- {kind}: {pt} prompt tokens ({cached} cached, {pps:.1f} t/s prefill), "
                f"{nt} generated ({tps:.2f} t/s), stop: {final.get('eos_reason', '?')}")
+        if final.get("eos_triggering_token_str"):
+            msg += f" {final['eos_triggering_token_str']}"
         if "accepted_draft_tokens" in final:
             da, dr = final["accepted_draft_tokens"], final["rejected_draft_tokens"]
             if da + dr > 0:
                 msg += f", draft: {da}/{da + dr} accepted"
+        if detail:
+            msg += f"; {detail}"
         print(msg, flush = True)
     except Exception:
         pass
@@ -431,42 +508,80 @@ def check_auth(request: Request):
     raise HTTPException(401, "Invalid API key")
 
 
-def flatten_content(content: Any) -> str:
-    """OpenAI message content may be a string or a list of typed parts."""
-    if content is None:
-        return ""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for part in content:
-            if isinstance(part, str):
-                parts.append(part)
-            elif isinstance(part, dict) and part.get("type") == "text":
-                parts.append(part.get("text", ""))
-        return "".join(parts)
-    return str(content)
+IMAGE_CACHE_SIZE = 32
 
 
-def chat_prompt_ids(req: ChatCompletionRequest) -> torch.Tensor:
+def image_embeddings(images: list[bytes]) -> list:
+    """MMEmbeddings for the request's images, in order. Embeddings are kept per image (sha256 of
+    the bytes, LRU): an MMEmbedding allocates fresh alias token ids on creation and cache pages
+    are hashed by token id, so re-encoding the same image every turn would defeat prefix reuse
+    for the whole conversation after it. A repeat of an image within one request gets its own
+    embedding, since one embedding's ids may appear only once in a prompt."""
+    if not images:
+        return []
+    if state.vision_model is None:
+        raise HTTPException(400, "This server was started without -vision; images are not supported")
+    from PIL import Image, ImageOps
+    embs, seen = [], set()
+    for data in images:
+        key = hashlib.sha256(data).hexdigest()
+        emb = state.image_cache.get(key) if key not in seen else None
+        if emb is not None:
+            state.image_cache.move_to_end(key)
+        else:
+            try:
+                image = Image.open(io.BytesIO(data))
+                image.load()
+                # Phone photos store their rotation in EXIF; the encoder sees raw pixel order
+                image = ImageOps.exif_transpose(image)
+            except Exception as e:
+                raise HTTPException(400, f"Could not decode image: {e}")
+            t0 = time.time()
+            with torch.inference_mode():
+                emb = state.vision_model.get_image_embeddings(tokenizer = state.tokenizer, image = image)
+            md = emb.metadata
+            print(f" -- image {md.get('original_size')} -> {md.get('preprocessed_size')}: "
+                  f"{emb.mm_length} tokens in {time.time() - t0:.2f}s", flush = True)
+            if key not in seen:
+                state.image_cache[key] = emb
+                while len(state.image_cache) > IMAGE_CACHE_SIZE:
+                    state.image_cache.popitem(last = False)
+        seen.add(key)
+        embs.append(emb)
+    return embs
+
+
+def image_placeholder() -> str:
+    """The text the chat template renders for one image. Qwen-VL templates wrap the pad token in
+    vision start/end tokens, which the embedding's own token string already contains, so the
+    whole wrapped form is what the alias replaces."""
+    cfg, pieces = state.config, state.tokenizer.id_to_piece
+    pad = pieces[cfg.image_token_id]
+    start, end = getattr(cfg, "vision_start_token_id", None), getattr(cfg, "vision_end_token_id", None)
+    if start is not None and end is not None:
+        return pieces[start] + pad + pieces[end]
+    return pad
+
+
+def chat_prompt_ids(req: ChatCompletionRequest) -> tuple[torch.Tensor, list]:
+    """(prompt ids, image embeddings) for a chat request."""
     if not state.has_chat_template:
         raise HTTPException(
             400,
             "This model has no chat template in its tokenizer config. Use /v1/completions "
             "with a client-side instruct template instead."
         )
-    messages = [
-        {"role": m.get("role", "user"), "content": flatten_content(m.get("content"))}
-        for m in req.messages
-    ]
+    messages, images = normalize_messages(req.messages)
     if not messages:
         raise HTTPException(400, "messages must not be empty")
+    embs = image_embeddings(images)
 
     kwargs = dict(state.default_template_kwargs)
     if req.chat_template_kwargs:
         kwargs.update(req.chat_template_kwargs)
-    if req.tools:
-        kwargs["tools"] = req.tools
+    tools = tools_active(req)
+    if tools:
+        kwargs["tools"] = tools
 
     add_gen = req.add_generation_prompt
     if req.continue_final_message:
@@ -474,16 +589,27 @@ def chat_prompt_ids(req: ChatCompletionRequest) -> torch.Tensor:
         add_gen = False
 
     try:
-        ids = state.tokenizer.hf_chat_template(
-            messages,
-            add_generation_prompt = add_gen,
-            **kwargs,
-        )
+        if embs:
+            # Render to text, put each embedding's alias where the template placed its image,
+            # and tokenize with the aliases expanded to the embeddings' token ranges
+            rendered = state.tokenizer.hf_render_chat_template(
+                messages,
+                add_generation_prompt = add_gen,
+                **kwargs,
+            )
+            rendered = substitute_placeholders(rendered, image_placeholder(), [e.text_alias for e in embs])
+            ids = state.tokenizer.encode(rendered, encode_special_tokens = True, embeddings = embs)
+        else:
+            ids = state.tokenizer.hf_chat_template(
+                messages,
+                add_generation_prompt = add_gen,
+                **kwargs,
+            )
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(400, f"Chat template rendering failed: {e}")
-    return ids
+    return ids, embs
 
 
 def completion_prompt_ids(req: CompletionRequest) -> torch.Tensor:
@@ -511,6 +637,169 @@ def completion_prompt_ids(req: CompletionRequest) -> torch.Tensor:
     return ids
 
 
+def timings_from_final(final: dict, prompt_len: int = 0) -> dict:
+    """llama.cpp-style timings from a job's final result."""
+    pt = final.get("prompt_tokens", prompt_len)
+    cached = final.get("cached_tokens", 0)
+    nt = final.get("new_tokens", 0)
+    tp, tg = final.get("time_prefill", 0.0), final.get("time_generate", 0.0)
+    timings = {
+        "cache_n": cached,
+        "prompt_n": pt - cached,
+        "prompt_ms": tp * 1000.0,
+        "prompt_per_second": (pt - cached) / tp if tp > 0 else 0.0,
+        "predicted_n": nt,
+        "predicted_ms": tg * 1000.0,
+        "predicted_per_second": nt / tg if tg > 0 else 0.0,
+    }
+    if "accepted_draft_tokens" in final:
+        timings["draft_n"] = final["accepted_draft_tokens"] + final.get("rejected_draft_tokens", 0)
+        timings["draft_n_accepted"] = final["accepted_draft_tokens"]
+    return timings
+
+
+def prompt_opens_reasoning(ids: torch.Tensor) -> bool:
+    """True when the rendered prompt already opened a <think> block (Qwen3.x generation prompt)."""
+    tail = state.tokenizer.decode(ids[:, -8:], decode_special_tokens = True)[0]
+    return tail.rstrip().endswith(OPEN_TAG)
+
+
+class ChatOutput:
+    """
+    Turns a chat job's results into OpenAI delta fields ({"reasoning_content": ...,
+    "content": ...}, empty fields omitted). Without reasoning parsing the text passes through
+    unchanged as content. With it, <think> blocks go to reasoning, and a thinking budget is
+    enforced by injecting the closing tag once the reasoning reaches it. The content then runs
+    through content_parsers in order: each takes content text and returns delta fields, whose
+    "content" (if any) feeds the next parser (tool call extraction plugs in here). Also tracks
+    the counters for live timings.
+    """
+    def __init__(self, req: ChatCompletionRequest, ids: torch.Tensor, job: AsyncJob):
+        self.job = job
+        self.prompt_len = ids.shape[-1]
+        fmt = req.reasoning_format or state.args.reasoning_format
+        self.splitter = ReasoningSplitter(prompt_opens_reasoning(ids)) if fmt != "none" else None
+        budget = req.thinking_budget_tokens
+        self.budget = budget if self.splitter and budget is not None and budget >= 0 else None
+        self.reasoning_ended = False
+        self.reasoning_tokens = 0
+        self.emitted = {"reasoning_content": 0, "content": 0, "tool_calls": 0}
+        self.new_tokens = 0
+        self.t_start = time.time()
+        self.t_first = None
+        # Content post-processors, each with feed(text) -> dict and flush() -> dict
+        self.content_parsers: list = []
+        tools = tools_active(req)
+        self.tool_parser = ToolCallParser(tools, req.parallel_tool_calls) if tools else None
+        if self.tool_parser:
+            self.content_parsers.append(self.tool_parser)
+
+    @property
+    def made_tool_calls(self) -> bool:
+        return self.tool_parser is not None and self.tool_parser.made_calls
+
+    def _delta(self, reasoning: str, content: str, final: bool) -> dict:
+        delta = {"reasoning_content": reasoning} if reasoning else {}
+        for parser in self.content_parsers:
+            out = parser.feed(content) if content else {}
+            if final:
+                tail = parser.flush()
+                out = {**out, **tail, "content": out.get("content", "") + tail.get("content", "")}
+            content = out.pop("content", "")
+            delta.update({k: v for k, v in out.items() if v})
+        if content:
+            delta["content"] = content
+        for k in self.emitted:
+            self.emitted[k] += len(delta.get(k, ""))
+        return delta
+
+    def describe(self) -> str:
+        """How the output ended, for the request log: where the reasoning stopped, how much
+        answer and how many tool calls came after it."""
+        parts = []
+        if self.splitter is not None:
+            how = ("cut by budget/control" if self.reasoning_ended
+                   else "never closed" if self.splitter.in_reasoning else "closed")
+            parts.append(f"reasoning {self.reasoning_tokens} tokens ({how})")
+        parts.append(f"content {self.emitted['content']} chars")
+        if self.emitted["tool_calls"]:
+            parts.append(f"{self.emitted['tool_calls']} tool call(s)")
+        return ", ".join(parts)
+
+    def feed(self, r: dict) -> dict:
+        text = r.get("text", "")
+        ids = r.get("token_ids")
+        n = ids.shape[-1] if ids is not None else 0
+        if n:
+            self.new_tokens += n
+            if self.t_first is None:
+                self.t_first = time.time()
+        if self.splitter is None:
+            return self._delta("", text, False)
+        was_reasoning = self.splitter.in_reasoning
+        reasoning, content = self.splitter.feed(text)
+        if was_reasoning or self.splitter.in_reasoning:
+            self.reasoning_tokens += n
+        if self.budget is not None and self.reasoning_tokens >= self.budget:
+            self.end_reasoning()
+        return self._delta(reasoning, content, False)
+
+    def end_reasoning(self) -> bool:
+        """Close the reasoning block now (budget reached or client request); False if not reasoning."""
+        if self.splitter is None or not self.splitter.in_reasoning or self.reasoning_ended:
+            return False
+        self.reasoning_ended = True
+        self.job.constrain_output_now(REASONING_BUDGET_END)
+        return True
+
+    def flush(self) -> dict:
+        reasoning, content = self.splitter.flush() if self.splitter else ("", "")
+        return self._delta(reasoning, content, True)
+
+    def live_timings(self) -> dict:
+        now = time.time()
+        first = self.t_first or now
+        gen_s = now - first
+        return {
+            "prompt_n": self.prompt_len,
+            "prompt_ms": (first - self.t_start) * 1000.0,
+            "predicted_n": self.new_tokens,
+            "predicted_ms": gen_s * 1000.0,
+            "predicted_per_second": self.new_tokens / gen_s if gen_s > 0 else 0.0,
+        }
+
+
+def merge_delta(acc: dict, delta: dict) -> dict:
+    """Accumulate delta fields into acc: text fields concatenate, list fields extend."""
+    for k, v in delta.items():
+        if isinstance(v, str):
+            acc[k] = acc.get(k, "") + v
+        elif isinstance(v, list):
+            acc[k] = acc.get(k, []) + v
+        else:
+            acc[k] = v
+    return acc
+
+
+async def collect_chat(out: ChatOutput, request: Request) -> tuple[dict, dict]:
+    """Non-streaming counterpart of the chat stream: (accumulated delta fields, final_result)."""
+    acc = {}
+    final = {}
+    watch = DisconnectWatch(request, out.job)
+    try:
+        async for r in out.job:
+            merge_delta(acc, out.feed(r))
+            if r.get("eos"):
+                final = r
+    except asyncio.CancelledError:
+        await out.job.cancel()
+        raise
+    finally:
+        watch.stop()
+    merge_delta(acc, out.flush())
+    return acc, final
+
+
 # ---------------------------------------------------------------------------
 # App
 # ---------------------------------------------------------------------------
@@ -534,6 +823,9 @@ async def lifespan(app: FastAPI):
         cpu_cache_size = int(a.cpu_cache_size * 1024 ** 3),
         recurrent_cache_size = int(a.recurrent_cache_size * 1024 ** 3),
     )
+    if torch.version.hip:
+        graphs = os.environ.get("EXL3_ROCM_HIP_GRAPHS") == "1"
+        print(f" -- HIP graphs {'ON (EXL3_ROCM_HIP_GRAPHS=1)' if graphs else 'off (EXL3_ROCM_HIP_GRAPHS=1 turns them on)'}", flush = True)
     print(f" -- Server ready: http://{a.host}:{a.port} (model: {state.model_name}, "
           f"context: {state.context_length} tokens)", flush = True)
     yield
@@ -566,6 +858,10 @@ async def props():
         "default_generation_settings": {"n_ctx": state.context_length},
         "stop_token_ids": state.stop_token_ids,
         "default_template_kwargs": state.default_template_kwargs,
+        # llama.cpp field the WebUI gates attachments on (images need -vision)
+        "modalities": {"vision": state.vision_model is not None, "audio": False, "video": False},
+        # llama.cpp-style template capabilities, read from the template text
+        "chat_template_caps": template_caps(str(getattr(hf_tok, "chat_template", None) or "")),
         # n-gram table mode (PLE models): "disk" (default), "ram" (-ngr), "ram_locked" (-ngl)
         "ngram_table": ("ram_locked" if state.ngram_lock else
                         "ram" if getattr(state.args, "ngram_ram", False) else "disk"),
@@ -611,7 +907,7 @@ async def detokenize(request: Request, body: DetokenizeRequest):
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request, body: ChatCompletionRequest):
     check_auth(request)
-    ids = chat_prompt_ids(body)
+    ids, embs = chat_prompt_ids(body)
     prompt_len = ids.shape[-1]
     requested = body.max_completion_tokens or body.max_tokens
     max_new = token_budget(prompt_len, requested)
@@ -621,11 +917,14 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
     if body.stream:
         if body.n != 1:
             raise HTTPException(400, "n > 1 is not supported with streaming")
-        job = make_job(body, ids, max_new, body.stop)
+        job = make_job(body, ids, max_new, body.stop, embeddings = embs)
         include_usage = bool((body.stream_options or {}).get("include_usage"))
 
+        out = ChatOutput(body, ids, job)
+
         async def stream():
-            def chunk(delta: dict, fin: str | None = None, usage: dict | None = None):
+            def chunk(delta: dict, fin: str | None = None, usage: dict | None = None,
+                      timings: dict | None = None):
                 d = {
                     "id": cmpl_id,
                     "object": "chat.completion.chunk",
@@ -635,28 +934,35 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
                 }
                 if usage is not None:
                     d["usage"] = usage
+                if timings is not None:
+                    d["timings"] = timings
                 return sse(d)
 
             final = {}
             done = False
             watch = DisconnectWatch(request, job)
+            if out.splitter is not None:
+                state.running_chats[cmpl_id] = out
             try:
                 yield chunk({"role": "assistant", "content": ""})
                 async for r in job:
-                    text = r.get("text", "")
-                    if text:
-                        yield chunk({"content": text})
+                    delta = out.feed(r)
                     if r.get("eos"):
                         final = r
                         done = True
+                        merge_delta(delta, out.flush())
+                    if delta:
+                        yield chunk(delta, timings = out.live_timings() if body.timings_per_token else None)
                 if watch.disconnected:
                     done = True
                     return
-                yield chunk({}, fin = finish_reason(final.get("eos_reason")),
-                            usage = usage_dict(final) if include_usage else None)
+                yield chunk({}, fin = finish_reason(final.get("eos_reason"), out.made_tool_calls),
+                            usage = usage_dict(final) if include_usage else None,
+                            timings = timings_from_final(final, prompt_len) if body.timings_per_token else None)
                 yield "[DONE]"
-                log_request("chat (stream)", final)
+                log_request("chat (stream)", final, out.describe())
             finally:
+                state.running_chats.pop(cmpl_id, None)
                 watch.stop()
                 if not done:
                     await job.cancel()
@@ -669,26 +975,52 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
         return CancellingStreamResponse(stream())
 
     # Non-streaming, n completions
-    jobs = [make_job(body, ids, max_new, body.stop, identifier = i) for i in range(body.n)]
-    results = await asyncio.gather(*(collect_job(j, request) for j in jobs))
+    outs = [ChatOutput(body, ids, make_job(body, ids, max_new, body.stop, identifier = i, embeddings = embs))
+            for i in range(body.n)]
+    results = await asyncio.gather(*(collect_chat(o, request) for o in outs))
     choices = []
     final = {}
-    for i, (text, fin) in enumerate(results):
+    for i, (acc, fin) in enumerate(results):
         final = fin or final
+        message = {"role": "assistant", **acc, "content": acc.get("content", "")}
+        if outs[i].splitter is not None:
+            message["reasoning_content"] = acc.get("reasoning_content", "")
+        if acc.get("tool_calls"):
+            # Message form: no stream index, and null content when the answer is only calls
+            message["tool_calls"] = [{k: v for k, v in c.items() if k != "index"} for c in acc["tool_calls"]]
+            message["content"] = message["content"] or None
         choices.append({
             "index": i,
-            "message": {"role": "assistant", "content": text},
-            "finish_reason": finish_reason(fin.get("eos_reason")),
+            "message": message,
+            "finish_reason": finish_reason(fin.get("eos_reason"), outs[i].made_tool_calls),
         })
-        log_request("chat", fin)
-    return JSONResponse({
+        log_request("chat", fin, outs[i].describe())
+    response = {
         "id": cmpl_id,
         "object": "chat.completion",
         "created": created,
         "model": state.model_name,
         "choices": choices,
         "usage": usage_dict(final),
-    })
+    }
+    if body.timings_per_token:
+        response["timings"] = timings_from_final(final, prompt_len)
+    return JSONResponse(response)
+
+
+@app.post("/v1/chat/completions/control")
+async def chat_control(request: Request, body: ControlRequest):
+    """llama.cpp's realtime control: "reasoning_end" closes the running completion's reasoning
+    block so the model moves on to the answer (the WebUI's stop-thinking button)."""
+    check_auth(request)
+    if body.action != "reasoning_end":
+        return {"success": False, "message": f"Unsupported action: {body.action!r}"}
+    out = state.running_chats.get(body.id)
+    if out is None:
+        return {"success": False, "message": "No running completion with reasoning parsing has this id"}
+    if not out.end_reasoning():
+        return {"success": False, "message": "The completion is not reasoning"}
+    return {"success": True}
 
 
 # ---------------------------------------------------------------------------
@@ -804,10 +1136,7 @@ async def apply_template(request: Request, body: ApplyTemplateRequest):
     check_auth(request)
     if not state.has_chat_template:
         raise HTTPException(400, "Model has no chat template")
-    messages = [
-        {"role": m.get("role", "user"), "content": flatten_content(m.get("content"))}
-        for m in body.messages
-    ]
+    messages, _ = normalize_messages(body.messages)
     kwargs = dict(state.default_template_kwargs)
     if body.chat_template_kwargs:
         kwargs.update(body.chat_template_kwargs)
@@ -866,18 +1195,7 @@ async def native_completion(request: Request, body: NativeCompletionRequest):
         pt = final.get("prompt_tokens", prompt_len)
         cached = final.get("cached_tokens", 0)
         nt = final.get("new_tokens", 0)
-        tp, tg = final.get("time_prefill", 0.0), final.get("time_generate", 0.0)
-        timings = {
-            "prompt_n": pt - cached,
-            "prompt_ms": tp * 1000.0,
-            "prompt_per_second": (pt - cached) / tp if tp > 0 else 0.0,
-            "predicted_n": nt,
-            "predicted_ms": tg * 1000.0,
-            "predicted_per_second": nt / tg if tg > 0 else 0.0,
-        }
-        if "accepted_draft_tokens" in final:
-            timings["draft_n"] = final["accepted_draft_tokens"] + final.get("rejected_draft_tokens", 0)
-            timings["draft_n_accepted"] = final["accepted_draft_tokens"]
+        timings = timings_from_final(final, prompt_len)
         return {
             "index": 0,
             "content": text,
@@ -980,8 +1298,46 @@ def warmup(args):
         gen.enqueue(Job(input_ids = prompt, max_new_tokens = 32))
         while gen.num_remaining_jobs():
             gen.iterate()
+    if state.vision_model is not None:
+        # One small image through the encoder and a job carrying it (multimodal prefill path)
+        from PIL import Image
+        emb = state.vision_model.get_image_embeddings(
+            tokenizer = state.tokenizer, image = Image.new("RGB", (320, 240), (128, 64, 32)))
+        prompt = state.tokenizer.encode(emb.text_alias, encode_special_tokens = True, embeddings = [emb])
+        gen.enqueue(Job(input_ids = torch.cat([ids[:, :37], prompt], dim = -1), max_new_tokens = 8,
+                        embeddings = [emb]))
+        while gen.num_remaining_jobs():
+            gen.iterate()
     del gen
     print(f" -- Warmup done in {time.time() - t0:.1f}s", flush = True)
+
+
+def load_vision(args):
+    """-vision: load the model's image encoder on the first GPU, capping the image size the
+    preprocessor resizes to (a phone photo at the checkpoint's own limit would be thousands of
+    prompt tokens and a very large encoder pass). Runs BEFORE the text model loads, from its own
+    Config: Model.load() frees cached VRAM (torch.cuda.empty_cache), and with the expandable
+    segments exllamav3 enables, that fails on ROCm once the text model is resident
+    (hipErrorInvalidValue, then an allocator assert)."""
+    from exllamav3 import Config
+    cfg = Config.from_directory(args.model_dir)
+    if "vision" not in cfg.model_classes:
+        print(f" !! -vision: {cfg.architecture} has no vision component in this checkpoint", flush = True)
+        os._exit(2)
+    pp = getattr(cfg, "vision_pp", None)
+    if pp is not None and getattr(pp, "max_pixels", None):
+        pp.max_pixels = max(min(pp.max_pixels, args.vision_max_pixels), getattr(pp, "min_pixels", 0) or 0)
+    free0 = torch.cuda.mem_get_info(0)[0]
+    t0 = time.time()
+    try:
+        state.vision_model = Model.from_config(cfg, component = "vision")
+        state.vision_model.load(device = "cuda:0")
+    except torch.OutOfMemoryError:
+        print(" !! -vision: out of VRAM loading the image encoder", flush = True)
+        os._exit(2)
+    used = (free0 - torch.cuda.mem_get_info(0)[0]) / 2 ** 30
+    cap = f", images capped at {pp.max_pixels / 1e6:.2f} MP" if pp is not None and getattr(pp, "max_pixels", None) else ""
+    print(f" -- Vision encoder loaded in {time.time() - t0:.1f}s ({used:.2f} GiB VRAM{cap})", flush = True)
 
 
 @torch.inference_mode()
@@ -1018,6 +1374,9 @@ def main(args):
             print(f" !! {e}", flush = True)
             sys.exit(2)
         print(f" -- -ngl: n-gram table {need / 2**30:.1f} GiB will be loaded to RAM and locked", flush = True)
+
+    if args.vision:
+        load_vision(args)
 
     # Load model, cache, tokenizer, optional draft model (same as chat.py)
     (state.model, state.config, state.cache, state.tokenizer,
@@ -1090,6 +1449,7 @@ if __name__ == "__main__":
     parser.add_argument("-key", "--api_key", type = str, default = None, help = "Require this API key (Bearer token or x-api-key header)")
     parser.add_argument("-smn", "--served_model_name", type = str, default = None, help = "Model name reported by the API, default: model directory name")
     parser.add_argument("-maxr", "--max_response_tokens", type = int, default = None, help = "Server-side cap on tokens per response, default: fill remaining context")
+    parser.add_argument("-rf", "--reasoning_format", type = str, default = "none", help = "Default reasoning_format for chat completions: \"none\" (default) leaves <think> blocks in the content, \"auto\"/\"deepseek\" return them as reasoning_content. Requests may override it, as the llama.cpp WebUI does")
     parser.add_argument("-ctk", "--chat_template_kwargs", type = str, default = None, help = "Default kwargs for the chat template as JSON, e.g. '{\"enable_thinking\": false}'")
     parser.add_argument("-lw", "--loop_window", type = int, default = 0, help = "Loop detection window in tokens, 0 to disable (default)")
     parser.add_argument("-lmr", "--loop_min_reps", type = int, default = 3, help = "Min. reps for loop detection, default = 3")
@@ -1105,4 +1465,6 @@ if __name__ == "__main__":
     # skips both that and the server's own two-job Generator warmup below
     parser.add_argument("-nwu", dest = "no_warmup", action = "store_true", help = "Alias of -nw: skip model_init's post-load warmup and the server's startup warmup (two short jobs that absorb JIT/graph-capture cost before the first request)")
     parser.add_argument("-dryln", "--dry_penalty_last_n", type = int, default = -1, help = "DRY scan range in tokens, -1 = whole context (default), 0 disables")
+    parser.add_argument("-vision", "--vision", action = "store_true", help = "Load the model's vision encoder and accept images (image_url parts with base64 data: URLs) in chat messages. Loads before the text model, on the first GPU (~0.5 GiB of weights for Qwen3.8-Flash-Next, about 1.1 GiB less free VRAM in total), so lower -gs if the text model no longer fits")
+    parser.add_argument("-vmp", "--vision_max_pixels", type = int, default = 1048576, help = "With -vision, resize images larger than this many pixels down to it before encoding (one prompt token per 32x32 pixels on Qwen-VL models), default: 1048576 (~1 MP, ~1024 tokens)")
     main(parser.parse_args())

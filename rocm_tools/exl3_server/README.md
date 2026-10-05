@@ -55,10 +55,27 @@ Server flags:
 | `-smn` | model name reported by the API (default: model dir name) |
 | `-maxr` | server-side cap on response tokens (default: fill remaining context) |
 | `-ctk` | default chat-template kwargs as JSON, e.g. `'{"enable_thinking": false}'` |
+| `-rf` | default `reasoning_format` for chat completions: `none` (default, `<think>` stays in the content) or `auto` (returned as `reasoning_content`); requests override it |
 | `-lw` / `-lmr` | loop-detection stop (off by default) |
 | `-pcs N` | prefill chunk size (Generator `max_chunk_size`, default 2048) |
 | `-nwu` (alias of model_init's `-nw`) | skip the startup warmups (v1.5.3 `model.warmup()` and the server's two-job Generator warmup) |
 | `-ngl` | n-gram table (PLE models, e.g. Qwen3.8-Flash-Next) in RAM like `-ngr`, **and locked** there (`mlock`): never swapped out or reclaimed |
+| `-vision` | load the model's vision encoder and accept images in chat messages (see below) |
+| `-vmp N` | with `-vision`, downscale images above N pixels before encoding (default 1048576, ~1 MP, ~1024 prompt tokens on Qwen-VL models) |
+
+### Images (`-vision`)
+
+Multimodal checkpoints (Qwen3.8-Flash-Next, Qwen3.x-VL, ...) accept images when the server is started with
+`-vision`. Messages carry them as OpenAI `image_url` parts with **base64 `data:` URLs** (what the llama.cpp WebUI
+sends); remote `http(s)` URLs, video and audio parts are rejected with a 400, as is any image when the server runs
+without `-vision`. `/props` reports `"modalities": {"vision": true}` so the WebUI offers image attachments.
+
+- The encoder loads on the first GPU **before** the text model (~0.5 GiB of weights for Qwen3.8-Flash-Next; about
+  1.1 GiB less free VRAM after the text model loads), so lower `-gs` if the text model no longer fits.
+- Images are rotated upright from their EXIF orientation (phone photos) and resized to at most `-vmp` pixels (the checkpoint allows 16.7 MP, which for a phone photo means
+  ~12k prompt tokens and a very large encoder pass); the log shows `image (W, H) -> (w, h): N tokens`.
+- Embeddings are cached per image (32, LRU), so a conversation that keeps an image in its history keeps reusing the
+  prefix cache across turns instead of re-encoding it with fresh token ids.
 
 ### N-gram table: disk, RAM or locked RAM
 
@@ -91,8 +108,32 @@ in available RAM, because a locked table can never be given back. When the lock 
 
 - `POST /v1/chat/completions` — prompt is built with the **model's own chat
   template** (`tokenizer_config.json`, rendered by HF `apply_chat_template`).
-  Streaming and non-streaming, `n > 1` (non-streaming only), `stop`, `logit_bias`, `seed`, `tools`
-  (passed to the template), `chat_template_kwargs`, `continue_final_message`.
+  Streaming and non-streaming, `n > 1` (non-streaming only), `stop`, `logit_bias`, `seed`, `tools`,
+  `chat_template_kwargs`, `continue_final_message`, images with `-vision`
+  ([messages.py](messages.py) turns request messages into template messages).
+  Tool calling ([tool_calls.py](tool_calls.py)): `tools` go to the model's template and the
+  `<tool_call>` blocks the model writes come back as OpenAI `tool_calls` (complete calls in stream
+  deltas and in the message, `finish_reason: "tool_calls"`, `content: null` when the answer is only
+  calls). Both the Qwen3-Coder/Qwen3.5+ XML body (`<function=...><parameter=...>`, values converted
+  to the types the tool's JSON schema declares) and the Hermes JSON body are understood; a block that
+  does not parse is returned as content. History may carry assistant `tool_calls` (arguments as the
+  usual JSON string) and `tool` messages. `tool_choice`: `"auto"` (default) or `"none"` (tools are
+  not shown to the model); `"required"` and named functions return 400 (they would need constrained
+  decoding). `parallel_tool_calls: false` keeps only the first call. Use `reasoning_format: "auto"`
+  (or `-rf auto`) with tools so a model's thinking stays out of the content. `/props` reports
+  `chat_template_caps` (`supports_tools`, `supports_tool_calls`, ...).
+  Reasoning with llama.cpp semantics ([reasoning.py](reasoning.py)): `reasoning_format`
+  `"auto"` (or `"deepseek"`) returns `<think>` blocks as `reasoning_content` (stream deltas
+  and message), whether the template opened the block (Qwen3.x) or the model did;
+  `thinking_budget_tokens` closes the block after that many tokens; `timings_per_token` adds
+  llama.cpp `timings` to the chunks. Without them (default `none`, `-rf`) output is unchanged.
+  Assistant history may carry `reasoning_content`; a raw `...</think>` in an assistant
+  `content` is split into it too, so the template renders one clean `<think>` block.
+  Without `max_tokens` a response may fill the remaining context, less the speculative draft
+  window (`-ndt`) the generator reserves past the limit.
+- `POST /v1/chat/completions/control` — `{"id": <completion id>, "action": "reasoning_end"}`
+  ends that running completion's reasoning (llama.cpp WebUI's skip-reasoning button). Needs
+  reasoning parsing on the original request; returns `{"success": bool, "message"?}`.
 - `POST /v1/completions` — raw prompt used **verbatim** (special tokens are
   encoded), so the client's own instruct template applies. Extensions:
   `add_bos` (default true), `parse_special` (default true).
@@ -155,3 +196,8 @@ Two ways to connect:
   ~8K coherency cliff under TabbyAPI.
 - Shutdown (Ctrl-C) takes a few seconds; the process hard-exits after uvicorn
   stops to avoid the known interpreter-teardown segfault.
+- HIP graphs are off by default in the server (`EXL3_ROCM_HIP_GRAPHS=1` turns them
+  back on). With them on, long sessions on hybrid models (Qwen3.8 27B, Flash-Next)
+  died with `Memory access fault ... on address 0x1000` after a few hundred thousand
+  decode tokens; with them off the same load ran twice as long without a fault, at
+  the same speed (graphs buy nothing in decode on ROCm, see RDNA_NOTES).
