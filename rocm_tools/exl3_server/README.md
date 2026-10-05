@@ -196,3 +196,8 @@ Two ways to connect:
   ~8K coherency cliff under TabbyAPI.
 - Shutdown (Ctrl-C) takes a few seconds; the process hard-exits after uvicorn
   stops to avoid the known interpreter-teardown segfault.
+- HIP graphs are off by default in the server (`EXL3_ROCM_HIP_GRAPHS=1` turns them
+  back on). With them on, long sessions on hybrid models (Qwen3.8 27B, Flash-Next)
+  died with `Memory access fault ... on address 0x1000` after a few hundred thousand
+  decode tokens; with them off the same load ran twice as long without a fault, at
+  the same speed (graphs buy nothing in decode on ROCm, see RDNA_NOTES).

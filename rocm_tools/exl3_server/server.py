@@ -38,6 +38,12 @@ blocks come back as OpenAI tool_calls with finish_reason "tool_calls".
 import sys, os
 from pathlib import Path
 
+# HIP graphs off unless asked for (EXL3_ROCM_HIP_GRAPHS=1). With them on (the ROCm >= 7.14
+# default), long serving sessions on hybrid models died with a GPU memory access fault reading
+# near address 0 after ~200k decode tokens; the same load with them off ran 423k tokens clean,
+# at the same decode speed. Read by the extension at the first graph step, so set it early.
+os.environ.setdefault("EXL3_ROCM_HIP_GRAPHS", "0")
+
 # Prefer an installed exllamav3; fall back to the repo this script lives in
 # (rocm_tools/exl3_server -> repo root), then to sibling checkouts
 try:
@@ -817,6 +823,9 @@ async def lifespan(app: FastAPI):
         cpu_cache_size = int(a.cpu_cache_size * 1024 ** 3),
         recurrent_cache_size = int(a.recurrent_cache_size * 1024 ** 3),
     )
+    if torch.version.hip:
+        graphs = os.environ.get("EXL3_ROCM_HIP_GRAPHS") == "1"
+        print(f" -- HIP graphs {'ON (EXL3_ROCM_HIP_GRAPHS=1)' if graphs else 'off (EXL3_ROCM_HIP_GRAPHS=1 turns them on)'}", flush = True)
     print(f" -- Server ready: http://{a.host}:{a.port} (model: {state.model_name}, "
           f"context: {state.context_length} tokens)", flush = True)
     yield
