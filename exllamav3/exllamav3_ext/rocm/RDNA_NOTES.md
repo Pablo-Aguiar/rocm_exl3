@@ -715,6 +715,38 @@ needs root to raise it.
 Open: hc_apply fold into the next GatedResidual site; GDN launch fusion; vendored fla
 `recompute_w_u_fwd_kernel` spills 1608 B.
 
+### QSA sparse decode: stale score tail (GPU faults in serving)
+
+**Symptom** (2026-10-05, RX 7900 XT): exl3_server on Flash-Next died after ~30 min of
+WebUI use, and within 1-1.5 min under an HTTP stress client: `GPU Hang` + MODE1 reset, or
+`Memory access fault` at a 0x7f... address. With `HIP_LAUNCH_BLOCKING=1` the last
+synchronous point was `moe_decode` or `BC_Attention.run`, a victim and the culprit. Same
+signature as CarouselAether issue #7 (long cached conversation, then an unrelated prompt;
+`EXL3_BC_ATTN=0` avoids it). `EXL3_BC_ATTN=0` ran the stress load 16 min clean.
+
+**Cause.** In the sparse regime, `BC_Attention::run_gr` calls `dsa_topk_gr` on the slot's
+full static score width (pooled-plane capacity). Only a captured graph patches the scan
+width down to `t_scan` per replay. The scoring kernel writes `[0, t_scan)`, and the `-inf`
+fill runs once, at slot configure. With HIP graphs off (the ROCm default) every step is
+eager, so the top-k also scans whatever a longer context left past `t_scan`: the buffer
+(`bca_qsa_scores`) is shared by every layer and the server warmup. Out-of-context blocks
+expand to token indices past the sequence, and the gather reads block-table entries past
+the row, i.e. garbage pages. Measured: the first request after warmup (2415 tokens,
+`t_scan` 603) selected 317 of 512 blocks >= 603, up to page 16 of a 16-wide block table.
+Selections inside the context were also wrong, since another conversation's scores chose
+the blocks. That degraded attention silently in every QSA model served without graphs.
+
+**Fix** (`EXL3_ROCM_QSA_TAIL`, rocm_py; upstream C++ untouched): track, per score
+backing, the first column that can hold no finite score. Before each eager sparse step,
+fill `[t_scan, high)` with `-inf` when the context shrank. Growing contexts never fill;
+a shrink costs one fill per backing. Proof tool: `rocm_tools/qsa_select_check.py`
+(fails with `EXL3_ROCM_QSA_TAIL=0`, passes with it).
+
+Graphs on are exposed too: each slot's first, eager run scans the full width. The same
+full-width top-k pattern appears in `mla_attention.cpp` / `dsv4_attn.cpp` at the
+`dsa_topk_gr` calls without a device-side T. Not audited: check whether their scoring
+writes past T before relying on DS4 / GLM serving with graphs off.
+
 ## HIP graphs
 
 `graph.cu` is excluded on ROCm for `rocm/graph_rdna.hip`, which gates capture on the
@@ -927,6 +959,7 @@ Under `rocm_tools/` (build scripts write to `/tmp` or `$OUT_DIR`). One row per t
 | `bench_dsa_decode.py` | DSA decode split + combine: fp64 check, graph-replay us, spills; `--sweep-old/--sweep-new` |
 | `bench_dsa_prefill.py` | DSA one-shot prefill kernel: timing and sweeps |
 | `decode_agree.py` | greedy-agreement A/B of two builds / switches (prefix match, KL, top-10) |
+| `qsa_select_check.py` | QSA sparse decode: every selected block inside the context, long -> short prompts (fails with `EXL3_ROCM_QSA_TAIL=0`) |
 | `wmma_gemm_check.py` | WMMA GEMM backend correctness (pinned configs, partial tiles, strides, replay) |
 | `bench_wmma_gemm.py` | WMMA GEMM backend vs hipBLAS |
 | `tune_wmma_gemm.py`, `gen_wmma_gemm_table.py` | WMMA GEMM tuning and table generation (`--tune`, `--check`) |
