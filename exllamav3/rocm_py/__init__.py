@@ -116,6 +116,14 @@ Environment switches (all default to the safe value for this backend):
                            half-rate MoE layers off moe_decode (read at load);
                            integer-K tensors never read it
 
+  Added 2026-10-06 (Qwen3.8-Flash-Next GPU faults):
+
+  EXL3_ROCM_QSA_TAIL=0     do not clear the stale tail of the QSA score buffer
+                           before eager sparse BC decode steps. NOT advised:
+                           without it the top-k selects blocks past the context
+                           and the gather reads outside the block table (see
+                           the note at the patch)
+
 These are bisect handles, not permanent policy -- turn one on, run a prompt, see
 whether the output degrades. Each one's justification is a measurement recorded
 at the patch, not an inherited assumption; a guard whose reason has gone stale
@@ -296,6 +304,74 @@ def apply() -> list[str]:
             applied.append("DSA split kernel retuned for RDNA (BLOCK_H=8, num_warps=8; spills 2050->438)")
         except Exception as e:
             applied.append(f"!! FAILED DSA retune patch: {type(e).__name__}: {e}")
+
+    # ------------------------------------------------------------------
+    # QSA sparse decode: clear the stale score tail before eager BC steps
+    # ------------------------------------------------------------------
+    # BC_Attention::run_gr's sparse regime calls dsa_topk_gr on the slot's full
+    # static score width (pooled-plane capacity); only a captured graph patches
+    # the scan width down to t_scan per replay. The scoring kernel writes [0,
+    # t_scan) and the -inf fill happens once, at slot configure. With HIP graphs
+    # off (the ROCm default, graph_rdna.hip) every step is eager, so the top-k
+    # also scans whatever an earlier, longer context left past t_scan -- the
+    # buffer ("bca_qsa_scores") is shared by every layer and by the server's
+    # warmup. It then selects blocks past the context, the expansion turns them
+    # into token indices past the sequence, and the gathered attention reads
+    # block-table entries past the row: garbage pages, Memory access fault /
+    # GPU hang (exl3_server on Flash-Next died within ~1 min of serving;
+    # CarouselAether issue #7). Measured 2026-10-06: first request after warmup
+    # (2415 tokens, t_scan 603) selected 317 of 512 blocks >= t_scan, up to
+    # page 16 of a 16-wide block table. Selections inside the context are wrong
+    # too (attention over another conversation's block choice), silently.
+    #
+    # The fix keeps upstream's C++ untouched: track, per score backing, the
+    # highest column that can hold a finite score, and fill [t_scan, high) with
+    # -inf whenever the context shrinks (new or edited request, rejected
+    # drafts). Growing contexts never fill; a shrink costs one fill per backing
+    # (the first layer of the step), not one per layer.
+    # EXL3_ROCM_QSA_TAIL=0 restores upstream behavior (not advised).
+    if _env_on("EXL3_ROCM_QSA_TAIL", True):
+        try:
+            import torch as _torch
+            from ..modules.attention_fn import bc_attn as _bca
+            from ..util.tensor import g_tensor_cache as _gtc
+
+            _orig_bca_step = _bca.BCAttn.step
+            _qsa_high = {}   # score backing data_ptr -> first column known to hold no finite score
+
+            def _qsa_scores_backing(self, R):
+                # Same geometry and cache key as BCAttn._configure_qsa's sbuf("bca_qsa_scores", R, s_max)
+                cache = self.__dict__.setdefault("_rdna_qsa_scores", {})
+                b = cache.get(R)
+                if b is None:
+                    cap = self.qsa_layer.pooled.shape[0] * self.qsa_layer.pooled.shape[1]
+                    s_max = -(-cap // 128) * 128
+                    nb = 1 << max(R * s_max - 1, 0).bit_length()
+                    flat = _gtc.get(self.device, (nb,), _torch.half, "bca_qsa_scores")
+                    b = flat[: (nb // s_max) * s_max].view(-1, s_max)
+                    cache[R] = b
+                return b
+
+            def _bca_step_rdna(self, x, cache_seqlens, block_table, position, positions,
+                               position_ids, inv_freq, causal = True, host_seqlens = None):
+                bsz, q_len = x.shape[0], x.shape[1]
+                if self.qsa and causal and bsz == 1 and host_seqlens is not None:
+                    t_total = int(host_seqlens.max().item()) + q_len
+                    if t_total > self.qsa_threshold:
+                        b = _qsa_scores_backing(self, q_len)
+                        t_scan = t_total // self.qsa_idx.compress_ratio
+                        key = b.data_ptr()
+                        high = _qsa_high.get(key, b.shape[1])
+                        if high > t_scan:
+                            b[:, t_scan:high].fill_(-float("inf"))
+                        _qsa_high[key] = t_scan
+                return _orig_bca_step(self, x, cache_seqlens, block_table, position, positions,
+                                      position_ids, inv_freq, causal, host_seqlens)
+
+            _bca.BCAttn.step = _bca_step_rdna
+            applied.append("QSA sparse decode: stale score tail cleared before eager BC steps (EXL3_ROCM_QSA_TAIL)")
+        except Exception as e:
+            applied.append(f"!! FAILED QSA score tail patch: {type(e).__name__}: {e}")
 
     # ------------------------------------------------------------------
     # DSA decode: MQA-specialized split kernel (rocm_py/dsa_decode_rdna.py)
