@@ -12,7 +12,7 @@ para obter dependências npm; execução usa somente os módulos nativos do Node
 
 ```bash
 cd /path/to/rocm_exl3
-./rocm_tools/exl3_webui/prepare.sh
+./rocm_tools/exl3_webui/prepare.sh            # checkout padrão: ~/Projetos/llama.cpp
 # Ou indique outro checkout de origem:
 ./rocm_tools/exl3_webui/prepare.sh /caminho/llama.cpp
 ```
@@ -29,7 +29,7 @@ quando ele mesmo fecha (Ctrl+C, falha ou `kill`). As opções passam pelo `serve
 
 ```bash
 python rocm_tools/exl3_server/server.py -m MODELO -cs 32768 -vision \
-    -webui_tools all -webui_tools_root ~/projetos   # opcional: ferramentas de servidor
+    -webui_tools all -webui_tools_root ~/Projetos   # opcional: ferramentas de servidor
 # -webui_port N, -webui_mcp_proxy; -no_webui não inicia a interface
 ```
 
@@ -42,7 +42,7 @@ cd /path/to/rocm_exl3
 ./rocm_tools/exl3_webui/run.sh
 ./rocm_tools/exl3_webui/run.sh --backend http://127.0.0.1:OUTRA_PORTA --port 3954
 ./rocm_tools/exl3_webui/run.sh --mcp-proxy   # habilita o proxy para servidores MCP sem CORS
-./rocm_tools/exl3_webui/run.sh --tools all --tools-root ~/projetos   # ferramentas de servidor (abaixo)
+./rocm_tools/exl3_webui/run.sh --tools all --tools-root ~/Projetos   # ferramentas de servidor (abaixo)
 ```
 
 Inicie seu servidor EXL3 com o comando habitual. Abra a interface e converse.
@@ -101,8 +101,8 @@ Ferramentas de servidor (como `llama-server --tools`): o auxiliar as serve em `/
 quando iniciado com `--tools` e uma raiz obrigatória:
 
 ```bash
-./run.sh --tools all --tools-root ~/projetos                      # arquivos
-./run.sh --tools all,exec_shell_command --tools-root ~/projetos   # arquivos e shell
+./run.sh --tools all --tools-root ~/Projetos                      # arquivos
+./run.sh --tools all,exec_shell_command --tools-root ~/Projetos   # arquivos e shell
 ```
 
 `all` liga `read_file`, `file_glob_search`, `grep_search`, `write_file`, `edit_file`

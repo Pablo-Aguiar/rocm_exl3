@@ -3,7 +3,7 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 revision=6a1a922d269908a29cbd4b49c27e6a8e7fd10fae
-source_checkout="${1:-~/AI/llama.cpp}"
+source_checkout="${1:-$HOME/Projetos/llama.cpp}"
 source_checkout="$(realpath -- "$source_checkout")"
 git -C "$source_checkout" cat-file -e "$revision^{commit}"
 mkdir -p .cache
