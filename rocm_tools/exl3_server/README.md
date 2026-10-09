@@ -6,7 +6,7 @@ file, no config — model loading and default sampling flags are the same ones
 handful of server flags.
 
 ```sh
-python rocm_tools/exl3_server/server.py -m ~/models/Laguna-S-2.1-exl3-4.00bpw -cs 32768
+python rocm_tools/exl3_server/server.py -m /path/to/models/Laguna-S-2.1-exl3-4.00bpw -cs 32768
 # serves on http://127.0.0.1:3953
 # python server.py --help lists every flag with its default (except -cs: its help
 # shows 32768, but the real default is the model's max context)
@@ -24,7 +24,7 @@ are the *defaults*; each request can override them.
 Speculative decoding works like llama.cpp's `--model-draft`: `-dm <dir>` loads
 a separate draft model — including **DFlash / EAGLE-3-style drafters**
 (exllamav3 has dedicated `DFlashDraftModel` and `DFlashLagunaForCausalLM`
-architectures; `-dm ~/models/Laguna-S-2.1-DFlash` loads Poolside's BF16
+architectures; `-dm /path/to/models/Laguna-S-2.1-DFlash` loads Poolside's BF16
 drafter directly, no quantization needed) — `-mtp` uses the model's own MTP
 head (DeepSeek V4 etc.), `-ngram 2` drafts from repeats in the context with no
 extra model, and `-dds` skips drafting while the acceptance rate is low. Draft acceptance shows
@@ -106,7 +106,7 @@ PLE models (Qwen3.8-Flash-Next) carry a ~36 GiB hashed n-gram embedding table. Y
 prints how to raise it:
 
 ```sh
-ulimit -l unlimited && python rocm_tools/exl3_server/server.py -m ~/models/Qwen3.8-Flash-Next-... -cs 65536 -ngl
+ulimit -l unlimited && python rocm_tools/exl3_server/server.py -m /path/to/models/Qwen3.8-Flash-Next-... -cs 65536 -ngl
 # the hard limit must allow it: /etc/security/limits.conf ->   <user>  -  memlock  unlimited   (log in again)
 # systemd service:            LimitMEMLOCK=infinity
 # or, as root:                prlimit --pid <pid> --memlock=unlimited:unlimited
