@@ -30,9 +30,12 @@ Exception: branch `fix/reduce-lane0-store` edits upstream `exllamav3_ext/reducti
   - `fix/reduce-lane0-store`: kernel block-reduce race (library);
   - `fix/rocm-hip-graphs-default`: HIP graphs off by default (library, `graph_rdna.hip`, `rocm_py`, RDNA_NOTES);
   - `feat/exl3-server-webui`: `rocm_tools/` only (server, WebUI) and this file.
+  - `fix/cpu-moe-fp16-overflow`: CPU-offload prefill fp32 down projection and ROCm-safe host-to-device copies (turboderp `2b8d462`, `6b972df`), plus `rocm_tools/nan_trace.py`;
+  - `fix/turboderp-backports`: fixes cherry-picked from turboderp's `master` after v1.5.3, logged in `rocm_patches/UPSTREAM_BACKPORTS.md`;
+  - `fix/server-generation-errors`: generation failures reach the client as an error event / 500 (server and WebUI).
 - `develop`: `main` plus a `merge --no-ff` of every topic branch. It is what gets built and run; never commit to it directly.
 - New work: `git switch -c feat/<subject> main` (or `fix/`), one commit per logical change with tests passing, then merge into `develop`. After `main` moves, rebase unpublished topic branches onto it (or merge `main` into published ones) and rebuild `develop`.
-- Remotes: `origin` is the private `Pablo-Aguiar/rocm_exl3`; `upstream` is fetch-only (its push URL is disabled).
+- Remotes: `origin` is the private `Pablo-Aguiar/rocm_exl3`; `upstream` is fetch-only (its push URL is disabled), as is `turboderp` (`turboderp-org/exllamav3`, the original project; v1.6.0 has its own ROCm backend). Backport turboderp fixes with `git cherry-pick -x` and record each in `rocm_patches/UPSTREAM_BACKPORTS.md`; fixes to sources the ROCm build replaces go to the `_rdna` sibling too.
 - Commit subjects: `component: summary` in English, as upstream does; the body says why.
 
 ## Build
