@@ -209,6 +209,13 @@ Two ways to connect:
   ~8K coherency cliff under TabbyAPI.
 - Shutdown (Ctrl-C) takes a few seconds; the process hard-exits after uvicorn
   stops to avoid the known interpreter-teardown segfault.
+- Don't serve with `-asnf` (`--autosplit_no_forward`, a debug flag). It skips the
+  autosplit's measuring forward, so a model + cache that does not fit VRAM still loads,
+  and the overflow shows up later as a segfault inside `libamdhip64` (`hipLaunchKernel`)
+  instead of an out-of-memory error. Measured with Qwen3.8-Flash-Next at
+  `-vision -cs 153600 -cq 6 -mcl 38 -mtp`: it crashed in warmup every time with
+  `-asnf`, and without `-asnf` the loader refused with "Insufficient VRAM". At `-mcl 40`
+  it fits, and MTP decodes at ~29.8 t/s.
 - HIP graphs are off by default in the server (`EXL3_ROCM_HIP_GRAPHS=1` turns them
   back on). With them on, long sessions on hybrid models (Qwen3.8 27B, Flash-Next)
   died with `Memory access fault ... on address 0x1000` after a few hundred thousand
