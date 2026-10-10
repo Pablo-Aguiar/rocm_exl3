@@ -204,3 +204,7 @@ Two ways to connect:
   died with `Memory access fault ... on address 0x1000` after a few hundred thousand
   decode tokens; with them off the same load ran twice as long without a fault, at
   the same speed (graphs buy nothing in decode on ROCm, see RDNA_NOTES).
+- With CPU expert offload (`-mcl` / `-mcs`) the server pins the expert workers one per
+  physical core (`EXL3_MOE_CPU_PIN=1`; `=0` leaves placement to the scheduler, the library's
+  Linux default). Qwen3.8-Flash-Next at `-mcl 38 -mct 18` on an i9-9980XE decoded 28.7 t/s
+  pinned against 24.7 unpinned.

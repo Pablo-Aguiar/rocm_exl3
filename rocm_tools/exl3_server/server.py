@@ -44,6 +44,13 @@ from pathlib import Path
 # at the same decode speed. Read by the extension at the first graph step, so set it early.
 os.environ.setdefault("EXL3_ROCM_HIP_GRAPHS", "0")
 
+# CPU MoE offload (-mcl / -mcs): pin the expert workers one per physical core, with the host
+# process kept off their logical processors (EXL3_MOE_HOST_CORES), unless asked otherwise.
+# Upstream leaves pinning off on Linux, trusting the scheduler; on an 18-core i9-9980XE
+# (CachyOS kernel, Qwen3.8-Flash-Next at -mcl 38 -mct 18) decode ran 24.7 t/s unpinned and 28.7
+# pinned, steady across restarts. Read when the worker starts. EXL3_MOE_CPU_PIN=0 unpins.
+os.environ.setdefault("EXL3_MOE_CPU_PIN", "1")
+
 # Prefer an installed exllamav3; fall back to the repo this script lives in
 # (rocm_tools/exl3_server -> repo root), then to sibling checkouts
 try:
