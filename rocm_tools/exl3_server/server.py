@@ -63,6 +63,7 @@ import hashlib
 import io
 import json
 import time
+import traceback
 import uuid
 from collections import OrderedDict
 from contextlib import asynccontextmanager
@@ -493,6 +494,28 @@ def log_request(kind: str, final: dict, detail: str = ""):
         print(msg, flush = True)
     except Exception:
         pass
+
+
+def generation_error(e: BaseException, kind: str) -> dict:
+    """Log a failed generation once and build the client's error body (llama-server / OpenAI
+    shape). The generator has already contained the failure to this job (reap_failed_job), so
+    the server keeps serving; a streamed request gets this as its last event instead of a
+    stream that just stops."""
+    print(f" !! {kind}: generation failed: {type(e).__name__}: {e}", flush = True)
+    traceback.print_exception(e)
+    return {"error": {"code": 500, "message": f"{type(e).__name__}: {e}", "type": "server_error"}}
+
+
+async def gather_jobs(coros, jobs: list[AsyncJob], kind: str):
+    """asyncio.gather over the n completions of one request. On a failure the sibling jobs are
+    cancelled (gather leaves them running) and the error goes back as a 500 JSON body; returns
+    (results, None) or (None, JSONResponse)."""
+    try:
+        return await asyncio.gather(*coros), None
+    except Exception as e:
+        for job in jobs:
+            await job.cancel()
+        return None, JSONResponse(generation_error(e, kind), status_code = 500)
 
 
 def sse(obj: dict) -> str:
@@ -950,6 +973,7 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
 
             final = {}
             done = False
+            failed = False
             watch = DisconnectWatch(request, job)
             if out.splitter is not None:
                 state.running_chats[cmpl_id] = out
@@ -976,12 +1000,16 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
                             timings = timings_from_final(final, prompt_len) if body.timings_per_token else None)
                 yield "[DONE]"
                 log_request("chat (stream)", final, out.describe())
+            except Exception as e:
+                failed = True
+                yield sse(generation_error(e, "chat (stream)"))
             finally:
                 state.running_chats.pop(cmpl_id, None)
                 watch.stop()
                 if not done:
                     await job.cancel()
-                    print(" -- Client disconnected, job cancelled", flush = True)
+                    if not failed:
+                        print(" -- Client disconnected, job cancelled", flush = True)
 
         # EventSourceResponse (not StreamingResponse): under ASGI spec >= 2.4 starlette only
         # notices a disconnect when a write fails, abandoning the generator un-closed and
@@ -992,7 +1020,9 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
     # Non-streaming, n completions
     outs = [ChatOutput(body, ids, make_job(body, ids, max_new, body.stop, identifier = i, embeddings = embs))
             for i in range(body.n)]
-    results = await asyncio.gather(*(collect_chat(o, request) for o in outs))
+    results, err = await gather_jobs((collect_chat(o, request) for o in outs), [o.job for o in outs], "chat")
+    if err is not None:
+        return err
     choices = []
     final = {}
     for i, (acc, fin) in enumerate(results):
@@ -1072,6 +1102,7 @@ async def completions(request: Request, body: CompletionRequest):
 
             final = {}
             done = False
+            failed = False
             watch = DisconnectWatch(request, job)
             try:
                 async for r in job:
@@ -1088,11 +1119,15 @@ async def completions(request: Request, body: CompletionRequest):
                             usage = usage_dict(final) if include_usage else None)
                 yield "[DONE]"
                 log_request("completion (stream)", final)
+            except Exception as e:
+                failed = True
+                yield sse(generation_error(e, "completion (stream)"))
             finally:
                 watch.stop()
                 if not done:
                     await job.cancel()
-                    print(" -- Client disconnected, job cancelled", flush = True)
+                    if not failed:
+                        print(" -- Client disconnected, job cancelled", flush = True)
 
         # EventSourceResponse (not StreamingResponse): under ASGI spec >= 2.4 starlette only
         # notices a disconnect when a write fails, abandoning the generator un-closed and
@@ -1101,7 +1136,9 @@ async def completions(request: Request, body: CompletionRequest):
         return CancellingStreamResponse(stream())
 
     jobs = [make_job(body, ids, max_new, body.stop, identifier = i) for i in range(body.n)]
-    results = await asyncio.gather(*(collect_job(j, request) for j in jobs))
+    results, err = await gather_jobs((collect_job(j, request) for j in jobs), jobs, "completion")
+    if err is not None:
+        return err
     choices = []
     final = {}
     for i, (text, fin) in enumerate(results):
@@ -1239,6 +1276,7 @@ async def native_completion(request: Request, body: NativeCompletionRequest):
             tokens_all: list[int] = []
             final = {}
             done = False
+            failed = False
             watch = DisconnectWatch(request, job)
             try:
                 async for r in job:
@@ -1257,11 +1295,15 @@ async def native_completion(request: Request, body: NativeCompletionRequest):
                     return
                 yield sse(final_payload("", tokens_all, final))
                 log_request("native completion (stream)", final)
+            except Exception as e:
+                failed = True
+                yield sse(generation_error(e, "native completion (stream)"))
             finally:
                 watch.stop()
                 if not done:
                     await job.cancel()
-                    print(" -- Client disconnected, job cancelled", flush = True)
+                    if not failed:
+                        print(" -- Client disconnected, job cancelled", flush = True)
 
         # EventSourceResponse (not StreamingResponse): under ASGI spec >= 2.4 starlette only
         # notices a disconnect when a write fails, abandoning the generator un-closed and
@@ -1284,6 +1326,9 @@ async def native_completion(request: Request, body: NativeCompletionRequest):
     except asyncio.CancelledError:
         await job.cancel()
         raise
+    except Exception as e:
+        await job.cancel()
+        return JSONResponse(generation_error(e, "native completion"), status_code = 500)
     finally:
         watch.stop()
     log_request("native completion", final)
