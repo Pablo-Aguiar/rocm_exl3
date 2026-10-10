@@ -24,6 +24,16 @@ git diff --stat v1.5.3 -- '*.cu' '*.cuh' '*.cpp' '*.h' ':(exclude)exllamav3/exll
 # (empty)
 ```
 
+> **In this fork's `develop`** the statement holds for the ROCm port itself, not for the whole tree.
+> Fixes backported from turboderp's `master` after v1.5.3 change upstream C++ sources that the ROCm
+> build compiles as they are: `reduction.cuh`, `cache/q_cache_kernels.cuh`, `cpu/moe_mul1.*`, `bindings.cpp`,
+> `libtorch/gated_delta_net.cpp` and `stloader.*`. They also change `rope.cu`, `quant/exl3_moe.cu`
+> and `quant/quantize_tiles_kernel.cuh`, in step with the `rocm/` siblings that replace them. Each
+> change is upstream's own, cherry-picked with `-x` (the `reduction.cuh` lane-0 store, branch
+> `fix/reduce-lane0-store`, is upstream's `96d4db1`). `rocm_patches/UPSTREAM_BACKPORTS.md` lists
+> them, along with the upstream Python files those backports touch, which the table below leaves
+> out.
+
 Outside `rocm/`, `rocm_py/` and `rocm_tools/` (and the fork's own `bench/`, `docs/`, `rocm_patches/` and notes),
 seven upstream files differ from v1.5.3. There is also one added file (`requirements_rocm.txt`) and a few ignore
 lines in `.gitignore`:
