@@ -40,6 +40,10 @@ class DraftConfidenceCalibrator:
 
 
     def add_label(self, score: float, accepted: bool):
+        # A non-finite score (NaN logits from the drafter) carries no information about the
+        # mapping and has no bin; drop the label rather than raise in the verification pass
+        if not math.isfinite(score):
+            return
         idx = math.floor(score / self.bin_width)
         b = self.bins.get(idx)
         if b is None:
@@ -98,6 +102,10 @@ class DraftConfidenceCalibrator:
         nearest above). Optimistic 1.0 while no statistics are available, so sequential
         drafting keeps producing full windows (and labels) during the learning phase.
         """
+        # A non-finite score means the drafter's logits were not finite: nothing in that draft
+        # is worth verifying, so estimate zero and let the window be cut here, burn-in or not
+        if not math.isfinite(score):
+            return 0.0
         if self.total < self.burn_in or not self.bins:
             return 1.0
         idx = math.floor(score / self.bin_width)
