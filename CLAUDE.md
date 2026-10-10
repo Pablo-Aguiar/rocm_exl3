@@ -91,7 +91,7 @@ python examples/chat.py -m <dir> -mode <prompt_mode>
 python convert.py -i <in> -o <out> -w <work> -b <bpw>     # untested on RDNA
 ```
 
-Always pass `-cs`: the default cache size is the model's max context, which can be 256K–1M. Model and sampler flags come from `exllamav3.model_init.add_args`, shared with `examples/chat.py`. The README's Server section has the full flag table.
+Always pass `-cs`: the default cache size is the model's max context, which can be 256K–1M. Don't pass `-asnf`: it lets a configuration that doesn't fit VRAM load, and it then segfaults in the HIP runtime (server README). Model and sampler flags come from `exllamav3.model_init.add_args`, shared with `examples/chat.py`. The README's Server section has the full flag table.
 
 ## Server / WebUI architecture
 
