@@ -6,6 +6,7 @@ import numpy as np
 import torch
 
 from ..ext import exllamav3_ext as ext
+from ..util.device_copy import host_to_device
 from ..util.misc import Cleanupper, install_parent_death_signal
 from ..util.shm import check_shm_capacity
 from ..util.memory import check_host_memory, windows_memory_status
@@ -848,7 +849,7 @@ class MoeCpuHost:
                   flush = True)
 
     def register_layer(self, key, gate_keys, up_keys, down_keys, activation, act_limit, hi, ho, topk,
-                       proj_dims = None, aux = None):
+                       proj_dims = None, aux = None, interm_fp32 = False):
         if key in self.by_key:
             # Autosplit rollback retry: the child keeps its copy, reuse the index, but take
             # the re-fetched aux tensors: the retry runs on a different device, and the stored
@@ -869,6 +870,7 @@ class MoeCpuHost:
             hi = hi, ho = ho, topk = topk,
             num_experts = len(up_keys),
             proj_dims = proj_dims,
+            interm_fp32 = interm_fp32,      # resident experts' gate/up output dtype (BlockSparseMLP interm_dtype)
         )
         if proj_dims is not None:
             # Deterministic per-expert byte layout (gate, up, down), mirrored by the worker's
@@ -1384,14 +1386,17 @@ class MoeCpuHost:
         self.sstate[key] = st
         return st
 
-    def _dq_linear(self, x, trellis_view, dims, suh, svh, bias, w_scratch):
-        """reconstruct-path linear: had_in(x * suh) @ W -> had_out * svh (+ bias)"""
+    def _dq_linear(self, x, trellis_view, dims, suh, svh, bias, w_scratch, out_dtype = torch.half):
+        """reconstruct-path linear: had_in(x * suh) @ W -> had_out * svh (+ bias). out_dtype
+        follows the resident experts (fp32 for the down projection, the model's interm_dtype
+        for gate/up): on models with massive activations the output-side Hadamard concentrates
+        a 128-block past the fp16 range, and an in-place fp16 transform overflows to inf"""
         k, n, K = dims
         xh = torch.empty_like(x)
         ext.had_r_128(x, xh, suh, None, 1.0)
         w = w_scratch[:k * n].view(k, n)
         ext.reconstruct(w, trellis_view, K, False, True)
-        y = torch.empty((x.shape[0], n), dtype = torch.half, device = x.device)
+        y = torch.empty((x.shape[0], n), dtype = out_dtype, device = x.device)
         ext.hgemm(xh, w, y)
         ext.had_r_128(y, y, None, svh, 1.0)
         if bias is not None:
@@ -1571,7 +1576,7 @@ class MoeCpuHost:
         table = np.zeros(E + 1, dtype = np.bool_)
         for e in streamed:
             table[e + 1] = True
-        smask1 = torch.from_numpy(table).to(y.device, non_blocking = True)
+        smask1 = host_to_device(torch.from_numpy(table), y.device)
         is_streamed = smask1.index_select(0, shifted)
         sel_tail = flat.masked_fill(is_streamed, -1).view(rows, topk)
         tidx = (sel_tail >= 0).any(dim = 1).nonzero(as_tuple = True)[0]
@@ -1702,9 +1707,8 @@ class MoeCpuHost:
                     # Placeholder gate tables, never dereferenced (gate GEMM is skipped)
                     for i in (0, 1, 2):
                         tbl[i] = tbl[i + 3]
-                tblt = torch.tensor(tbl, dtype = torch.int64).to(y.device, non_blocking = True)
-                ec = torch.tensor([counts_h[e] for _, e, _, _ in per_e] + [0],
-                                  dtype = torch.long).to(y.device, non_blocking = True)
+                tblt = host_to_device(torch.tensor(tbl, dtype = torch.int64), y.device)
+                ec = host_to_device(torch.tensor([counts_h[e] for _, e, _, _ in per_e] + [0], dtype = torch.long), y.device)
                 tok = torch.cat([seg for _, _, seg, _ in per_e])
                 wts = torch.cat([wseg for _, _, _, wseg in per_e]).half()
                 Ku, Kd = pd["u"][2], pd["d"][2]
@@ -1785,21 +1789,25 @@ class MoeCpuHost:
                     numel = (k // 16) * (n // 16) * 16 * K
                     return vslot[boff + off_b // 2 : boff + off_b // 2 + numel] \
                         .view(k // 16, n // 16, 16 * K)
+                # Same output dtypes as the resident experts: the intermediate as the model's
+                # interm_dtype, the down projection fp32 (the activation casts to half for the
+                # down GEMM either way)
+                idt = torch.float if spec.get("interm_fp32") else torch.half
                 if gated:
                     gy = self._dq_linear(xg, tview(0, pd["g"]), pd["g"],
                                          aux["suh_g"][e], aux["svh_g"][e],
                                          aux["bias_g"][e] if aux.get("bias_g") else None,
-                                         st["w_scratch"])
+                                         st["w_scratch"], out_dtype = idt)
                 uy = self._dq_linear(xg, tview(gb, pd["u"]), pd["u"],
                                      aux["suh_u"][e], aux["svh_u"][e],
                                      aux["bias_u"][e] if aux.get("bias_u") else None,
-                                     st["w_scratch"])
+                                     st["w_scratch"], out_dtype = idt)
                 a = self._act(spec, gy if gated else None, uy) if gated else self._act(spec, None, uy)
                 dy = self._dq_linear(a, tview(gb + ub, pd["d"]), pd["d"],
                                      aux["suh_d"][e], aux["svh_d"][e],
                                      aux["bias_d"][e] if aux.get("bias_d") else None,
-                                     st["w_scratch"])
-                out.index_add_(0, idx, dy[:, :h].float() * we)
+                                     st["w_scratch"], out_dtype = torch.float)
+                out.index_add_(0, idx, dy[:, :h] * we)
             st["wconsumed_ev"][ws].record(torch.cuda.current_stream())
 
         # Collect the CPU tail (by now usually complete) and merge

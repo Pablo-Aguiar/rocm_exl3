@@ -962,6 +962,7 @@ Under `rocm_tools/` (build scripts write to `/tmp` or `$OUT_DIR`). One row per t
 | `isa_diff.py` | two .so builds compared instruction by instruction (isolation proof) |
 | `moe_ref32.py` | fused MoE and per-expert path vs an fp32 reference |
 | `moe_check.py` | fused MoE vs the per-expert path |
+| `nan_trace.py` | first module with a non-finite output during a long prefill, router calls that selected `-1` (NaN scores), and the headroom of the CPU-offload stream reconstruct outputs |
 | `bench_moe_kernel.py` | `ext.exl3_moe` alone on synthetic expert tables; `--check` pipe 0 vs 1 bitwise |
 | `bench_moe.py` | real-model MoE layer timing |
 | `bench_mgemm.py` | mgemm from Python outside any graph (profilable), coverage-checked |
