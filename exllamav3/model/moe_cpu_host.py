@@ -10,6 +10,7 @@ from ..util.device_copy import host_to_device
 from ..util.misc import Cleanupper, install_parent_death_signal
 from ..util.shm import check_shm_capacity
 from ..util.memory import check_host_memory, windows_memory_status
+from .moe_cpu_affinity import plan_host_cpus, default_worker_threads, apply_process_affinity, process_cpus
 from .model_tp_cuda import (
     cuda_host_register,
     cuda_host_unregister,
@@ -79,9 +80,19 @@ class MoeCpuTuning:
         self.num_slots = int(os.environ.get("EXL3_MOE_CPU_SLOTS", 4))
         assert 1 <= self.num_slots <= 8, "EXL3_MOE_CPU_SLOTS must be 1..8 (MOE_MAX_SLOTS in moe_handoff.h)"
         self.cap_rows = int(os.environ.get("EXL3_MOE_CPU_SLOT_ROWS", 64))
+        # Physical cores kept free of pool workers for the host process when the pool pins its
+        # workers (EXL3_MOE_CPU_PIN); the host is confined to them once the worker has started,
+        # see moe_cpu_affinity.py. 0 disables the reservation and the pinning
+        self.host_cores = int(os.environ.get("EXL3_MOE_HOST_CORES", 1))
         # Thread count fallback chain ends here; config.infer_params.moe_cpu_threads (or the
-        # draft/MTP equivalent) takes precedence per host when set (MoeCpuHost.__init__)
-        self.threads = int(os.environ.get("EXL3_MOE_CPU_THREADS", max(1, (os.cpu_count() or 2) // 2)))
+        # draft/MTP equivalent) takes precedence per host when set (MoeCpuHost.__init__).
+        # Default: physical cores minus host_cores; cpu_count/2 when host_cores is 0, pinning
+        # is off or the topology is unreadable
+        _, n_phys = ext.exl3_moe_cpu_core_order()
+        self.threads = int(os.environ.get(
+            "EXL3_MOE_CPU_THREADS",
+            default_worker_threads(n_phys, self.host_cores) if n_phys and self.host_cores > 0
+            else max(1, (os.cpu_count() or 2) // 2)))
         self.num_wslots = min(int(os.environ.get("EXL3_MOE_CPU_WSLOTS", 2)), MOE_MAX_WSLOTS)
         self.wslot_size = int(os.environ.get("EXL3_MOE_CPU_WSLOT_MB", 32)) * 1024 * 1024
         self.stage_threads = int(os.environ.get("EXL3_MOE_CPU_STAGE_THREADS", 4))
@@ -97,6 +108,11 @@ class MoeCpuTuning:
         # tier (bw, vnni, vbmi); the AVX2 and scalar tiers read the native layout.
         # EXL3_MOE_CPU_SWIZZLE=0 restores the native layout.
         self.swizzle = os.environ.get("EXL3_MOE_CPU_SWIZZLE", "1") != "0"
+        # Experts read per deferred-load pass when the worker loads a layer. Each pass is read
+        # into loader tensors and then copied into the arena, so this bounds the transient host
+        # memory on top of the arena to a slice of a layer instead of the whole layer (~1.2 GiB
+        # per layer on a 512-expert model). 0 loads the whole layer in one pass
+        self.load_batch_experts = int(os.environ.get("EXL3_MOE_CPU_LOAD_BATCH", 32))
 
         # --- GPU-streaming prefill ---
         self.stream_t_explicit = "EXL3_MOE_STREAM_T" in os.environ
@@ -140,6 +156,42 @@ class MoeCpuTuning:
 
 TUNING = MoeCpuTuning()
 ext.exl3_moe_cpu_set_memops(TUNING.memops)
+
+# Host placement is per process: planned for the first started host's worker count and kept
+# for later hosts (MTP head, draft model, reload). Workers spawned after it restore the
+# pre-pin mask (_HOST_ORIG_CPUS) so their pool can pin outside the host's LPs
+_HOST_AFFINITY_THREADS: int | None = None
+_HOST_ORIG_CPUS: list[int] | None = None
+
+
+def _apply_host_affinity(threads: int, host_cores: int):
+    """Confine the host process to the CPUs the worker pool leaves free. Never raises: an OS
+    failure leaves the host unpinned with a notice."""
+    global _HOST_AFFINITY_THREADS, _HOST_ORIG_CPUS
+    if _HOST_AFFINITY_THREADS is not None:
+        if threads > _HOST_AFFINITY_THREADS:
+            print(f" -- CPU MoE host affinity: placement planned for {_HOST_AFFINITY_THREADS} workers, "
+                  f"kept for a {threads}-thread worker")
+        return
+    _HOST_AFFINITY_THREADS = threads
+    order, n_phys = ext.exl3_moe_cpu_core_order()
+    cpus = plan_host_cpus(order, n_phys, threads, host_cores)
+    if cpus is None:
+        if host_cores > 0 and n_phys:
+            print(" -- CPU MoE host affinity: no LP free of workers in one processor group; "
+                  "host threads left unpinned")
+        return
+    try:
+        orig = process_cpus()
+    except OSError as e:
+        print(f" !! CPU MoE host affinity: {e}; host threads left unpinned")
+        return
+    err = apply_process_affinity(cpus)
+    if err is not None:
+        print(f" !! CPU MoE host affinity: {err}; host threads left unpinned")
+        return
+    _HOST_ORIG_CPUS = orig
+    print(f" -- CPU MoE host affinity: host on LPs {[enc & 0xFFFF for enc in cpus]}")
 
 
 # memfd_create only ships in CPython when the interpreter was built against glibc >= 2.27; conda
@@ -327,6 +379,7 @@ class _HugeArena:
     """
     CHUNK_BYTES = 1 << 30   # 1 GiB
     WIN32_LARGE_FLOOR = 64 << 20   # smallest MEM_LARGE_PAGES chunk worth having (Windows)
+    CHECK_STEP = 256 << 20   # host-memory guard granularity for lazily committed chunks
 
     def __init__(self, shared = False, huge = "", conn = None):
         """shared: back each chunk with shared memory and publish it over `conn` as
@@ -339,6 +392,13 @@ class _HugeArena:
         self.chunks = []
         self.cur = None
         self.cur_off = 0
+        # A private anonymous chunk (Linux, not shared) only takes RAM for the pages rehome()
+        # writes, and the last chunk of a load is usually mostly unused, so the host-memory
+        # guard runs on bytes written (in CHECK_STEP slices) rather than on whole chunks.
+        # Shared, hugetlb and Windows chunks are committed up front and keep the per-chunk check
+        self.lazy = not shared and os.name != "nt"
+        self.written = 0
+        self.checked = 0
         self.win32_large_bytes = 0   # bytes of chunks backed by MEM_LARGE_PAGES (Windows)
         # Largest MEM_LARGE_PAGES request still worth making (Windows), None until the first
         # attempt: the size the last chunk was served at, or below the smallest size that failed
@@ -347,8 +407,9 @@ class _HugeArena:
     def _new_chunk(self, min_bytes):
         import mmap, os
         size = max(self.CHUNK_BYTES, (min_bytes + (2 << 20) - 1) & ~((2 << 20) - 1))
-        check_host_memory(size, f"CPU MoE expert arena chunk {len(self.chunks)} "
-                                f"({(sum(len(c) for c in self.chunks) + size) >> 20} MiB in total)")
+        if not self.lazy:
+            check_host_memory(size, f"CPU MoE expert arena chunk {len(self.chunks)} "
+                                    f"({(sum(len(c) for c in self.chunks) + size) >> 20} MiB in total)")
         if self.shared and os.name == "nt":
             # Named pagefile-backed section as a plain mmap (a SharedMemory owner's finalizer
             # trips on the layer tensors' exports at worker exit). It charges commit and gets
@@ -498,6 +559,12 @@ class _HugeArena:
             return tensor
         nbytes = tensor.numel() * tensor.element_size()
         aligned = (nbytes + 63) & ~63
+        if self.lazy:
+            if self.written + aligned > self.checked:
+                step = max(aligned, self.CHECK_STEP)
+                check_host_memory(step, f"CPU MoE expert arena ({(self.written + step) >> 20} MiB in total)")
+                self.checked = self.written + step
+            self.written += aligned
         if self.cur is None or self.cur_off + aligned > len(self.cur):
             self._new_chunk(aligned)
         off = self.cur_off
@@ -513,7 +580,7 @@ class _HugeArena:
         return dst.view(tensor.dtype).view(tensor.shape)
 
 
-def _moe_cpu_child_main(conn, model_dir, threads, stage_threads, pinned = False, huge = ""):
+def _moe_cpu_child_main(conn, model_dir, threads, stage_threads, pinned = False, huge = "", cpus = None):
     """
     Child entry point: receives ("layer", spec) messages, loading each layer's expert tensors
     (deferred, multithreaded) and acking, until ("start", shm_name, layout) switches it into the
@@ -531,6 +598,13 @@ def _moe_cpu_child_main(conn, model_dir, threads, stage_threads, pinned = False,
     # orchestrated by the parent (quit flag) or the kernel (PDEATHSIG), never by SIGINT
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     ipds()
+
+    if cpus is not None:
+        # Spawned after the host was confined: drop the inherited host mask, or the pool's
+        # worker pins fail (Windows refuses a thread mask outside the process mask)
+        err = apply_process_affinity(cpus)
+        if err is not None:
+            print(f" !! CPU MoE worker affinity: {err}; worker confined to the host's LPs")
 
     if os.name == "nt":
         # Hold 1 ms timer resolution for this process (per-process since Windows 10 2004): the
@@ -601,14 +675,23 @@ def _moe_cpu_child_main(conn, model_dir, threads, stage_threads, pinned = False,
             msg = conn.recv()
             if msg[0] == "layer":
                 spec = msg[1]
-                stc.begin_deferred_load()
-                g = fetch(spec["gate_keys"])
-                u = fetch(spec["up_keys"])
-                d = fetch(spec["down_keys"])
-                stc.end_deferred_load()
-                # Copy into the hugepage-backed arena now that the deferred reads have actually
-                # populated these tensors
-                g, u, d, blocks = rehome_experts(g, u, d)
+                num_experts = len(spec["up_keys"])
+                batch = TUNING.load_batch_experts or num_experts
+                g, u, d, blocks = [], [], [], []
+                for e0 in range(0, num_experts, batch):
+                    sl = slice(e0, e0 + batch)
+                    stc.begin_deferred_load()
+                    bg = fetch(spec["gate_keys"][sl])
+                    bu = fetch(spec["up_keys"][sl])
+                    bd = fetch(spec["down_keys"][sl])
+                    stc.end_deferred_load()
+                    # Copy into the hugepage-backed arena now that the deferred reads have
+                    # actually populated these tensors; the loader tensors die with this batch
+                    bg, bu, bd, bb = rehome_experts(bg, bu, bd)
+                    g += bg
+                    u += bu
+                    d += bd
+                    blocks += bb
                 cext.exl3_moe_cpu_make_layer(
                     [t[0] for t in g], [t[1] for t in g], [t[2] for t in g],
                     [t[0] for t in u], [t[1] for t in u], [t[2] for t in u],
@@ -746,7 +829,7 @@ class MoeCpuHost:
         self.cap_rows = TUNING.cap_rows
         # Per-component thread override: config.infer_params.moe_cpu_threads for the main model,
         # draft_moe_cpu_threads for anything else (MTP head / draft model); falls back to the
-        # tuning default (EXL3_MOE_CPU_THREADS env, else cpu_count/2)
+        # tuning default (EXL3_MOE_CPU_THREADS env, else physical cores minus EXL3_MOE_HOST_CORES)
         comp = getattr(config.infer_params, "moe_cpu_component", "text")
         cfg_threads = getattr(config.infer_params,
             "moe_cpu_threads" if comp == "text" else "draft_moe_cpu_threads", None)
@@ -781,7 +864,7 @@ class MoeCpuHost:
         self.proc = ctx.Process(
             target = _moe_cpu_child_main,
             args = (child_conn, self.model_dir, self.threads, self.stage_threads,
-                    self.pinned, TUNING.arena_huge if self.pinned else ""),
+                    self.pinned, TUNING.arena_huge if self.pinned else "", _HOST_ORIG_CPUS),
             daemon = True,
         )
         self.proc.start()
@@ -1028,6 +1111,8 @@ class MoeCpuHost:
                ("avx512-bw" if ext.exl3_moe_cpu_has_avx512_bw() else \
                ("avx2" if ext.exl3_moe_cpu_has_avx2() else "scalar")))
         print(f" -- CPU MoE worker started: {len(self.specs)} layers, {kern}, {self.threads} threads")
+        # The worker was spawned before this and pins its own threads; keep the host off them
+        _apply_host_affinity(self.threads, TUNING.host_cores)
 
     def _start_watchdog(self):
         """

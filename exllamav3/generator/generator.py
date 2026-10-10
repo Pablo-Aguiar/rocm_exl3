@@ -3,7 +3,7 @@ import logging
 import torch
 from ..model.model import Model
 from ..cache.cache import Cache
-from ..cache.recurrent import RecurrentCache
+from ..cache.recurrent import RecurrentCache, host_pool, mp_host_pool_release
 from ..tokenizer.tokenizer import Tokenizer
 from ..constants import PAGE_SIZE
 from ..util import cuda_sync_active
@@ -578,6 +578,31 @@ class Generator:
         return results
 
 
+    def close(self):
+        """
+        Release the host memory a retired generator would otherwise hold until it is garbage collected,
+        which can be long after it stops being used: a generator sits in a reference cycle with its page
+        table, and the jobs that failed on it keep it reachable through their exception tracebacks. The
+        model and cache stay loaded for a replacement generator to use; this generator is not reusable
+        afterwards. Safe to call more than once.
+
+        Releases, in order of size: the recurrent checkpoint cache (up to recurrent_cache_size of system
+        RAM, in the tensor-parallel ranks too), the CPU page cache tier (cpu_cache_size of pinned memory),
+        the pinned staging and draft buffers, and the filter thread pool.
+        """
+        if self.recurrent_cache is not None:
+            self.recurrent_cache.close()
+        if self.cpu_page_cache is not None:
+            self.cpu_page_cache.close()
+            self.cpu_page_cache = None
+            self.pagetable.cpu_tier = None
+        self.sample_pinned = None
+        self.staging_buffers = {}
+        self.draft_input_ids_pinned = None
+        self.draft_ids_pinned = None
+        self.filter_pool.shutdown(wait = False)
+
+
     @torch.inference_mode()
     def on_queue_drained(self):
         """
@@ -588,6 +613,11 @@ class Generator:
         """
         if self.recurrent_cache is not None:
             self.recurrent_cache.prune_stranded()
+            # The pruned checkpoints' buffers went back to the stash pool; drop them so the RAM
+            # is actually returned (the next stash reallocates once)
+            host_pool.release()
+            if self.model.loaded_tp:
+                self.model.tp_dispatch_all(mp_host_pool_release, ())
         self.pagetable.defrag()
         # Dynamic expert placement: apply any pending swap sweep now, between generations —
         # a placement change perturbs the logits slightly (same expert, different device
@@ -1251,8 +1281,11 @@ class Generator:
                             # Advance filters
                             for f in job.filters:
                                 if not f.is_active: continue
+                                # Both lists take one entry per active filter (prepare_logit_mask indexes them
+                                # in step)
                                 if f.use_background_worker():
                                     job.filter_futures.append(self.filter_pool.submit(f.get_next_logit_mask))
+                                    job.logit_masks.append(None)
                                 else:
                                     job.logit_masks.append(f.get_next_logit_mask())
                                     job.filter_futures.append(None)
