@@ -21,6 +21,9 @@ modo router), Skip reasoning e estatísticas. O `server.py` do EXL3 implementa o
 campos correspondentes (`reasoning_format`, `thinking_budget_tokens`,
 `timings_per_token`, `/v1/chat/completions/control`). Backend desligado responde
 502 com reconexão automática (503 seria lido como "Loading model").
+Uma geração que falha no meio do stream termina com um evento `{"error": ...}` sem
+`[DONE]` (mesmo formato do llama-server); a UI mostra a mensagem em vez de tratar o
+fim como conexão perdida.
 Os campos de amostragem ficam sem valor até configurados pelo usuário; Custom
 JSON permite as extensões EXL3 aceitas, inclusive `chat_template_kwargs`.
 Ferramentas: registro, submenu Tools, aba Settings → Tools/Agentic e laço agêntico

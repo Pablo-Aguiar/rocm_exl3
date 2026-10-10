@@ -37,6 +37,16 @@ methods(chat,{
 replace(chat,'if (!conversationId) break;',"if (!conversationId) throw new Error('Conexão interrompida antes do término da resposta.');");
 replace(chat,"const message = errorData.error?.message || 'Unknown server error';",`const detail = (errorData as unknown as { detail?: unknown }).detail;
       const message = errorData.error?.message || (typeof detail === 'string' ? detail : detail ? JSON.stringify(detail) : 'Unknown server error');`);
+// A generation that fails mid-stream ends with an {"error": ...} event and no [DONE]
+// (llama-server sends the same shape). Upstream parses it as an empty chunk and the stream then
+// ends as a dropped connection; raise it outside the per-chunk try so onError shows the message.
+replace(chat,'if (data === SSE_DONE_MARKER) {',`if (/^\\{\\s*"error"\\s*:/.test(data)) {
+								let message = 'Erro do servidor EXL3';
+								try { message = JSON.parse(data).error?.message || message; } catch { /* keep generic */ }
+								throw new Error(message);
+							}
+
+							if (data === SSE_DONE_MARKER) {`);
 // Tool registry, agentic loop, server tools (/tools, served by the auxiliary with --tools),
 // @-mentions and the working directory picker stay upstream; without --tools the auxiliary
 // answers /tools with llama-server's 403 and the UI hides the server tools as upstream does.
