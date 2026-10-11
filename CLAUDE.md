@@ -34,6 +34,7 @@ Exception: branch `fix/reduce-lane0-store` edits upstream `exllamav3_ext/reducti
   - `fix/turboderp-backports`: fixes cherry-picked from turboderp's `master` after v1.5.3, logged in `rocm_patches/UPSTREAM_BACKPORTS.md`;
   - `fix/server-generation-errors`: generation failures reach the client as an error event / 500 (server and WebUI).
   - `fix/server-moe-cpu-pin`: the server pins CPU MoE workers by default (`EXL3_MOE_CPU_PIN=1`, measured faster here).
+  - `fix/draft-confidence-nonfinite`: a NaN draft score (MTP drafter) cuts the draft window and is logged instead of failing the generator.
 - `develop`: `main` plus a `merge --no-ff` of every topic branch. It is what gets built and run; never commit to it directly.
 - New work: `git switch -c feat/<subject> main` (or `fix/`), one commit per logical change with tests passing, then merge into `develop`. After `main` moves, rebase unpublished topic branches onto it (or merge `main` into published ones) and rebuild `develop`.
 - Remotes: `origin` is the private `Pablo-Aguiar/rocm_exl3`; `upstream` is fetch-only (its push URL is disabled), as is `turboderp` (`turboderp-org/exllamav3`, the original project; v1.6.0 has its own ROCm backend). Backport turboderp fixes with `git cherry-pick -x` and record each in `rocm_patches/UPSTREAM_BACKPORTS.md`; fixes to sources the ROCm build replaces go to the `_rdna` sibling too.
