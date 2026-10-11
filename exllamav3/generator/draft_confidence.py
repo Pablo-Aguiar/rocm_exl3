@@ -37,6 +37,7 @@ class DraftConfidenceCalibrator:
         self.bins = {}  # bin index -> [tested, accepted], exponentially decayed
         self.total = 0.0
         self.cached_threshold = None
+        self.nonfinite = 0  # non-finite scores seen (logged, see estimate)
 
 
     def add_label(self, score: float, accepted: bool):
@@ -105,6 +106,10 @@ class DraftConfidenceCalibrator:
         # A non-finite score means the drafter's logits were not finite: nothing in that draft
         # is worth verifying, so estimate zero and let the window be cut here, burn-in or not
         if not math.isfinite(score):
+            self.nonfinite += 1
+            if self.nonfinite == 1 or self.nonfinite % 100 == 0:
+                print(f" !! draft confidence: non-finite score from the drafter ({self.nonfinite} so far); "
+                      f"its logits were not finite, window cut", flush = True)
             return 0.0
         if self.total < self.burn_in or not self.bins:
             return 1.0

@@ -23,6 +23,7 @@ def test_estimate_nonfinite_is_zero():
     for v in (math.nan, math.inf, -math.inf):
         assert cal.estimate(v) == 0.0
     assert cal.estimate(3.5) == 0.75
+    assert cal.nonfinite == 3
 
 
 def test_add_label_nonfinite_is_dropped():
