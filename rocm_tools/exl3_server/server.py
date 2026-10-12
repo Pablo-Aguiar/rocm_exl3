@@ -1363,9 +1363,40 @@ def load_vision(args):
 
 
 @torch.inference_mode()
+def default_moe_cpu_threads(args):
+    """
+    CPU MoE offload without -mct: one pinned worker per physical core, like llama.cpp's default
+    thread count. A library with the host-core reservation (turboderp fa822cf / 63a1957) defaults
+    to physical cores minus EXL3_MOE_HOST_CORES (1), which cost prefill here: Qwen3.8-Flash-Next
+    at -mcl 40 -mtp on an 18-core i9-9980XE prefilled 2048 tokens at 465 t/s with 17 workers and
+    531 with 18, decode unchanged (31.5 t/s). With every core taken the library confines the host
+    to the workers' SMT siblings, so it never shares a logical processor with a pinned worker.
+    Left alone when -mct, EXL3_MOE_CPU_THREADS or EXL3_MOE_HOST_CORES is given, when pinning is
+    off, without SMT (no sibling to put the host on), and on a library without the reservation,
+    whose cpu_count / 2 default is already one worker per core on 2-way SMT.
+    """
+    if not (args.moe_cpu_offload or args.moe_cpu_split) or args.moe_cpu_threads is not None:
+        return
+    if any(k in os.environ for k in ("EXL3_MOE_CPU_THREADS", "EXL3_MOE_HOST_CORES")):
+        return
+    if os.environ.get("EXL3_MOE_CPU_PIN") != "1":
+        return
+    from exllamav3.ext import exllamav3_ext as ext
+    core_order = getattr(ext, "exl3_moe_cpu_core_order", None)
+    if core_order is None:
+        return
+    order, n_physical = core_order()
+    if n_physical <= 0 or len(order) <= n_physical:
+        return
+    args.moe_cpu_threads = n_physical
+    print(f" -- CPU MoE: {n_physical} worker threads, one per physical core, host on their SMT "
+          f"siblings (-mct or EXL3_MOE_CPU_THREADS overrides)", flush = True)
+
+
 def main(args):
     state.args = args
     state.model_name = args.served_model_name or Path(args.model_dir).name
+    default_moe_cpu_threads(args)
 
     # Default the cache to the model's native max context (like llama.cpp's n_ctx_train
     # default). Long-context models advertise huge maximums, so warn about the allocation.
