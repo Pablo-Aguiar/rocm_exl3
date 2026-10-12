@@ -26,9 +26,14 @@ git diff --stat v1.5.3 -- '*.cu' '*.cuh' '*.cpp' '*.h' ':(exclude)exllamav3/exll
 
 > **In this fork's `develop`** the statement holds for the ROCm port itself, not for the whole tree.
 > Fixes backported from turboderp's `master` after v1.5.3 change upstream C++ sources that the ROCm
-> build compiles as they are: `reduction.cuh`, `cache/q_cache_kernels.cuh`, `cpu/moe_mul1.*`, `bindings.cpp`,
+> build compiles as they are: `reduction.cuh`, `cache/q_cache_kernels.cuh`, `cpu/moe_mul1.*`, `moe_unswizzle.*`,
+> `quant/comp_units/exl3_moe_instances.cuh` (declarations only), `bindings.cpp`,
 > `libtorch/gated_delta_net.cpp` and `stloader.*`. They also change `rope.cu`, `quant/exl3_moe.cu`
-> and `quant/quantize_tiles_kernel.cuh`, in step with the `rocm/` siblings that replace them. Each
+> and `quant/quantize_tiles_kernel.cuh`, in step with the `rocm/` siblings that replace them. One
+> backport (`c42ff71`, half-integer CPU MoE) also changes CUDA-only code that the ROCm build leaves out:
+> `quant/exl3_moe.cu`, `quant/exl3_moe_kernel.cuh` and new `quant/comp_units/exl3_moe_inst_h*.cu`.
+> These are fused-MoE instances for uniform 1.5/2.5/3.5 bpw, and `exl3_moe_rdna.hip` already has
+> its own (`*_pipe`). Each
 > change is upstream's own, cherry-picked with `-x` (the `reduction.cuh` lane-0 store, branch
 > `fix/reduce-lane0-store`, is upstream's `96d4db1`). `rocm_patches/UPSTREAM_BACKPORTS.md` lists
 > them, along with the upstream Python files those backports touch, which the table below leaves
