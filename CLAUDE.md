@@ -8,7 +8,7 @@ A ROCm/RDNA fork of turboderp's ExLlamaV3 (tracking upstream **v1.5.3**; the for
 
 The machine is a single AMD Radeon RX 7900 XT (gfx1100, 20 GB) using the ROCm 10 pip SDK in `.venv/` (Python 3.14, torch `+rocm10.0`, `hipcc` lives in `.venv/bin`).
 
-Locations on this machine: the repo is `/path/to/rocm_exl3` (the old path `/path/to/rocm_exl3` is a compatibility symlink), EXL3 models are in `/path/to/models/`, projects are in `~/Projetos/`, and `prepare.sh` expects the llama.cpp checkout at `~/Projetos/llama.cpp`.
+Locations on this machine: the repo is `/path/to/rocm_exl3`, EXL3 models are in `/path/to/models/`, projects are in `~/Projetos/`, and `prepare.sh` expects the llama.cpp checkout at `~/Projetos/llama.cpp`.
 
 ## The core constraint: the sibling rule
 
