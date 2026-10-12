@@ -33,7 +33,7 @@ Exception: branch `fix/reduce-lane0-store` edits upstream `exllamav3_ext/reducti
   - `fix/cpu-moe-fp16-overflow`: CPU-offload prefill fp32 down projection and ROCm-safe host-to-device copies (turboderp `2b8d462`, `6b972df`), plus `rocm_tools/nan_trace.py`;
   - `fix/turboderp-backports`: fixes cherry-picked from turboderp's `master` after v1.5.3, logged in `rocm_patches/UPSTREAM_BACKPORTS.md`;
   - `fix/server-generation-errors`: generation failures reach the client as an error event / 500 (server and WebUI).
-  - `fix/server-moe-cpu-pin`: the server pins CPU MoE workers by default (`EXL3_MOE_CPU_PIN=1`, measured faster here).
+  - `fix/server-moe-cpu-pin`: by default the server pins CPU MoE workers (`EXL3_MOE_CPU_PIN=1`) and, without `-mct`, runs one worker per physical core with the host on their SMT siblings. Both were measured faster here; the reserved host core cost 13-23% of prefill.
   - `fix/draft-confidence-nonfinite`: a NaN draft score (MTP drafter) cuts the draft window and is logged instead of failing the generator.
 - `develop`: `main` plus a `merge --no-ff` of every topic branch. It is what gets built and run; never commit to it directly.
 - New work: `git switch -c feat/<subject> main` (or `fix/`), one commit per logical change with tests passing, then merge into `develop`. After `main` moves, rebase unpublished topic branches onto it (or merge `main` into published ones) and rebuild `develop`.
