@@ -228,3 +228,9 @@ Two ways to connect:
   physical core (`EXL3_MOE_CPU_PIN=1`; `=0` leaves placement to the scheduler, the library's
   Linux default). Qwen3.8-Flash-Next at `-mcl 38 -mct 18` on an i9-9980XE decoded 28.7 t/s
   pinned against 24.7 unpinned.
+- Without `-mct`, the server runs one CPU MoE worker per physical core, the llama.cpp default,
+  and the host process goes on the workers' SMT siblings. Libraries with turboderp's host-core
+  reservation would otherwise keep one core free for the host. On the i9-9980XE that cost prefill:
+  Qwen3.8-Flash-Next at `-mcl 40 -mtp` did 465 t/s on a 2048-token prompt with 17 workers and
+  531 with 18, at the same decode speed. `-mct`, `EXL3_MOE_CPU_THREADS` or `EXL3_MOE_HOST_CORES`
+  turn this off, as do `EXL3_MOE_CPU_PIN=0` and CPUs without SMT.
