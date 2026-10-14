@@ -946,7 +946,7 @@ class Job:
                     self.recurrent_state.rewind(rw)
                 else:
                     stashed = self.find_recurrent_stash(target)
-                    self.recurrent_state.free()
+                    self.free_recurrent_state()
                     if stashed is not None:
                         replay_from = stashed["position"]
                         self.recurrent_state = self.generator.cache.new_from_stashed(stashed, replay_from)
