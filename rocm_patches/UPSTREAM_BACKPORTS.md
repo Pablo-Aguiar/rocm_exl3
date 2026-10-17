@@ -6,6 +6,15 @@ v1.6.0 also brings turboderp's own ROCm backend, which folds in this fork's RDNA
 different layout. This file records which of those commits this fork carries and why the rest
 were left out. It was triaged on 2026-10-10 against CarouselAether `main` at `5226de5`.
 
+**Triage state:**
+
+| Range | Triaged | Section |
+|---|---|---|
+| `v1.5.3..151539c` (v1.6.0) | 2026-10-10 | Applied / Not applied below |
+| `151539c..a3bfbfd0` (v1.6.3) | 2026-10-17 | "After v1.6.0" at the end of this file |
+
+The next triage starts at `a3bfbfd0`. Its procedure is in `docs/fork/DEVELOPMENT.md`.
+
 The upstream remote is fetch-only:
 
 ```sh
@@ -73,3 +82,95 @@ Not audited: whether turboderp's v1.6.0 versions of the RDNA kernels differ from
 siblings beyond `cc50bbb`. Upstream's large ROCm commits have no per-change descriptions.
 A file-by-file diff of `exllamav3_ext/rocm/` is the next step if v1.6.0 is ever considered as
 a base.
+
+## After v1.6.0: `151539c..a3bfbfd0` (v1.6.1 to v1.6.3), triaged 2026-10-17
+
+The range holds 114 non-merge commits. Nothing in it is applied yet. Each verdict below is the
+input to `docs/fork/PLAN.md`, and phase numbers (F1…F8) refer to that plan.
+
+"Clean" or "conflicts" records the result of `git cherry-pick --no-commit` onto `develop`
+`485be61a`, followed by a reset, on 2026-10-17. A file "compiled as-is" is not in
+`ROCM_EXCLUDE`. Per ADR-001 such a fix is picked verbatim, without a sibling port.
+
+### Apply: correctness fixes that affect this fork (PLAN F1/F2)
+
+| upstream | change | notes |
+|---|---|---|
+| `677a1bda` | CPU MoE: reset hand-off sequence state on shutdown | clean; R-001 |
+| `6584919d` | CPU MoE: clear the module's worker reference on unload | clean; R-002 |
+| `b995f660` | DSv4: count the whole SWA ring in the checkpoint size | clean; R-004 |
+| `03d00429` + `74d48b7a` + `ef55f38b` | QSA / MLA: bound the eager top-k to the scored width; DSA-on-MLA workspace regression fix | both clean; `ef55f38b` must come with `74d48b7a`; then retire `EXL3_ROCM_QSA_TAIL`; R-005 |
+| `e6871da4` (+ `53ea1d86`) | RoPE: accurate sin/cos (`util.cuh`, `dsv4_compress.cu`, `rope.cu`) | **conflicts** on its test (`tests/kernels/rope/` does not exist here); the `rope_rdna.hip` sibling must be regenerated; `53ea1d86` is the MSVC `__sincosf` follow-up; R-008 |
+| `6b3d0fe8` | BC-MLA: absorb-kernel miscompile on gfx1100 (divisibility + `pointer_range_32`) | overlaps the fork's `EXL3_ROCM_MLA_ABSORB_DIV16`; verify numerically first; R-014 |
+
+### Triage, then apply: latent fixes in code compiled as-is (PLAN F1.5)
+
+| upstream | change |
+|---|---|
+| `634a54ef` | DSA top-K edge case when total == k (`dsa_topk.cu`) |
+| `f4cf98e7` | quantization: out-of-bounds read for fractional K > 5.5 (`quant/frac.cu`) |
+| `29f43faf` | gumbel sample kernel: misaligned `half2` loads (`generator/sampling_basic.cu`) |
+| `2b5223fe` | penalty-range off-by-one (`generator/rep_pen.cu`) |
+| `d7441d01` | loader: 2-byte-aligned destinations with bf16→fp16 (`stloader_cu.cu`) |
+| `c926de98` | CUDA host util: consume the sticky error (`cuda_host.cpp`) |
+| `3b1163dc` | conversion: empty tensor in `count_inf_nan` (`quant/util.cu`) |
+| `6a23fcd8` | quantizer: codebook marker logic |
+| `22fb7b72` | GatedDeltaNet: `beta_scale` in the eager path (latent) |
+| `0f685aa9` | GDN/Mamba: 4-way split in `batched_scan_replay` (#505, #506) (`gdn.cu`) |
+| `2e70f3e5` | generator: combine token pieces without a trailing replacement char |
+| `b0c700ce` | recurrent state allocation rollback (#508) |
+| `09318079` | skip recurrent checkpoints that exceed the cache budget |
+| `8962e94a` | conversion: config update during compile |
+| `716533ae` | release unused NoPE query storage before sparse MLA attention |
+| `a70e8d9c`, `b30145cf`, `8b0a7b50` | RowTable (n-gram): host-memory check, capacity-buffer replacement order, staging release on failed lookups |
+| `a6183fc7`, `313ae53a` | Linear: FP8 source weights (block scales per part; dims not divisible by 128) |
+| `ba2feb28`, `9b1afa63` | `sc_measure` input ids; qbench FP8 dequant |
+| `c8680a7b` | explicit `cudaMemcpyAsync` for pinned buffers torch does not recognise. Related to the HIP pageable-copy fix (L-003); evaluate together. |
+| `25402630` | generator: fail fast on non-finite logits (`EXL3_NAN_CHECK`). Observability; useful for F8.4. |
+
+### Needs a sibling port or a ROCm-specific decision
+
+| upstream | change | why not verbatim |
+|---|---|---|
+| `fefe485d`, `6681a7e5` | 64-bit CPU MoE hand-off flags on ROCm | **conflicts**: depends on `0ca49f29` (turboderp's ROCm plumbing); `cpu/moe_handoff.cu` is replaced here; must be ported into `moe_handoff_rdna.hip` and every layout consumer together; R-007, F7.2 |
+| `cf15c604` | gfx1150: clamp grid-barrier GEMM grids to guaranteed co-residency | `coop_autotune.cu` is compiled as-is, while `quant/exl3_gemm.cu` is replaced; check whether `exl3_kernel_map_rdna.hip` has the same exposure; F1.6 |
+| `0f78c652` | kernels: more input validation (ROCm) | touches turboderp's own `exllamav3_ext/rocm/quant/exl3_gemv_rdna.cu`, which does not exist here; port the checks to `exl3_gemv_rdna.hip` if wanted |
+| `347e80c7`, `ad3502d9` | extensions: consistent empty-input policy, raise instead of `exit()` on CUDA/HIP errors, input validation | touch many sources, including 15 and 7 excluded ones; pick the compiled-as-is part and port the rest selectively |
+| `0f8cf2c3`, `c1214ed5` | quantize_tiles: K=2 dense kernel in 64 KB LDS on ROCm; limit specialisations | `quant/quantize.cu` is replaced and the dense specialisations are disabled in `quantize_rdna.hip`; quantization speed only; F7.6 |
+| `4c6a7da5`, `e8da92fd` | unwind CUDA graph capture with scoped cleanup; persistent BLAS workspace with ATen fallback | touch `graph.cu` / `hgemm.cu`, which are replaced; graphs are off here (ADR-004) |
+| `8fd05d53` | #493 follow-up: hoist env var check, document flags | touches `quant/exl3_gemm.cu` (replaced) |
+| `ec72130d` | #515/#419 follow-up: Ling MTP, grouped-top-K routing kernel, head-wise MLA gate in graph-captured decode | touches `routing.cu` (replaced); feature, plus a graph-path fix that does not apply with graphs off |
+| `60c01623` | Triton multi-architecture autotune cache workaround (#495) | vendored fla kernels; relevant only for multi-arch hosts; evaluate |
+
+### Behaviour changes: decide before applying (PLAN F8.7)
+
+| upstream | change |
+|---|---|
+| `7b3e6898` | top-P convention now includes the first token that crosses the threshold |
+| `8048567a` | drop the top-K tail when the K-th token is 32 nats below the max |
+| `3ef546ea` | YaRN scale handling matches transformers 5.17 (except Mistral-4) |
+| `02446529`, `b87823e6` | GDN/KDA recurrent state stored in fp16 by default (and the earlier opt-in) |
+| `b28e19da` | CPU MoE: restore default pinning on Linux, no topology subprocess (#471); interacts with the server override `9d2c4540` |
+| `cc29deed` | Qwen3-VL: read `image_token_id` in the base config; may make the server fallback `05742260` redundant |
+
+### Features and performance: evaluate separately (PLAN F7)
+
+| area | upstream commits |
+|---|---|
+| CPU MoE (several touch the replaced `cpu/moe_handoff.cu`) | `2e375998`, `cc2ebee1`, `145b2cac`, `77ddae2b`, `5aaf6579`, `e4a928f9`, `752ad63f`, `72534307`, `f50a86df`, `21cfd60f`, `82cebdf1`, `345eca1c`, `f35b51cc`, `f86f27d3`, `058b8630` (MSVC) |
+| Recurrent / drafting | `3a8e2fb8`, `c1136a02`, `e72a906d`, `7de419b7` |
+| Cache | `bea81f48`, `2caf2775`, `1cfd5a43`, `1ac6d127` (disk cache tier, experimental); `fde1b37c` + `3a513ac9` (QCache fixed staging buffer and its regression fix: pick together or not at all); `983f0ffd` (scratch distinction moved to the tensor cache) |
+| Attention | `017b4408` (#439 follow-up, sliding window rework) |
+| Architectures | `a7b05152`, `c0a19b15`, `bd4da327` (Ling 3.x) |
+| Conversion | `44c7e81b`, `1d90befe` |
+
+### Not applicable
+
+| reason | upstream commits |
+|---|---|
+| Tensor parallelism (not available on ROCm) | `d0fbf77a`, `706f695e`, `9cc3bd15`, `fb313b38`, `04000ae9`, `ee649a6a`, `e98785b9`, `e14c16d6` |
+| CUDA-only (Turing) | `4d8525c8` |
+| CI, build caches, Windows CI | `d82b3862`, `f59b8011`, `28361faa`, `ddc19067`, `38ea06a5`, `fea92fd7`, `6e343d8f`, `a3bfbfd0` |
+| Tests only (upstream reorganised `tests/` into subsystem directories; adapt individual tests when picking the fix they cover) | `09a15b54`, `b6494d6e`, `bb448151`, `c49cbebc`, `61237631`, `ede394eb` |
+| Docs and bumps | `c106d3fc`, `ef3bbd2f` (DRY docstring), `f45b8451`, `4c842731`, `448f5ea7` |
+| Windows host lock | `64908769` |
