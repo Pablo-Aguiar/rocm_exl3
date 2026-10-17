@@ -208,7 +208,9 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
 `031966be` → `32540a30` (`exl3_moe_rdna.hip`), `45ce228e` → `b4aef76f`
 (`quantize_tiles_kernel_rdna.hip.h`), `c74bb35b` → `3616bc55` (`rope_rdna.hip` regenerated),
 `cc50bbb2` → `6bd9637b` (multi-row GEMV tail read in three sibling headers; upstream's own RDNA
-kernels had the same code). **Validated**: `hipcc_probe` on gfx1100 for each; `test_gemv_multirow_tail.py`.
+kernels had the same code). **Validated**: `hipcc_probe` on gfx1100 for each, and
+`test_gemv_multirow_tail.py`. The probe compiles gfx1100 with a 90 KB LDS budget, while the real
+build uses 64 KB (R-017), so the compile evidence is weaker than "ok" suggests.
 
 ### L-014 Remaining verbatim backports
 41 patch-identical cherry-picks on `fix/turboderp-backports` (generator, sampler, cache, loader,

@@ -1,0 +1,110 @@
+# Traceability matrix
+
+Each row reads: problem → cause → solution → commit → test → state. The details are in the
+change record named by the ID, under [../changes/](../changes/README.md).
+
+**Evidence** labels: **P** = Proven here, **V** = Validated by a named test, **R** = Reported by
+the original author (gfx1151), **U** = Upstream-confirmed, **H** = Hypothesis, **X** =
+Experimental, **?** = Unknown.
+
+**State** values: **A** = active on `develop`, **S** = superseded, **P** = pending (not fixed),
+**R** = to retire.
+
+## Layer A: CarouselAether port
+
+| ID | Problem | Cause | Solution | Commits | Test / evidence | State | Ev. |
+|---|---|---|---|---|---|---|---|
+| C-000 | ExLlamaV3 is CUDA-only | PTX, CUDA libraries | New port over turboderp tags | `4b36ebcb` `0d12c3e3` `5ef77ec7` `1d637b50` `f40f315a` | per-sync compile + pytest + coherence | A | R |
+| C-001 | Upstream C++ won't build on RDNA | CUDA headers/types; hipify gaps | Force-included shim, header redirection, direct hipcc | `eb3ad4fa` `9d76ab27` | `hipcc_probe --all` 134/134 | A | R |
+| C-002 | Silent wrong builds / iGPU crash / gfx1201 load failure | Version, torch, link, LDS assumptions | setup.py guards, `--offload-arch`, 64 KB LDS, ROCm 10 stack | `263271aa` `70b0600c` `a47edbe0` `14cb4922` `871dce33` | cold install; `exl3_stack_check` | A | R |
+| C-003 | Triton launch error 709 / driver error | Second HIP runtime loaded | Prefer loaded runtime (`RTLD_NOLOAD`) | `92f9d941` `70b0600c` | DS4 coherent | A | R |
+| C-004 | In-place .py edits made rebases ambiguous | — | `rocm_py` import-time patches | `76d41c55` | `describe()` | A | R |
+| C-005 | Fused MoE NaN | 3 split-K defects in siblings | Fixed siblings | `a1773410` | `moe_ref32.py` 0.0008–0.004% | A | R |
+| C-006 | `test_rope` 30 failed | lane race on norm store | lane-0 guard in `rope_rdna.hip` | `7d21fc88` `a1773410` | `test_rope` 64 passed | A | R |
+| C-007 | Forced tile "19% faster" | Truncated columns | Reject non-dividing tiles | `eb56b7dd` `0c5b5b21` | coverage check in `bench_mgemm.py` | A | R |
+| C-008 | Decode at 20–27% of roofline | GEMM tiles for m = 1, capture guard, coop occupancy | GEMV paths, split-K, barrier-free core | `ae1855d5` `e639593c` `f69507b3` `5db0ab75` `b9c8a701` `05d8a333` | `gemv_check` 54, `mgemv_check` | A | R |
+| C-009 | Graph replay corruption, capture hang (7.2.4) | ROCm runtime (probes) | Graphs eager; later on from 7.14 | `acd954ca` `6879e412` | graph probes; `chat_probe.py` | S by L-002 | R |
+| C-010 | gfx12 ISel failure | No gfx12 WMMA encoding | Trap + per-expert MoE | `311ff549` `14cb4922` | compile-only | A | X |
+| C-011 | DSA stalls | 2050 spills | Retune | `bfe7867a` | `test_mla_dsa` | A | R |
+| C-012 | 2× MoE decode regression at v1.5.0 | coop kernel not ported | v1.4.4 mgemm route proxy | `88d40eb7` | fp32 ref 0.02–0.10% | A | R |
+| C-013 | Gate GEMM 15% of decode | rocBLAS narrow-N | Split-K GEMV sibling | `612cccf0` `15124721` | `exl3_stack_check` | A | R |
+| C-014 | 1961 launches/token | separate rotation kernels | Fused prologue/epilogue | `4cbba968` | `mgemv_bitwise`, `decode_bitwise` | A | R |
+| C-015 | MTP net loss | verify on coop GEMM | Multi-row GEMV | `847a571c` `dd7a6700` | `multirow_check` 123 | A | R |
+| C-016 | fp32-output GEMM without matrix cores | hipBLAS kernel choice | Vendored WMMA GEMM | `5386cd0b` | `wmma_gemm_check` 127 (gfx1151 only) | A | R/X on gfx1100 |
+| C-017 | DSA decode 16% of decode | q as resident WMMA operand | MQA Triton kernel | `3cf11c5a` | `test_dsa_kernels` | A | R |
+| C-018 | GEMV VALU-bound | decode ALU ops | Tiles core | `f7ac6ec8` | bitwise gates | A | R |
+| C-019 | MoE prefill 44 GB/s | mainloop | Pipelined mainloop | `03d98f9e` | bitwise, PPL | A | R |
+| C-020 | DSA prefill spills | — | MQA prefill kernel | `c6c19ca9` | `test_dsa_kernels`, PPL | A | R |
+| C-021 | Router / hc_mix / MoE launch costs | — | Router + hc_mix siblings, batched MoE decode | `b22b243a` | bitwise all-on/off | A | R |
+| C-022 | GatedResidual 27% of decode | — | Rows-dots kernel, fused gate-mean | `d365a4f4` | bitwise | A | R |
+| C-023 | GQA decode 256 VGPR + scratch | missing Triton attrs | Buffer-op attrs; n-gram lock | `6684d1d2` | `decode_bitwise` | A | R |
+| C-024 | hd-256 prefill spills | — | Tiles via `rocm_py` | `7eefda8b` `f40f315a` | PPL +0.074% | A | R |
+| C-025 | v1.5.3 sync; det router PTX selected on RDNA | CC ≥ 8 reported | Re-sync; declining siblings | `f40f315a` | gates | A | R |
+| C-026 | Half-rate weights off fast paths | — | Pseudo width `16+K` | `6775e353` `44ecc92d` | `isa_diff`, `half_gemv_check` | A | R |
+| C-027 | GLM-5.3 won't load | 69632 B LDS | Smaller tiles | `822fd46e` | load + A/B | A | R |
+| C-028 | MLA garbage on Triton 3.7 | AOT miscompile without alignment | 16-byte pointer hint | `0c98974c` | `test_mla.py::test_mla_nope_decode_matches_prefill` | A (see R-014) | R |
+| C-029 | Draft lm_head on unused rows | — | `draft_rows` | `3a4502d5` | Laguna A/B | A | R |
+| C-030 | Prefill collapse past 2K (gfx1100 report) | split heuristic double count | Real-kv splits; row-tiled KV append | `1132e768` | NLL A/B | A (R vs `79d0b817`) | R |
+| C-031 | No bundled server; disconnects lost | uvicorn ASGI ≥ 2.4 | Server; background disconnect poll | `ace41102` `4a7442ea` `67c3bdfd` | raw-socket probe | A | R |
+| C-032 | Port claims not re-checkable | — | Verification and measurement tools | `32abf0f9` `21e5169b` `bbda1167` `6a12be11` | each tool's own check | A | R |
+| C-033 | No reproducible perf/gates | — | bench harness, gates, regress | `67d25b5a` `4bf6bc28` `256807c5` | 879 passed (gfx1151) | A, non-portable | R |
+| C-034 | — | — | Logs moved out of repo | `847eab47` | — | historical | — |
+| C-035 | — | — | Docs, retractions | see record | — | historical | — |
+
+## Layer B: this fork
+
+| ID | Problem | Cause | Solution | Commits | Test / evidence | State | Ev. |
+|---|---|---|---|---|---|---|---|
+| L-001 | Qwen-Next decode incoherent | lane race in block reduce | Lane-0 store | `b60f2dcc` (+`44ac769f`) | decode PPL gap closed (commit) | A (R vs `96d4db13`) | R/U |
+| L-002 | NULL-read faults in long serving | graph replay (mechanism unknown) | Graphs off everywhere; server forces off | `28718839` `e1b27000` | 222k vs 423k tokens A/B | A | P |
+| L-003 | bincount on −1 experts | fp16 overflow; pageable non-blocking copies | fp32 down proj; pinned staging | `b0b94d5e` `e9dfd901` | `nan_trace.py`; original failure not reproduced | A | U |
+| L-004 | Generator latched on NaN draft score | NaN drafter logits (cause unknown) | Non-finite → 0, logged | `fc760087` `ae78c362` | `test_draft_confidence_nonfinite.py` | A | V |
+| L-006 | Missing server features | — | Reasoning, vision, tools, streaming args | `51d34efb`…`f3fd9970` | server tests (44 passed 2026-10-16) | A | V |
+| L-007 | No browser UI | — | llama.cpp WebUI proxy | `06266e15`…`c93751f1` | node + Playwright (25 passed) | A | V |
+| L-008 | GPU faults serving Qwen3.8-Flash-Next | full-width top-k over stale scores | Fill stale tail with −inf (Python) | `e24841e6` `5a4a2118` | `qsa_select_check.py` | A → R after F1 | P |
+| L-009 | Generation errors looked like disconnects | exception escaped stream | Error event / 500 | `e0fbca13` `c93751f1` | `test_errors.py` | A | V |
+| L-010 | Unpinned decode 24.7 vs 28.7 t/s | scheduler on this CPU | Server pins by default | `9d2c4540` | A/B ×3 | A | P |
+| L-011 | Prefill −13% after backports | 17 vs 18 workers | One worker per physical core | `d3f86169` | 878 vs 711 t/s | A | P |
+| L-012 | Swift quant loops under `-mcl` | 3.5 bpw read as K=3 | Backport `c42ff710` | `b6b78b4e` `008885c0` | `cpu_moe_half_check.py` | A | V |
+| L-013 | Upstream fixes to replaced sources | — | Ported to siblings | `32540a30` `b4aef76f` `3616bc55` `6bd9637b` | `hipcc_probe`, `test_gemv_multirow_tail.py` | A | V |
+| L-014 | Upstream fixes after v1.5.3 | — | 41 verbatim cherry-picks | see BACKPORTS | upstream tests (in the suite) | A | U |
+| L-015 | Docs out of date after reformat | — | CLAUDE.md, paths, BACKPORTS docs | see record | — | A | — |
+| L-016 | — | — | hwlog dropped; backup branch | `32f79e90` `fda912d1` | — | reflog only | — |
+
+## Open findings
+
+| ID | Problem | Cause | Planned solution | Upstream | Test to add | State | Ev. |
+|---|---|---|---|---|---|---|---|
+| R-001 | Hang after reload with CPU MoE | seq state survives shutdown | Reset state | `677a1bda` | reload cycles in a subprocess with timeout | P (F1) | P/U |
+| R-002 | IndexError / wrong sizes on reload | stale `cpu_host` | Clear on unload | `6584919d` | same | P (F1) | P/U |
+| R-003 | Generator dies (DoS) with DRY + images | MM IDs as indices | Bound candidates; IDs as breakers | — | DRY + MM unit test; later request works | P (F3) | P |
+| R-004 | Checkpoint RAM over budget | ring rows under-counted | Count real tensors | `b995f660` | meta-tensor unit test | P (F1) | P/U |
+| R-005 | Stale scores in MLA/DSA single-job | full-width top-k | Narrow scan in C++ | `03d00429` `74d48b7a` `ef55f38b` | long→short contexts, pooled/unpooled, poisoned tail | P (F1) | U |
+| R-006 | Confusing JIT on ROCm | ext.py ignores ROCm build | Error with guidance | — | import with ext absent / ABI mismatch | P (F4) | P |
+| R-007 | Memops never used | NVIDIA symbol names | Measure, then port 64-bit HIP memops | `fefe485d` `6681a7e5` | rocprof ceiling; wrap test | P (F7) | P |
+| R-008 | RoPE error up to 0.068 at 1M | unreduced angle | `sincos_accurate` | `e6871da4` | upstream long-position test | P (F2) | P |
+| R-009 | Server DRY penalizes breakers | candidate filter missing | Align with library | — | breaker-follower unit test | P (F3, decision) | H/P (code) |
+| R-010 | `/health` ok on dead generator | unconditional | Report error | — | server test | P (F3) | P (code) |
+| R-011 | Unbounded breaker cache | client-keyed cache | Cap + validate | — | unit test | P (F3) | P (code) |
+| R-012 | Failed patches silent | list discarded | Warn; C fatal or strict mode | — | simulated failure | P (F4) | P (code) |
+| R-013 | `empty_cache` assert after long runs | unknown (expandable segments?) | Experiment first | — | long run, segments off | P (F6) | H |
+| R-014 | MLA absorb may be finite-but-wrong | divisibility without pointer_range | Triage | `6b3d0fe8` | fp32 reference on gfx1100 | P (F1 triage) | H/U |
+| R-015 | Host affinity stays confined | per-process by design | Test, then decide | — | reload with different `-mct` | P (F1 tests) | P (code) |
+| R-016 | Gates not run on gfx1100 | non-portable scripts | Portable gate | — | — | P (F0/F6) | P |
+| R-017 | Probe compiles gfx110x with 90 KB LDS | probe table not updated with `14cb4922` | Align with setup.py | — | probe vs build flag diff | P (F6) | P (code) |
+
+## Gaps that could not be reconstructed
+
+1. **Layer A's dated engineering log.** `exlproject/notes`, `exlproject/PLAN.md` and later results
+   live outside every repository. Only the copies in git history before `847eab47` are readable.
+2. **The legacy v0.0.29 fork.** Repository and author are unknown.
+3. **Root causes still unknown:** the ROCm 10 graph-replay fault (L-002), the MTP drafter NaN
+   (L-004), the cumulative allocator failure (R-013), the GPU reset during the 2026-10-16 review,
+   and the native teardown segfault.
+4. **The original `bincount` failure behind L-003.** It was never reproduced, so the fix is
+   upstream-confirmed rather than proven here.
+5. **Layer A's measurements on gfx1100.** Not repeated. Every C-record performance number is a
+   gfx1151 number.
+6. **Upstream turboderp's ROCm backend vs this fork's siblings.** Not diffed.
+7. **Issue numbers cited by layer A** (#1, #2, #4, #7). They refer to CarouselAether's tracker;
+   their content was not retrieved.

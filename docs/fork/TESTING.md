@@ -1,0 +1,140 @@
+# Testing and validation
+
+This page is about what to run, what each test proves, what is known to fail, and how to record
+results. Per-kernel verification tools are listed in RDNA_NOTES "Verification tools". Their
+portability is covered in [TOOLS.md](TOOLS.md).
+
+## GPU-hang risk: read first
+
+On this machine the GPU also drives the desktop. A faulting HIP kernel can cause:
+
+- a GPU page fault;
+- then an MES hang;
+- then an amdgpu **MODE1 reset**, which kills the graphical session.
+
+This happened on **2026-10-16** during a pytest run plus `repro_rope.py`. The test that caused
+it was not isolated. After the reset, `gpu_busy_percent` stayed at 100% with no owning process
+until reboot.
+
+Precautions:
+
+- **Close work before running kernel tests or reproducers.**
+- Run long suites from a text console or over SSH when possible.
+- Put a `timeout` on every GPU command.
+- Run reproducers of hangs and faults in a **subprocess with a timeout**.
+- Never run `rocm_tools/stream_wedge_check.hip`: it hangs ROCm 7.2.4 by design.
+- Never run PMC counter collection on MoE kernels: it deadlocks them (C-033).
+- Profilers need a trivial canary capture first.
+- After a reset, check `journalctl -k` for `GPU reset begin` / `MES failed`. Reboot if the GPU
+  stays 100% busy.
+
+## Test tiers
+
+| Tier | Needs | Command | Proves |
+|---|---|---|---|
+| 1. Server and WebUI | Python env; Node ≥ 22; no GPU, no model | `python rocm_tools/exl3_server/test_{tool_calls,reasoning,messages,errors}.py`; `node --test rocm_tools/exl3_webui/tests/server.test.mjs rocm_tools/exl3_webui/tests/tools.test.mjs`; `EXL3_TEST_CHROMIUM=/usr/bin/google-chrome-stable node rocm_tools/exl3_webui/tests/browser.mjs` | Request/response contracts, parsers, proxy rules |
+| 2. Build checks | ROCm SDK | `rocm_tools/hipcc_probe.sh --all` (also `GPU_ARCH=gfx1201`); `python rocm_tools/gen_det_siblings.py --check` | Every source compiles with the shim; generated siblings are current |
+| 3. Kernel and library pytest | GPU, built extension | See "Running the pytest suite" | Kernel numerics against references |
+| 4. Scripted reference checks | GPU | `python tests/test_reconstruct_had.py`, `python tests/test_dsa_kernels.py` (run directly: pytest collects nothing) | Newest kernels against references |
+| 5. Bitwise and agreement gates | GPU, a model, references saved on the old build | `rocm_tools/decode_bitwise.py --save ref.pt` / `--compare ref.pt`; `mgemv_bitwise.py`; `decode_agree.py` | Same-arithmetic refactors bit-identical; reorderings agree |
+| 6. Model-level checks | GPU, models | `rocm_tools/qsa_select_check.py`, `cpu_moe_half_check.py`, `nan_trace.py`, `chat_probe.py` (human-judged), `eval/ppl.py` | End-to-end correctness on real weights |
+| 7. Performance | GPU, models, quiet machine | `bench/run_bench.py`, `rocm_tools/bench_model.py`, `bench_mtp.py` | Throughput; see ADR-011 |
+
+## Running the pytest suite on one GPU
+
+Upstream tests hardcode `cuda:1`/`cuda:2` and some fixtures are stale. Upstream files are not
+edited for that. Work on a scratch copy instead, the way `bench/run_gates.sh` does:
+
+1. Copy `tests/` to a temporary dir, next to symlinks to `exllamav3/` and `util/`.
+2. Rewrite `"cuda:[1-9]"` → `"cuda:0"`.
+3. Give the scratch `FakeSTC` the loader's `arena=` keyword and a `get_codebook_marker` method
+   (the 2026-10-16 run needed the second for `test_mla.py`).
+4. Ignore the modules `run_gates.sh` ignores. They are not runnable on this box or are CUDA-only:
+   `test_routing_gemm_det.py`, `test_gr_mix_tiled.py`, `test_hgemm_f16acc.py`,
+   `test_moe_coop.py`, `test_device_copy_.py`, `test_qgemm.py`, `test_quant_fn.py`,
+   `test_ngram_prefetch_.py`, `test_dsv4_cached.py`, `test_dsv4_state.py`.
+5. Run tests that simulate Windows (`test_moe_pinned_arena_windows.py` patches `os.name`) **in a
+   separate process**. In the same process under `-vv` it crashes pytest's reporting
+   (`INTERNALERROR`), and later failures lose their messages.
+6. On a 20 GB card, `test_gated_delta_rule.py` at 2047/2049 tokens with history runs out of memory
+   inside `torch.testing.assert_close`, not in the kernel. Comparing in 64-position chunks with the
+   same tolerances passes.
+7. Record the module list (`-v` or `--collect-only -q`), every exit code, and the environment (see
+   "Recording results").
+
+The installed package is **non-editable** (site-packages). Before testing changes, rebuild, or
+use `build_rocm10.sh -e`. Check which `exllamav3` and `exllamav3_ext` are imported:
+
+```sh
+python -c 'import exllamav3, exllamav3_ext; print(exllamav3.__file__, exllamav3_ext.__file__)'
+```
+
+## Known failures and flakes
+
+| Test | Behaviour | Status |
+|---|---|---|
+| `test_dflash2.py::test_topk_cuda_matches_torch` | flaky in long runs, never alone | known (RDNA_NOTES) |
+| `test_mla_dsa.py::test_dsa_selection[300]` | flaky | known (RDNA_NOTES) |
+| `test_triton_paged_overflow.py` (two cases) | `empty_cache()` → `hipErrorInvalidValue` / `HIPCachingAllocator` assert after a long sequence; pass in a fresh process in both allocator modes | **R-013, cause unknown** |
+| `test_ext_norm_.py::test_rms_norm_rows_times_dim_beyond_int32` | failed once in the long run (message lost), passes alone | R-013 bucket |
+| `TypeError: incompatible function arguments` | upstream test staleness, not a port bug | known (RDNA_NOTES) |
+| Native teardown SIGSEGV after a model load | process exits after its work is done; tools use `os._exit` | known, harmless, not validated as clean unload |
+
+## Last recorded results
+
+From the 2026-10-16 review on `485be61a`. Logs are outside the repo, listed in
+[../history/reviews.md](../history/reviews.md).
+
+| Run | Result |
+|---|---|
+| Server | 44 passed (tool calls 17, reasoning 8, messages 13, errors 6) |
+| WebUI | 25 passed |
+| Suite part 1 | 679 passed, 4 failed, 26 skipped (log line counts); stopped by `INTERNALERROR` |
+| Suite part 2 | 339 passed, 2 failed (allocator cleanup), 3 skipped |
+| Windows arena tests, `-q` | 8 passed, 21 skipped (simulation, not real Windows) |
+| GDN 2047/2049, chunked comparison | 2 passed |
+| MLA with updated FakeSTC | passed |
+| Paged overflow, isolated, both allocator modes | 3 passed each |
+| CPU MoE 1.5–4 bpw | 12 comparisons passed, row error 1.49–1.81% (limit 4%) |
+| Qwen3.8-27B 3 bpw, chat template, 2 concurrent jobs | completed, max 4-gram repetition 0.01 |
+
+These runs did **not** include:
+
+- a rebuild of the extension;
+- `wmma_gate` or `mgemv_check`;
+- `test_reconstruct_had.py` or `test_dsa_kernels.py`;
+- other GPUs or tensor parallelism;
+- conversion;
+- PPL or performance.
+
+The layer A baseline on gfx1151 was 879 passed / 11 skipped at `97063b3`, later 985 passed / 30
+skipped at v1.5.3 (RDNA_NOTES). That baseline is not comparable: different machine, different
+exclusions.
+
+## Gates that exist but cannot run here unmodified
+
+- `bench/run_gates.sh` sources `/home/carousel/Desktop/exlproject/benv.sh`. Its WMMA gate step
+  builds with `GPU_ARCH=gfx1151` and CarouselAether's `.venv10` SDK path.
+- `bench/regress.sh`, `run_ppl.sh` and `run_counters.sh` need `exlproject/`, which provides:
+  - `thermal_guard.py`;
+  - a 112 GB systemd scope;
+  - CPU-boost sysfs control;
+  - references.
+
+A portable minimum gate is PLAN F0. It covers tiers 1–4, plus the WMMA golden comparison once the
+golden file is confirmed valid for gfx1100.
+
+## Recording results
+
+Every validation claimed in a change record or PR should come with:
+
+- the commit (and `-dirty` state);
+- the package and extension paths actually imported, and the extension's sha256;
+- Python, torch, HIP and Triton versions;
+- GPU and arch;
+- the relevant `EXL3_*` variables;
+- the exact command, the module list, exit codes and exclusions;
+- the log file name.
+
+Logs go outside git; facts go into the record (ADR-013). Never overwrite earlier evidence.
+Name new logs by commit.

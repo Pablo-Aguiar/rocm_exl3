@@ -1,0 +1,50 @@
+# Tools: inventory and portability
+
+`rocm_tools/` holds 65 entries and `bench/` holds 12. What each verification tool checks is
+listed once, in RDNA_NOTES "Verification tools". This page adds the tools missing from that
+table, and records what each tool **assumes about the machine**. Layer A wrote them on
+CarouselAether's gfx1151 box.
+
+## Missing from the RDNA_NOTES table
+
+| Tool | Purpose |
+|---|---|
+| `rocm_tools/build_rocm10.sh` | Supported build. Scrubs `/opt/rocm`, runs `rocm-sdk init` if needed, then `pip install --no-build-isolation .`. `-e` gives an editable install. |
+| `rocm_tools/cpu_moe_half_check.py` | CPU MoE kernel at K 1.5–4 (native and swizzled) against GPU reconstruct (L-012) |
+| `rocm_tools/qsa_select_check.py` | QSA sparse decode bounds (L-008). It is in the table, but it is the only model-level guard for that bug. |
+| `rocm_tools/exl3_server/test_{tool_calls,reasoning,messages,errors}.py` | Server unit tests. Plain scripts, not pytest. |
+| `rocm_tools/exl3_webui/tests/*.mjs` | Proxy and tools unit tests (`node --test`), Playwright browser suite, real-model smoke test |
+| `rocm_tools/exl3_webui/prepare.sh`, `run.sh` | Build and run the WebUI auxiliary |
+| `bench/run_bench.py`, `run_ppl.sh`, `run_gates.sh`, `run_counters.sh`, `regress.sh`/`regress.py`/`regress_bitwise.py`, `profile_region.py`, `analyze_trace.py`, `analyze_counters.py` | Bench harness and regression suite (see [`bench/REGRESS.md`](../../bench/REGRESS.md)) |
+
+## Non-portable assumptions
+
+Checked on 2026-10-17. These are facts about the scripts; none of them has been changed yet
+(PLAN F0/F6).
+
+| Script | Assumption | Effect here |
+|---|---|---|
+| `bench/run_gates.sh` | `ROOT=/home/carousel/Desktop/exlproject`; sources `benv.sh`; `thermal_guard.py`; DS4 at `~/models/...`; WMMA gate built with `GPU_ARCH=gfx1151` and `.venv10/.../_rocm_sdk_devel` | Does not run |
+| `bench/regress.sh`, `regress.py`, `regress_ref/ref.json` | `exlproject/` paths (~60 in `ref.json`), 112 GB systemd scope, CPU-boost sysfs control, references recorded on gfx1151 | Does not run; references not comparable |
+| `bench/run_ppl.sh`, `run_counters.sh` | `exlproject/`, a writable `power_dpm_force_performance_level` | Does not run |
+| `bench/run_bench.py`, `rocm_tools/bench_mtp.py`, `dflash_census.py` | `~/models` defaults | Pass paths explicitly |
+| `rocm_tools/attn_8k_check.py` | `REPO="/home/carousel/Desktop/exlproject/rocm_exl3"` | Edit or pass a path |
+| `rocm_tools/gap_profile.py` | `EXL3_REPO` default `/home/carousel/.../rocm_exl3_714` | Set `EXL3_REPO` |
+| `rocm_tools/build_wmma_gate.sh` | default `GPU_ARCH=gfx1151`; `OUT_DIR` under `/tmp/claude-1000/-home-carousel-...` | Set `GPU_ARCH`/`OUT_DIR` |
+| `rocm_tools/build_coop_check.sh`, `build_gemv_tiles_bench.sh` | default `GPU_ARCH=gfx1151`, output to `/tmp` | Set `GPU_ARCH` |
+| `rocm_tools/hipcc_probe.sh` | `ROCM_PATH` default `/opt/rocm`; falls back to gfx1151 without rocminfo; **90 KB LDS for gfx110x/gfx120x, while setup.py uses 64 KB** (R-017) | Use a full build as the compile check on gfx1100 |
+| `rocm_tools/exl3_webui/prepare.sh` | llama.cpp checkout at `~/Projetos/llama.cpp` | Set the path |
+| `rocm_tools/exl3_webui/UPSTREAM.md` | names `~/AI/llama.cpp` (stale) | DOC_AUDIT |
+
+Build outputs: never build in `/tmp`. On this machine `/tmp` is tmpfs, and a parallel wheel build
+there triggered systemd-oomd, which killed the desktop session (2026-10-12). Build on disk with
+`MAX_JOBS=8`.
+
+## Tools that must not be run casually
+
+- `stream_wedge_check.hip` hangs ROCm 7.2.4.
+- PMC collection deadlocks MoE kernels.
+- `profile_decode.py` and other profilers need a canary capture and a timeout first.
+- Any reproducer of a GPU fault belongs in a subprocess with a timeout.
+
+See TESTING "GPU-hang risk".

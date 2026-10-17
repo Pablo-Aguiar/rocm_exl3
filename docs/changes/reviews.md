@@ -6,7 +6,7 @@ recorded here so the plan ([../fork/PLAN.md](../fork/PLAN.md)) can cite it:
 - the 2026-10-16 review, with eight findings (R-001…R-008);
 - the 2026-10-17 critical re-review, which corrected some of those findings and added five
   more (R-009…R-013);
-- the 2026-10-17 consolidation, which added three more (R-014…R-016).
+- the 2026-10-17 consolidation, which added four more (R-014…R-017).
 
 What each review did, what evidence it left and how far that evidence goes is in
 [../history/reviews.md](../history/reviews.md).
@@ -301,6 +301,18 @@ The 2026-10-16 run excluded the same ten modules that `bench/run_gates.sh` exclu
 
 The `wmma_gate` build is hard-coded to `gfx1151` and to CarouselAether's SDK path, so the WMMA
 golden comparison has never been run on gfx1100.
+
+### R-017 `hipcc_probe.sh` does not mirror the build's LDS budget (Low; tooling)
+- **Problem:** the probe says it "mirrors setup.py's GPU_ARCH_SMEM table". That is no longer true:
+  - The probe still passes `SMEM_MAX_BYTES=92160` (90 KB) for gfx1100/1101/1102/1200/1201
+    (`rocm_tools/hipcc_probe.sh:51–55`).
+  - `setup.py` has used 65536 for every RDNA arch since `14cb4922` (2026-10-01, issue #1).
+- **Impact:** a probe "ok" on gfx1100 compiles with a different `EXL3_RDNA_SMEM_MAX` than the real
+  build. That applies to the sibling-port checks of L-013 (`3616bc55`, `6bd9637b`). The real build
+  was not re-run for those commits, so their validation is weaker than it reads.
+- **Fix (planned):** align the table (PLAN F6). Until then, use a full build as the compile check
+  for gfx1100.
+- **Evidence:** code reading, 2026-10-17.
 
 ## Corrections to the 2026-10-16 plan (methodology)
 
