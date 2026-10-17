@@ -370,7 +370,8 @@ Every record in this file is **active on `develop`** unless its status says othe
 
 ### C-032 Verification and measurement tools (`rocm_tools/`)
 - **Commits:** `32abf0f9`, `21e5169b`, `bbda1167`, `4565ace0`, `9a21f934`, `6a12be11`,
-  `c80b33f1`, `bb260729`, and tools added with each perf commit.
+  `c80b33f1`, `bb260729`, `ad0d245a` (`build_coop_check` links `libc10_hip`, issue #1), and the
+  tools added with each perf commit.
 - **Status:** active; catalogue in [../fork/TOOLS.md](../fork/TOOLS.md). Many default to gfx1151 or
   CarouselAether paths.
 

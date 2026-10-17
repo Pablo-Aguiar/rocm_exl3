@@ -3,10 +3,11 @@
 Two reviews of `develop` at `485be61a` found defects that are **not fixed yet**. Each one is
 recorded here so the plan ([../fork/PLAN.md](../fork/PLAN.md)) can cite it:
 
-- the 2026-10-16 review, with eight findings (R-001…R-008);
-- the 2026-10-17 critical re-review, which corrected some of those findings and added five
-  more (R-009…R-013);
-- the 2026-10-17 consolidation, which added four more (R-014…R-017).
+- the 2026-10-16 review, with eight findings (R-001…R-008). Its recommendations and stated
+  limits also gave R-012 (silent patch failures) and R-013 (the allocator failure);
+- the 2026-10-17 critical re-review, which corrected the impact of R-003, R-006, R-007 and
+  R-013 and added five findings: R-009, R-010, R-011, R-015, R-016;
+- the 2026-10-17 consolidation, which added R-014 and R-017.
 
 What each review did, what evidence it left and how far that evidence goes is in
 [../history/reviews.md](../history/reviews.md).

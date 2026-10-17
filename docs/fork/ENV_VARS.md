@@ -103,3 +103,8 @@ These come from upstream. They are listed here because ROCm diagnosis uses them:
 - `EXL3_GDN_PROJ_FP32` and `EXL3_GDN_CONV_TOKEN_MAJOR`: GDN prefill numerics, A/B handles kept at
   the v1.5.3 sync.
 - `EXL3_MOE_CPU_START_TIMEOUT`: CPU MoE worker start timeout, 60 s.
+- `EXL3_MOE_HANDOFF_PROF`, `EXL3_MOE_TILE_N`: upstream variables, documented in `doc/env_vars.md`.
+  The ROCm siblings `moe_handoff_rdna.hip` and `exl3_moe_rdna.hip` read them unchanged.
+- `EXL3_MOE_POOL_PRIME`: an upstream variable read in `cpu/moe_handoff.cu` and its sibling. It is
+  **not** described in `doc/env_vars.md`. Default on; `0` skips `exl3_moe_cpu_pool_prime(threads)`
+  before the worker reports ready (`cpu/moe_handoff.cu:277`).

@@ -38,7 +38,7 @@ Line numbers are for `develop` `485be61a`. Records: [../changes/carouselaether.m
 | 1080 | mHC apply folded into the next mix; RMSNorm folded into the finalize | `EXL3_ROCM_HC_FUSE`, `EXL3_ROCM_HC_NORM` (on) | P | C-021 | |
 | 1248 | RDNA4: fused MoE → per-expert path | `EXL3_ROCM_RDNA4_FUSED_MOE` (0) | **C** | C-010 | gfx12 only |
 | 1283 | sliced Q/K/V bundle off | `EXL3_ROCM_QKV_SLICE` (0) | C (risk avoidance) | C-000 | mgemm sliced mode unvalidated on RDNA |
-| 1307 | batched expert reconstruct off; MoE row-tile tiers off; fused-row cap 512 | `EXL3_ROCM_BATCH_RECON` (0), `EXL3_ROCM_MOE_MTILE` (0), `EXL3_ROCM_MOE_FUSED_ROWS` (512) | C + P | C-000, C-019 | |
+| 1307 | batched expert reconstruct off; MoE row-tile tiers off; fused-row cap 512 | `EXL3_ROCM_BATCH_RECON` (0), `EXL3_ROCM_MOE_MTILE` (0), `EXL3_ROCM_MOE_FUSED_ROWS` (512) | C + P | C-000, C-019 | The row cap applies only while `EXL3_ROCM_MOE_PIPE` is on (also a C++ switch) and upstream's `EXL3_MOE_FUSED_ROWS` is unset |
 | 1342 | BC GQA decode buffer-op / alignment attributes | `EXL3_ROCM_BC_BUFOPS` (on), `_BC_ATTN_WARPS` (8), `_BC_ATTN_STAGES` (1) | P | C-023 | |
 | 1438 | router int8 tables not built | `EXL3_ROCM_ROUTER_I8` (0) | P (memory) | C-025 | det router GEMM is declined on ROCm |
 | 1468 | paged prefill tiles for head_dim 256 and ≤ 128 | `EXL3_ROCM_PREFILL_HD256`, `EXL3_ROCM_PREFILL_HD128` (on) | P | C-024 | |

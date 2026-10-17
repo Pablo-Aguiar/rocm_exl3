@@ -95,7 +95,7 @@ EXL3_TEST_CHROMIUM=/usr/bin/google-chrome-stable node rocm_tools/exl3_webui/test
 - Greedy decoding is not run-to-run deterministic on this port (split-K atomics). Don't compare outputs as strings.
 - Decode timing has ~5% run-to-run noise. Repeat measurements before trusting a gain under 5%.
 
-`bench/regress.sh` and `bench/run_gates.sh` source the upstream maintainer's `exlproject/` folder (`/home/carousel/Desktop/exlproject`: thermal guard, env, references). That folder doesn't exist on this machine, so those scripts won't run here unmodified. `bench/REGRESS.md` documents the tolerances.
+`bench/regress.sh` and `bench/run_gates.sh` source the upstream maintainer's `exlproject/` folder (`/home/carousel/Desktop/exlproject`: thermal guard, env, references), and so do `bench/run_ppl.sh`, `bench/run_counters.sh`, `bench/regress.py` and `bench/regress_ref/ref.json`. That folder doesn't exist on this machine, so those scripts won't run here unmodified. Every non-portable tool is listed in `docs/fork/TOOLS.md`; a portable minimum gate is PLAN F0. `bench/REGRESS.md` documents the tolerances.
 
 ## Running
 
