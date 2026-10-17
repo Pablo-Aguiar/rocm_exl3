@@ -62,6 +62,7 @@ import asyncio
 import hashlib
 import io
 import json
+import math
 import time
 import traceback
 import uuid
@@ -258,17 +259,52 @@ class DetokenizeRequest(BaseModel):
 # Helpers
 # ---------------------------------------------------------------------------
 
+# Limits on client-supplied DRY breakers: each new set scans the vocabulary (dry_sampler.py)
+MAX_DRY_BREAKERS = 64
+MAX_DRY_BREAKER_LEN = 64
+
+
+def _finite(name: str, value):
+    """A sampling value that went through JSON may still be NaN/Infinity (Python's json accepts
+    both); the samplers would turn it into NaN logits or raise inside the shared generator loop."""
+    if value is not None and not math.isfinite(float(value)):
+        raise HTTPException(400, f"{name} must be a finite number")
+    return value
+
+
+def dry_breakers(req: SamplingFields) -> list[str]:
+    breakers = req.dry_sequence_breakers
+    if isinstance(breakers, str):
+        try:
+            breakers = json.loads(breakers)
+        except json.JSONDecodeError:
+            raise HTTPException(400, "dry_sequence_breakers must be a JSON array of strings")
+    if breakers is None:
+        return list(DEFAULT_DRY_BREAKERS)
+    if not isinstance(breakers, list) or not all(isinstance(b, str) for b in breakers):
+        raise HTTPException(400, "dry_sequence_breakers must be a JSON array of strings")
+    if len(breakers) > MAX_DRY_BREAKERS or any(len(b) > MAX_DRY_BREAKER_LEN for b in breakers):
+        raise HTTPException(400, f"dry_sequence_breakers: at most {MAX_DRY_BREAKERS} strings "
+                                 f"of up to {MAX_DRY_BREAKER_LEN} characters")
+    return breakers
+
+
 def make_sampler(req: SamplingFields):
-    """Merge request-level sampling params over the CLI defaults."""
+    """Merge request-level sampling params over the CLI defaults. Invalid values are a 400 here,
+    before a job exists: a sampler that raises later does so inside the generator's shared loop."""
     a = state.args
     def pick(rv, av):
         return rv if rv is not None else av
     logit_bias = None
     if req.logit_bias:
         try:
-            logit_bias = {int(k): float(v) for k, v in req.logit_bias.items()}
+            logit_bias = {int(k): _finite("logit_bias", float(v)) for k, v in req.logit_bias.items()}
         except (ValueError, TypeError):
             raise HTTPException(400, "logit_bias keys must be token IDs")
+    for name in ("temperature", "top_p", "min_p", "frequency_penalty", "presence_penalty",
+                 "repetition_penalty", "xtc_probability", "xtc_threshold", "dry_multiplier",
+                 "dry_base"):
+        _finite(name, getattr(req, name))
     penalty_range = pick(req.penalty_range, a.penalty_range)
     temperature = pick(req.temperature, a.temperature)
     min_p = pick(req.min_p, a.min_p)
@@ -282,9 +318,13 @@ def make_sampler(req: SamplingFields):
     xtc_p = pick(req.xtc_probability, a.xtc_probability)
     xtc_t = pick(req.xtc_threshold, a.xtc_threshold)
     dry_mult = pick(req.dry_multiplier, a.dry_multiplier)
+    dry_base = pick(req.dry_base, a.dry_base)
     dry_last_n = pick(req.dry_penalty_last_n, a.dry_penalty_last_n)
+    if dry_mult < 0.0:
+        raise HTTPException(400, "dry_multiplier must be >= 0 (0 disables DRY)")
     use_xtc = xtc_p > 0.0 and xtc_t <= 0.5
-    use_dry = dry_mult > 0.0 and dry_last_n != 0
+    # dry_base below 1 disables DRY, as in llama.cpp (the penalty would shrink with the repeat)
+    use_dry = dry_mult > 0.0 and dry_last_n != 0 and dry_base >= 1.0
 
     if not use_xtc and not use_dry:
         # Plain stack; ComboSampler keeps the fused-kernel fast path
@@ -305,17 +345,10 @@ def make_sampler(req: SamplingFields):
         SS_PresFreqP(pres_p, freq_p, penalty_range, penalty_range),
     ]
     if use_dry:
-        breakers = req.dry_sequence_breakers
-        if isinstance(breakers, str):
-            try:
-                breakers = json.loads(breakers)
-            except json.JSONDecodeError:
-                raise HTTPException(400, "dry_sequence_breakers must be a JSON array of strings")
-        if breakers is None:
-            breakers = list(DEFAULT_DRY_BREAKERS)
+        breakers = dry_breakers(req)
         stack.append(SS_DRY(
             multiplier = dry_mult,
-            base = pick(req.dry_base, a.dry_base),
+            base = dry_base,
             allowed_length = pick(req.dry_allowed_length, a.dry_allowed_length),
             penalty_last_n = dry_last_n,
             breaker_ids = breaker_token_ids(state.tokenizer, tuple(breakers)),
@@ -875,6 +908,12 @@ app.add_middleware(
 
 @app.get("/health")
 async def health():
+    # The shared generator loop latches its first unhandled exception and ends: every later
+    # request then fails, so report it (llama-server answers 503 while it cannot serve)
+    error = getattr(state.generator, "error", None) if state.generator is not None else None
+    if error is not None:
+        return JSONResponse({"status": "error", "error": f"{type(error).__name__}: {error}"},
+                            status_code = 503)
     return {"status": "ok"}
 
 

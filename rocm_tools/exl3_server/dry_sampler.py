@@ -8,11 +8,17 @@ verbatim repeat of length L >= allowed_length is penalized by
     multiplier * base ** (L - allowed_length)
 
 where L is measured as the longest suffix of the context that also occurred earlier,
-immediately before that candidate token. Matches cannot span sequence-breaker tokens.
+immediately before that candidate token. Matches cannot span sequence-breaker tokens, and
+breaker tokens are never penalized themselves (as in that reference and in the library's
+SS_DRY). IDs outside the vocabulary -- multimodal embedding IDs (FIRST_MM_EMBEDDING_INDEX and
+up) or negative padding -- act as breakers: a repeat cannot run across an image, and such an
+ID can never become a candidate (it would index past the logits).
 
 Lives in exl3_server (not in the exllamav3 tree) on purpose; it only uses the public
 sampler-step API (SS_Base, SamplingState, reqs_past_ids).
 """
+
+from collections import OrderedDict
 
 import torch
 from exllamav3.generator.sampler.custom import SS_Base, SS, SamplingState
@@ -21,7 +27,9 @@ from exllamav3.generator.sampler.custom import SS_Base, SS, SamplingState
 # hard ban after subtraction from the logit; longer matches change nothing but cost time.
 MAX_MATCH_LEN = 64
 
-_breaker_cache: dict[tuple, torch.Tensor] = {}
+# Breaker sets come from requests, so the cache is bounded (LRU); each miss scans the vocabulary
+BREAKER_CACHE_SIZE = 32
+_breaker_cache: OrderedDict[tuple, torch.Tensor] = OrderedDict()
 
 
 def breaker_token_ids(tokenizer, breakers: tuple[str, ...]) -> torch.Tensor:
@@ -32,6 +40,7 @@ def breaker_token_ids(tokenizer, breakers: tuple[str, ...]) -> torch.Tensor:
     key = (id(tokenizer), breakers)
     cached = _breaker_cache.get(key)
     if cached is not None:
+        _breaker_cache.move_to_end(key)
         return cached
     ids = set()
     pieces = tokenizer.get_id_to_piece_list()
@@ -47,6 +56,8 @@ def breaker_token_ids(tokenizer, breakers: tuple[str, ...]) -> torch.Tensor:
         ids.update(enc.flatten().tolist())
     t = torch.tensor(sorted(ids), dtype = torch.long)
     _breaker_cache[key] = t
+    while len(_breaker_cache) > BREAKER_CACHE_SIZE:
+        _breaker_cache.popitem(last = False)
     return t
 
 
@@ -81,16 +92,25 @@ class SS_DRY(SS_Base):
         self.penalty_last_n = penalty_last_n
         self.breaker_ids = breaker_ids if breaker_ids is not None else torch.empty(0, dtype = torch.long)
 
-    def _row_penalties(self, seq: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """For one context row, return (candidate token ids, penalty per candidate)."""
+    def _breaker_mask(self, seq: torch.Tensor, dim: int) -> torch.Tensor:
+        """Per position: breaker token, or an ID outside [0, dim) (embedding, padding)."""
+        mask = (seq < 0) | (seq >= dim)
+        if self.breaker_ids.numel():
+            mask |= torch.isin(seq, self.breaker_ids)
+        return mask
+
+    def _row_penalties(self, seq: torch.Tensor, dim: int) -> tuple[torch.Tensor, torch.Tensor]:
+        """For one context row, return (candidate token ids, penalty per candidate). Candidates
+        are always vocabulary IDs in [0, dim) and never breakers."""
         empty = (torch.empty(0, dtype = torch.long), torch.empty(0))
         n = seq.numel()
         window = n if self.penalty_last_n < 0 else min(self.penalty_last_n, n)
         lo = n - window
         if n - lo < 2:
             return empty
+        brk = self._breaker_mask(seq, dim)
         last = seq[-1]
-        if (self.breaker_ids == last).any():
+        if brk[-1]:
             return empty
 
         # Occurrences of the final token, excluding the final position itself. The token after
@@ -102,10 +122,9 @@ class SS_DRY(SS_Base):
         # Extend the suffix match backward from each occurrence in lockstep
         lengths = torch.ones(js.numel(), dtype = torch.long)
         active = torch.ones(js.numel(), dtype = torch.bool)
-        is_breaker = lambda t: (self.breaker_ids == t).any()
         for k in range(1, min(MAX_MATCH_LEN, window)):
             tgt = n - 1 - k
-            if tgt < lo or is_breaker(seq[tgt]):
+            if tgt < lo or brk[tgt]:
                 break
             prev = js - k
             ok = active & (prev >= lo)
@@ -116,7 +135,7 @@ class SS_DRY(SS_Base):
             lengths[active] += 1
 
         candidates = seq[js + 1]
-        eligible = lengths >= self.allowed_length
+        eligible = (lengths >= self.allowed_length) & ~brk[js + 1]
         if not eligible.any():
             return empty
         exponents = (lengths[eligible] - self.allowed_length).clamp(max = MAX_MATCH_LEN).float()
@@ -141,7 +160,7 @@ class SS_DRY(SS_Base):
             past = past.unsqueeze(0)
         for row in range(state.bsz):
             seq = past[row if row < past.shape[0] else -1].flatten()
-            cand, pen = self._row_penalties(seq)
+            cand, pen = self._row_penalties(seq, state.dim)
             if cand.numel() == 0:
                 continue
             # Keep the max penalty when a candidate appears after several repeats
