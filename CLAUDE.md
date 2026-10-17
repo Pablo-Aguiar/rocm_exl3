@@ -4,11 +4,22 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-A ROCm/RDNA fork of turboderp's ExLlamaV3 (tracking upstream **v1.5.3**; the fork is `CarouselAether/rocm_exl3`, remote `upstream`). The package is still `exllamav3`. Local work lives on topic branches (see "Branches" below): two library fixes, and `feat/exl3-server-webui`, which adds to the bundled OpenAI-compatible server (`rocm_tools/exl3_server/`) and a llama.cpp-WebUI front end for it (`rocm_tools/exl3_webui/`).
+A ROCm/RDNA fork of turboderp's ExLlamaV3 (tracking upstream **v1.5.3**; the fork is `CarouselAether/rocm_exl3`, remote `upstream`). The package is still `exllamav3`. Local work lives on topic branches (see "Branches" below): library fixes, turboderp backports, and additions to the bundled OpenAI-compatible server (`rocm_tools/exl3_server/`) and its llama.cpp-WebUI front end (`rocm_tools/exl3_webui/`).
+
+**Documentation map: [`docs/README.md`](docs/README.md).** Read it before planning work. It covers:
+- the layers (turboderp v1.5.3, CarouselAether's port, this `develop`) and the platform matrix: `docs/fork/OVERVIEW.md`;
+- every change with its evidence: `docs/changes/`;
+- the open findings: `docs/changes/reviews.md`;
+- the current plan: `docs/fork/PLAN.md`, which supersedes earlier plans kept outside the repo;
+- the `rocm_py` patch catalogue: `docs/fork/PATCHES.md`;
+- the fork's environment variables: `docs/fork/ENV_VARS.md`;
+- testing, including the GPU-reset risk on this desktop GPU: `docs/fork/TESTING.md`.
+
+Keep `docs/changes/` and `docs/fork/TRACEABILITY.md` current with every change.
 
 The machine is a single AMD Radeon RX 7900 XT (gfx1100, 20 GB) using the ROCm 10 pip SDK in `.venv/` (Python 3.14, torch `+rocm10.0`, `hipcc` lives in `.venv/bin`).
 
-Locations on this machine: the repo is `/path/to/rocm_exl3`, EXL3 models are in `/path/to/models/`, projects are in `~/Projetos/`, and `prepare.sh` expects the llama.cpp checkout at `~/Projetos/llama.cpp`.
+Locations on this machine (local to this workstation, not part of the public project): the repo is `/path/to/rocm_exl3`, EXL3 models are in `/path/to/models/`, projects are in `~/Projetos/`, and `prepare.sh` expects the llama.cpp checkout at `~/Projetos/llama.cpp`.
 
 ## The core constraint: the sibling rule
 
@@ -19,7 +30,7 @@ Locations on this machine: the repo is `/path/to/rocm_exl3`, EXL3 models are in 
 
 Python divergences follow the same idea. They are monkeypatches in `exllamav3/rocm_py/`, applied by `rocm_py.apply()` at the end of `exllamav3/__init__.py`, and do nothing when `torch.version.hip` is None. Each patch has an `EXL3_ROCM_*` off switch, listed in the module docstring of `rocm_py/__init__.py`. A patch that fails to apply must report `!! FAILED` rather than be swallowed. Any unavoidable edit to an upstream-owned `.py` must be logged in `rocm_patches/UPSTREAM_PY_CHANGES.md` with the reason, the change, and how to verify it. The README's "What this fork changes" lists the whole permitted diff surface against `v1.5.3`.
 
-Exception: branch `fix/reduce-lane0-store` edits upstream `exllamav3_ext/reduction.cuh`. It is a correctness fix (a block-reduce race) that upstream exllamav3 already carries.
+Exception (verbatim backports): a fix taken from turboderp is applied with `git cherry-pick -x` to the upstream file itself whenever the ROCm build compiles that file as it is (not in `ROCM_EXCLUDE`). It also goes to the `_rdna` sibling only when the file is replaced. Do **not** create a new sibling to carry an upstream fix. This applies to `libtorch/*.cpp`, `dsv4_compress.cu`, `util.cuh`, `dsa_topk.cu` and the `generator/*.cu` kernels, which are compiled as-is. `fix/reduce-lane0-store` (`reduction.cuh`, a block-reduce race upstream also fixed) and `fix/turboderp-backports` use this exception. See `docs/fork/ARCHITECTURE.md` §2 and ADR-001.
 
 `exllamav3/exllamav3_ext/rocm/RDNA_NOTES.md` is the maintainer reference. It covers the switches table, WMMA operand order `(B, A, C)`, the 64 KB LDS budget, why each sibling differs from its upstream file, the HIP-graph gating, the upstream-sync procedure and the verification tool list. Kernel comments that say `see RDNA_NOTES "X"` point at a heading there. `exllamav3/exllamav3_ext/rocm/README.md` explains the shim and exclusion mechanics.
 
@@ -35,6 +46,11 @@ Exception: branch `fix/reduce-lane0-store` edits upstream `exllamav3_ext/reducti
   - `fix/server-generation-errors`: generation failures reach the client as an error event / 500 (server and WebUI).
   - `fix/server-moe-cpu-pin`: by default the server pins CPU MoE workers (`EXL3_MOE_CPU_PIN=1`) and, without `-mct`, runs one worker per physical core with the host on their SMT siblings. Both were measured faster here; the reserved host core cost 13-23% of prefill.
   - `fix/draft-confidence-nonfinite`: a NaN draft score (MTP drafter) cuts the draft window and is logged instead of failing the generator.
+  - `fix/rocm-qsa-stale-scores`: `rocm_py` clears the stale QSA score tail (`EXL3_ROCM_QSA_TAIL`), plus `rocm_tools/qsa_select_check.py`. To be retired after turboderp `03d00429`+`74d48b7a`+`ef55f38b` (PLAN F1.3).
+  - `fix/stream-tool-calls`, `feat/webui-autostart`, `feat/webui-image-storage`: server/WebUI follow-ups to `feat/exl3-server-webui`.
+  - `fix/local-paths`: paths after the 2026-10-08 reformat.
+  - `docs/claude-md-backports`: this file's updates; `docs/fork-consolidation`: the `docs/` tree.
+  - `backup/feat-exl3-server-webui-2026-10-05`: pre-rewrite snapshot, not merged. Its content is on `develop` (`docs/changes/local.md` L-016).
 - `develop`: `main` plus a `merge --no-ff` of every topic branch. It is what gets built and run; never commit to it directly.
 - New work: `git switch -c feat/<subject> main` (or `fix/`), one commit per logical change with tests passing, then merge into `develop`. After `main` moves, rebase unpublished topic branches onto it (or merge `main` into published ones) and rebuild `develop`.
 - Remotes: `origin` is the private `Pablo-Aguiar/rocm_exl3`; `upstream` is fetch-only (its push URL is disabled), as is `turboderp` (`turboderp-org/exllamav3`, the original project; v1.6.0 has its own ROCm backend). Backport turboderp fixes with `git cherry-pick -x` and record each in `rocm_patches/UPSTREAM_BACKPORTS.md`; fixes to sources the ROCm build replaces go to the `_rdna` sibling too.
@@ -108,4 +124,4 @@ Always pass `-cs`: the default cache size is the model's max context, which can 
   - `server.mjs` serves the UI and proxies to the EXL3 server. Its `translate()` whitelists request fields: a new server-side field must be added both there and in the Python Pydantic models. It also serves `/cors-proxy` (with `--mcp-proxy`) and `/tools` (with `--tools`).
   - `tools.mjs` implements llama-server's server tools, confined to `--tools-root`, except `exec_shell_command`, which must be named explicitly.
   - `/tools` and `/cors-proxy` accept only same-origin requests from localhost.
-  - The WebUI docs (`README.md`, `UPSTREAM.md`, `VALIDATION.md`) and the user-facing strings it adds are in **Portuguese**. Keep that. Commit messages are in English and use a `component: summary` subject.
+  - The WebUI docs (`README.md`, `UPSTREAM.md`, `VALIDATION.md`) and the user-facing strings it adds are in **Portuguese**. Keep that. `README.en.md` is the English companion: update it together with `README.md`. Fork docs under `docs/` are in English (ADR-016). Commit messages are in English and use a `component: summary` subject.

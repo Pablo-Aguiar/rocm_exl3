@@ -4,6 +4,13 @@ The WMMA layout and fragment rules this port relies on. Everything here comes
 from reading the code as of `perf/phase0` (HEAD 97063b3). No GPU was run to
 write it.
 
+> **Line citations are pinned to `97063b3`** (2026-09-23) and have drifted since. Read every
+> `[code file:line]` against that commit (`git show 97063b3:<file>`), or search for the symbol in
+> the current tree. For example, the `setup.py:288` arch list is now the `GPU_ARCH_SMEM` table,
+> about `setup.py:315` on `develop`. That table gives **every** RDNA arch a 64 KB LDS budget
+> (`14cb4922`). The gfx12 open question in §6.3 is still open; see
+> `docs/fork/KNOWN_ISSUES.md`. Overview of the fork documentation: `docs/README.md`.
+
 Every claim has one of these tags:
 
 - **[code `file:line`]**: read directly from the source.
