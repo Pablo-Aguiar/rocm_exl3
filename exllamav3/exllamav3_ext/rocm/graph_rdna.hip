@@ -1,7 +1,7 @@
 // =============================================================================
 // graph_rdna.hip -- Graph class sibling for ROCm: HIP graph capture/replay
-// gated on the loaded HIP runtime (off below 7.14, on from 7.14 / ROCm 10),
-// with eager passthrough when off
+// off by default on every runtime (EXL3_ROCM_HIP_GRAPHS=1 turns it on), with
+// eager passthrough when off
 // =============================================================================
 //
 // Generated from graph.cu (which stays byte-identical to upstream; setup.py
