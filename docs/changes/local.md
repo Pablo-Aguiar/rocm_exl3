@@ -1,0 +1,236 @@
+# Change records: local `develop` layer (layer B)
+
+Source: `git log main..develop` (117 commits, 2026-10-03 to 2026-10-12), the topic-branch
+commit bodies, `rocm_patches/UPSTREAM_BACKPORTS.md`, and the measured notes the maintainer kept
+outside the repository (cited as "maintainer notes, 2026-10-xx"; the facts are reproduced here,
+the notes themselves are not part of the repo). Platform: **gfx1100** (RX 7900 XT 20 GB,
+i9-9980XE 18 cores, CachyOS, ROCm 10 pip SDK, Python 3.14, torch `2.15.0.dev+rocm10.0`).
+
+`develop` is `main` plus a `--no-ff` merge of each topic branch. Every record below is active on
+`develop` (HEAD `485be61a`) unless its status says otherwise. Branch history (rewrites, resets,
+abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
+
+## Library correctness
+
+### L-001 Block-reduce lane-0 store (`reduction.cuh`)
+- **Problem:** Qwen-Next style MoE models (Qwen3.8-Flash-Next) drifted into incoherence during
+  decode while prefill stayed correct; decode PPL 11.6% above prefill on the qbench trace.
+- **Root cause:** after the final `shfl_down` reduction only lane 0 holds the sum, but every lane of
+  warp 0 stored to `shared[0]`; on RDNA a partial sum wins. `add_sigmoid_gate_proj` (the bsz ≤ 32
+  shared-expert gate, i.e. decode) then applied a near-random gate. Same class as C-006.
+- **Components:** `exllamav3_ext/reduction.cuh` (`block_reduce_sum_broadcast_f`), an upstream file
+  compiled as-is on ROCm.
+- **Upstream difference:** the same fix exists upstream as turboderp `96d4db13` (#427); the fork's
+  commit is not patch-identical (extra comment). `73d8fc6d` (`__syncthreads` after reading the
+  result) is backported on top (`44ac769f`).
+- **Solution:** only lane 0 stores.
+- **Commits:** `b60f2dcc` (branch `fix/reduce-lane0-store`).
+- **Validation:** **Reported** in the commit (decode PPL gap); no dedicated regression test in the
+  repo. **Upstream-confirmed** by `96d4db13`.
+- **Status:** active. Redundant with upstream once the fork rebases onto a turboderp base that has
+  `96d4db13` (DIVERGENCES).
+
+### L-002 HIP graphs off by default on every runtime
+- **Problem:** long serving sessions on ROCm 10 (HIP 7.15) died with "Memory access fault … on
+  address 0x1000" (TCP reads of pages 0x0–0x2000, a NULL base pointer) on Qwen3.8-27B (with and
+  without MTP) and Qwen3.8-Flash-Next, at any cache size or quantization.
+- **Root cause:** **Unknown.** Graph capture/replay is implicated by the A/B below; the fault
+  mechanism inside the runtime or the graph patch path was not isolated. The QSA stale-score bug
+  (L-008) is a separate cause of similar faults in eager mode.
+- **Impact:** stability; no measurable decode cost on these models.
+- **Components:** `rocm/graph_rdna.hip` (decision), `rocm_py` `describe()`, server.
+- **Upstream difference:** turboderp `96838c94` made the same default change upstream.
+- **Solution:** every BC step eager unless `EXL3_ROCM_HIP_GRAPHS=1`. The server also sets
+  `EXL3_ROCM_HIP_GRAPHS=0` unless already set (`e1b27000`), so it is safe on library builds that
+  still default graphs on.
+- **Commits:** `28718839`, `683b9ae2` (branch `fix/rocm-hip-graphs-default`), `e1b27000`
+  (`feat/exl3-server-webui`). Supersedes the 7.14 gating of C-009.
+- **Validation:** **Proven** by A/B: a 2-user long-generation load faulted after 222k decode tokens
+  with graphs on and ran 423k tokens clean with them off, at the same speed (42.3 vs 40.7 t/s on
+  long replies). Later serving logs on gfx1100 (2026-10-13/14, Qwen3.8-27B, `-mtp -ndt 3`,
+  128k context) show "HIP graphs off" and 60–115 t/s decode on short replies (maintainer notes).
+- **Risks / limits:** `setup.py:150–155` and the `graph_rdna.hip` header still say "on from 7.14"
+  (stale comments, PLAN F4).
+- **Status:** active.
+
+### L-003 ROCm-safe host-to-device copies and CPU-offload fp32 down projection
+- **Problem:** Qwen3.8-Flash-Next at `-mcl 38` on long prompts failed in `torch.bincount`
+  ("bincount only supports 1-d non-negative integral inputs") during MoE prefill.
+- **Root cause (two, both upstream-confirmed):** (a) the CPU-offload stream path wrote every
+  projection in fp16 and ran the output-side Hadamard in place; on models with massive activations
+  a 128-block exceeds fp16 range → inf → NaN → the router's top-k picks no expert and leaves −1
+  (turboderp `2b8d462c`). (b) HIP reads the source of a non-blocking copy from pageable memory when
+  the stream reaches it, not before the call returns; five sites copied temporaries built on the
+  spot, which could be freed first (turboderp `6b972df1`, helper from `0ca49f29`).
+- **Components:** `model/moe_cpu_host.py`, `modules/block_sparse_mlp.py`,
+  `modules/block_sparse_mlp_cpu.py`, `modules/moe_batch_recon.py`, `modules/sliding_attn.py`,
+  `util/device_copy.py`.
+- **Solution:** backports, the second adapted (only `host_to_device` from `0ca49f29`).
+- **Commits:** `b0b94d5e`, `e9dfd901`, `beab0730` (`rocm_tools/nan_trace.py`) on
+  `fix/cpu-moe-fp16-overflow`.
+- **Validation:** **Upstream-confirmed.** The original bincount failure was **never reproduced**
+  locally; the confounders found while chasing it are L-012, L-014 and the `-asnf` note in
+  KNOWN_ISSUES (maintainer notes, 2026-10-10/12).
+- **Status:** active.
+
+### L-004 Draft confidence ignores non-finite scores
+- **Problem:** with the Qwen3.8-Flash-Next MTP head under `-mtp -dds`, a NaN draft score raised
+  `cannot convert float NaN to integer` in `math.floor` inside `Generator.iterate()`
+  (`iterate_draftmodel_mtp_gen`), outside per-job containment. `AsyncGenerator` latched the error and
+  every later request failed until restart.
+- **Root cause:** the drafter produced non-finite logits (seen once after a long tool-heavy session,
+  not reproduced). Why the drafter produced NaN is **Unknown**.
+- **Solution:** a non-finite score estimates 0.0 (window cut there; the target verifies every draft
+  token anyway) and `add_label` drops it; the first occurrence and every 100th are logged.
+- **Components:** `generator/draft_confidence.py` (upstream file; logged in
+  `rocm_patches/UPSTREAM_PY_CHANGES.md`).
+- **Commits:** `fc760087`, `ae78c362` (`fix/draft-confidence-nonfinite`).
+- **Validation:** **Validated**: `tests/test_draft_confidence_nonfinite.py`.
+- **Upstream difference:** "the same code is in turboderp's master" per the commit; upstream
+  `25402630` (EXL3_NAN_CHECK) later added a fail-fast check on non-finite target logits.
+- **Status:** active.
+
+## Bundled server and WebUI
+
+### L-006 Server features: draft window budget, reasoning, vision, tool calls
+- **Problem / solution, one per commit:**
+  - `51d34efb` a job reserves `max_new + 1 + num_draft_tokens`; without `max_tokens` the server
+    asked for the whole remaining context, so drafting requests did not fit and failed with 500.
+  - `69cf6763` `reasoning_content`, `thinking_budget_tokens`, `/v1/chat/completions/control`
+    (llama.cpp semantics), `timings_per_token`.
+  - `a719b6d3` `-vision`: the vision encoder loads **before** the text model, because with
+    expandable segments `Model.load()`'s `empty_cache` fails on ROCm once the text model is
+    resident; image embeddings cached per sha256 (LRU 32) so prefix caching survives turns; `-vmp`.
+  - `05742260` image placeholder falls back to `config.json`'s `image_token_id` (Qwen3.5/3.8 dense
+    `Qwen3_5VLConfig` lacks the attribute). Upstream `cc29deed` ("Qwen3-VL: Read image_token_id in
+    base config class") likely makes this fallback redundant — **Hypothesis**, not checked.
+  - `423e5a0e` OpenAI tool calling (Qwen3-Coder XML and Hermes JSON bodies, incremental parser).
+  - `f3fd9970` stream tool-call arguments as they are written (llama-server shape).
+  - `70b0d894` EXIF orientation applied before encoding.
+  - `af98e4e5` log how a chat output ended.
+- **Components:** `rocm_tools/exl3_server/{server,messages,reasoning,tool_calls}.py`.
+- **Validation:** **Validated** by `rocm_tools/exl3_server/test_{tool_calls,reasoning,messages,errors}.py`
+  (44 tests passed on 2026-10-16, review logs); manual checks on Qwen3.8-Flash-Next and
+  Qwen3.8-27B per the commits.
+- **Status:** active. Open defects in the server's DRY step: R-003, R-009, R-010, R-011.
+
+### L-007 llama.cpp WebUI front end (`rocm_tools/exl3_webui`)
+- **Solution:** `prepare.sh` extracts the WebUI of a pinned llama.cpp revision (`6a1a922d…`),
+  `adapt.mjs` applies anchor-checked edits that fail loudly on a mismatched revision, `server.mjs`
+  is a dependency-free Node proxy with a request-field whitelist. Tools and agentic loop
+  (`d940e24b`), JS sandbox and nerdamer (`b21c6ad3`), remote MCP with an opt-in, same-origin-only
+  CORS proxy (`f8246e76`), server tools confined to `--tools-root` with real-path checks and the
+  shell excluded from "all" (`25c5cceb`), image caps and quota errors (`70b0d894`, `53361504`),
+  autostart with the server and `--parent-pid` (`a9b35d83`, `ce359ddd`), mid-stream error display
+  (`c93751f1`), startup errors (`c52f3ee5`).
+- **Validation:** **Validated**: `node --test` proxy suite and Playwright browser suite (25 tests on
+  2026-10-16); dated runs in [`rocm_tools/exl3_webui/VALIDATION.md`](../../rocm_tools/exl3_webui/VALIDATION.md).
+- **Risks / limits:** documentation is Portuguese only (DOC_AUDIT); `~` and `~/Projetos`
+  defaults.
+- **Status:** active.
+
+### L-008 QSA sparse decode: stale score tail (GPU faults in serving)
+- **Problem:** Memory access fault / GPU hang within ~1 minute of serving Qwen3.8-Flash-Next
+  (CarouselAether issue #7). Measured 2026-10-06: the first request after warmup (2415 tokens,
+  t_scan 603) selected 317 of 512 blocks ≥ t_scan, up to page 16 of a 16-wide block table.
+- **Root cause:** `BC_Attention::run_gr` ran the sparse top-k over the slot's full static score width;
+  the scoring kernel writes only `[0, t_scan)`. With graphs off every step is eager, so top-k also
+  scanned scores a longer context (or the warmup) left behind, selected blocks past the context, and
+  the gather read block-table entries past the row. Selections inside the context were silently wrong
+  too.
+- **Solution:** `rocm_py` tracks, per score backing, the highest column that can hold a finite score
+  and fills `[t_scan, high)` with −inf when the context shrinks (`EXL3_ROCM_QSA_TAIL`). C++ untouched.
+- **Commits:** `e24841e6`, `5a4a2118` (`rocm_tools/qsa_select_check.py`) on `fix/rocm-qsa-stale-scores`.
+- **Upstream difference:** turboderp fixed the C++ selection bound directly: `03d00429` (QSA, #494),
+  `74d48b7a` (MLA path) and `ef55f38b` (workspace regression introduced by `74d48b7a`). The
+  maintainer's private exllamav3 copy carries an independent C++ fix with 38–44 regression tests
+  (validated on gfx1100 2026-10-10, maintainer notes).
+- **Validation:** **Proven** by `qsa_select_check.py` (model-level bounds check).
+- **Risks / limits:** covers only the BC/QSA path; the single-job MLA/DSA path still scans the full
+  width (R-005).
+- **Status:** active; to be **retired** after the upstream C++ fix is applied and validated (PLAN F1).
+
+### L-009 Generation failures reported to the client
+- **Problem:** a job whose generation raised escaped the stream generator: uvicorn printed an ASGI
+  traceback, the server logged a false "Client disconnected", the client saw a stream that stopped.
+- **Solution:** streams end with an llama-server-shaped `{"error": …}` event (no `[DONE]`),
+  non-streamed requests return 500 with the same body, `n > 1` cancels sibling jobs; WebUI shows it.
+- **Commits:** `e0fbca13`, `c93751f1` (`fix/server-generation-errors`).
+- **Validation:** **Validated**: `rocm_tools/exl3_server/test_errors.py`.
+- **Limits:** relies on `Generator.reap_failed_job`; errors outside it (e.g. sampler, R-003) still
+  kill the shared generator, and `/health` does not report it (R-010).
+- **Status:** active.
+
+### L-010 Server pins CPU MoE workers by default
+- **Problem:** upstream `63a1957f` turned worker pinning off by default on Linux. On this machine
+  Qwen3.8-Flash-Next at `-mcl 38 -mct 18` decoded 24.7 t/s unpinned vs 28.7 pinned (three 256-token
+  runs each, separate starts; 28.65 with `EXL3_MOE_CPU_WIDE=0`).
+- **Solution:** the server sets `EXL3_MOE_CPU_PIN=1` unless set; the library keeps upstream's
+  default.
+- **Commits:** `9d2c4540` (`fix/server-moe-cpu-pin`), measurement in UPSTREAM_BACKPORTS (`90ff0068`).
+- **Upstream difference:** turboderp `b28e19da` (2026-10-10) restored pinning by default on Linux
+  ("Addresses #471"), so the override may become redundant after that backport (PLAN F7).
+- **Validation:** **Proven** (A/B above, maintainer notes).
+- **Status:** active.
+
+### L-011 Server: one CPU MoE worker per physical core
+- **Problem:** after the backports, prefill dropped 13% (Qwen3.8-Flash-Next `-mcl 40 -mtp`,
+  2048 tokens: 465 vs 531 t/s); decode was unchanged.
+- **Root cause:** **Proven**: the backported host-core reservation (`fa822cf6` / `63a1957f`) sized the
+  pool to physical cores minus one (17 instead of 18). Reverting `b0b94d5e` or `e9dfd901` changed
+  nothing; `-mct 18` restored prefill (2048: 526–536 t/s).
+- **Solution:** without `-mct` the server takes one worker per physical core and the library puts
+  the host on the workers' SMT siblings.
+- **Commits:** `d3f86169`.
+- **Validation:** **Proven**: server check with a 2219-token prompt, 878 t/s prefill with 18 workers vs
+  711 with 17 (maintainer notes, 2026-10-12).
+- **Status:** active.
+
+## Backports from turboderp (adapted or with a local story)
+
+### L-012 Half-integer CPU MoE (`c42ff710`)
+- **Problem:** `Swift-Qwen3.8-Flash-Next-exl3-3.25bpw_hq_ng5` (3.5 bpw experts in layers 0–11 and
+  37–47) ended its turn right after `<think>` or looped under `-mcl`.
+- **Root cause:** **Proven**: without `c42ff710`, CPU MoE read a 3.5 bpw trellis (last dim 56) as
+  `K = 56 // 16 = 3` (`block_sparse_mlp_cpu.py` `dims_of`, `moe_cpu_host.py` `16 * K`) and decoded
+  the experts to garbage with no error. The triage had filed `c42ff710` as performance work.
+- **Commits:** `b6b78b4e` (cherry-pick), `e37091fd`, `008885c0` (`rocm_tools/cpu_moe_half_check.py`),
+  `368c6ed5`; an earlier pick on a short-lived `fix/cpu-moe-frac` branch (`4bc3f612`) was
+  abandoned.
+- **Validation:** **Validated**: `cpu_moe_half_check.py`, 12 comparisons at 1.5–4 bpw, native and
+  swizzled, row error 1.49–1.81% vs a 4% limit (review log `cpu_moe_half.log`, 2026-10-16); 10 probe
+  runs and agentic tool runs clean, 75.5% draft acceptance (maintainer notes, 2026-10-12).
+- **Quick check for affected quants:** `bits_per_weight` values 1.5, 2.5 or 3.5 in
+  `quantization_config.json`.
+- **Status:** active.
+
+### L-013 Backports ported into ROCm siblings
+`031966be` → `32540a30` (`exl3_moe_rdna.hip`), `45ce228e` → `b4aef76f`
+(`quantize_tiles_kernel_rdna.hip.h`), `c74bb35b` → `3616bc55` (`rope_rdna.hip` regenerated),
+`cc50bbb2` → `6bd9637b` (multi-row GEMV tail read in three sibling headers; upstream's own RDNA
+kernels had the same code). **Validated**: `hipcc_probe` on gfx1100 for each; `test_gemv_multirow_tail.py`.
+
+### L-014 Remaining verbatim backports
+41 patch-identical cherry-picks on `fix/turboderp-backports` (generator, sampler, cache, loader,
+modules, architectures, conversion, CPU MoE loading and affinity, `ROCPROFILER_REGISTER_ENABLED=0`).
+Full table and reasons in [UPSTREAM_BACKPORTS.md](../../rocm_patches/UPSTREAM_BACKPORTS.md).
+The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-011.
+
+## Documentation and process
+
+### L-015 Contributor documentation and local paths
+`1d2fce67`, `a97f0119`, `3316613f`, `586bb3a9` (`-asnf` hides a VRAM overflow), `5d9c1435`,
+`451e824f`, `7696b32d` (CLAUDE.md); `2df73d0c` (paths after the 2026-10-08 reformat:
+`/path/to/rocm_exl3`, `/path/to/models`, `~/Projetos`; `~/AI` gone);
+`ab8437bf`, `90ff0068`, `e37091fd` (UPSTREAM_BACKPORTS); `c4c215bf`, `368c6ed5` (README diff-surface
+notes).
+
+### L-016 Work that is not on `develop`
+- `feat/hwlog` (`32f79e90`, "rocm_tools: hwlog.sh, sensor and board-alarm log") and doc commit
+  `fda912d1` were merged into `develop` on 2026-10-11 and dropped by a reset to `origin/develop` on
+  2026-10-12 at the maintainer's request. Reachable only from the reflog until it expires.
+- `backup/feat-exl3-server-webui-2026-10-05`: pre-rewrite version of `feat/exl3-server-webui`;
+  8 of 10 commits are patch-equivalent to `develop`, the other two were split or moved
+  (`251d2b30` → `51d34efb`/`69cf6763`/`a719b6d3`/`06266e15`; `7b4422c5` → `e1b27000` +
+  `fix/rocm-hip-graphs-default`). Nothing found missing.
+- `upstream/rdna4` `b5151ad0` (CarouselAether, gfx12 WMMA) is not merged anywhere (C-010).
