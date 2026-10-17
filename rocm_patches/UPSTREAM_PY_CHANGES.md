@@ -2,13 +2,22 @@
 
 Kernel changes follow the sibling rule: new files go under `exllamav3/exllamav3_ext/rocm/`, and upstream `.cu`/`.cpp` files are never edited. This log covers edits to **upstream-owned Python** under `exllamav3/`, excluding `rocm_py/` and `exllamav3_ext/`. The maintainer allows these edits for ROCm, provided each one is recorded here so it can be re-applied after a rebase:
 
-```
-exlproject/rocm_py_patches.sh status   # what differs from rocm_patches/BASE
-exlproject/rocm_py_patches.sh export   # -> rocm_patches/upstream_py.patch
-exlproject/rocm_py_patches.sh apply    # after rebasing: git apply --3way
+Layer A (CarouselAether) maintained these edits with a helper script, `exlproject/rocm_py_patches.sh`,
+which has `status`, `export` and `apply` modes and writes `rocm_patches/upstream_py.patch`. That script lives in
+the original maintainer's private project folder. It is **not** in this repository, and neither is the
+exported patch. Plain git gives the same information:
+
+```sh
+git diff $(cat rocm_patches/BASE) -- exllamav3 ':!exllamav3/rocm_py' ':!exllamav3/exllamav3_ext'   # status / export
+git diff v1.5.3 develop --stat -- exllamav3 ':!exllamav3/rocm_py' ':!exllamav3/exllamav3_ext'     # incl. backports
 ```
 
-`BASE` is the commit the edits sit on top of: 1d637b5, the merge of upstream v1.5.3 (was 97063b3, rocm-10 at the start of the perf work). At that merge the one pre-existing in-file edit, `exllamav3/modules/attention_fn/triton_paged.py` (an `_is_rocm` narrow-kv prefill tile and a decode-split comment), was dropped in favour of upstream's file verbatim; the tile moved to `rocm_py` (`EXL3_ROCM_PREFILL_HD128`) and the comment to RDNA_NOTES. Besides the entries below, the only upstream-file edit is the two-line `rocm_py` hook at the end of `exllamav3/__init__.py`, which predates this log.
+The second command also lists the upstream Python files that turboderp backports changed. Those are not
+ROCm edits (see below); `docs/fork/DIVERGENCES.md` classifies every path.
+
+`BASE` is the commit the edits sit on top of: 1d637b5, the merge of upstream v1.5.3 (was 97063b3, rocm-10 at the start of the perf work). At that merge the one pre-existing in-file edit, `exllamav3/modules/attention_fn/triton_paged.py` (an `_is_rocm` narrow-kv prefill tile and a decode-split comment), was dropped in favour of upstream's file verbatim; the tile moved to `rocm_py` (`EXL3_ROCM_PREFILL_HD128`) and the comment to RDNA_NOTES. Besides the entries below, the only upstream-file edit is the `rocm_py` hook at the end of `exllamav3/__init__.py`, which predates this log. It is two statements plus a four-line comment (`76d41c55`). The `ROCPROFILER_REGISTER_ENABLED` default at the top of the same file is a verbatim turboderp backport (`95de0ad0`).
+
+Planned, not yet made: a ROCm guard in `exllamav3/ext.py` that refuses the JIT fallback with build guidance (`docs/fork/DECISIONS.md` ADR-006, PLAN F4). Log it here when it lands.
 
 Fixes cherry-picked from turboderp's `master` after v1.5.3 are upstream code, not ROCm edits, and are not listed here. `UPSTREAM_BACKPORTS.md` records each one with its sha, plus every upstream commit left out and why.
 

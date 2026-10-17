@@ -9,6 +9,21 @@ The Python package is still named `exllamav3`, so it is a drop-in replacement fo
 server, use the bundled one (see [Server](#server)).
 Only the repository is renamed.
 
+> **About this tree.** The repository has three layers:
+>
+> 1. turboderp's v1.5.3;
+> 2. CarouselAether's ROCm port (branch `main`, developed on gfx1151);
+> 3. a further fork (branch `develop`, used on an RX 7900 XT / gfx1100), which adds turboderp
+>    backports, bug fixes, and server and WebUI features.
+>
+> Unless a paragraph below says otherwise, it describes layer 2, and its numbers come from gfx1151.
+>
+> Where to read about the rest:
+>
+> - the layer map, platform matrix, history, every change and its evidence, divergences from
+>   upstream, open issues and the current plan: [`docs/`](docs/README.md);
+> - the full upstream divergence inventory: [`docs/fork/DIVERGENCES.md`](docs/fork/DIVERGENCES.md).
+
 ### What this fork changes
 
 The CUDA kernels that cannot compile for RDNA, or that run poorly on it, are replaced with hand-written
@@ -39,9 +54,13 @@ git diff --stat v1.5.3 -- '*.cu' '*.cuh' '*.cpp' '*.h' ':(exclude)exllamav3/exll
 > them, along with the upstream Python files those backports touch, which the table below leaves
 > out.
 
-Outside `rocm/`, `rocm_py/` and `rocm_tools/` (and the fork's own `bench/`, `docs/`, `rocm_patches/` and notes),
-seven upstream files differ from v1.5.3. There is also one added file (`requirements_rocm.txt`) and a few ignore
-lines in `.gitignore`:
+For the ROCm port itself (layer 2 above), the upstream files that differ from v1.5.3 are the seven below. This
+excludes `rocm/`, `rocm_py/`, `rocm_tools/`, and the fork's own `bench/`, `docs/`, `rocm_patches/` and notes.
+There are also two added files (`requirements_rocm.txt`, `requirements_rocm10.txt`) and a few ignore lines in
+`.gitignore`. On `develop`, the backports listed above bring the count to 85 upstream-owned paths, inventoried
+in [`docs/fork/DIVERGENCES.md`](docs/fork/DIVERGENCES.md). Besides the table below, `develop` edits
+`exllamav3/generator/draft_confidence.py` (non-finite draft scores) and `exllamav3_ext/reduction.cuh`
+(lane-0 store).
 
 | file | change |
 |---|---|
@@ -54,12 +73,16 @@ lines in `.gitignore`:
 git diff --stat v1.5.3 -- . ':(exclude)exllamav3/exllamav3_ext/rocm' ':(exclude)exllamav3/rocm_py' ':(exclude)rocm_tools' ':(exclude)bench' ':(exclude)docs' ':(exclude)rocm_patches' ':(exclude)*.md'
 ```
 
-That is the whole surface. Rebasing onto a new upstream means re-applying those files, none of them kernels
-(`rocm_patches/` has the patch export for the Python edits). The
-real work is re-syncing the siblings and hooks whose upstream originals changed. `rocm_patches/` and the
-maintainer's merge notes track that. See `RDNA_NOTES.md` → "Syncing to a new upstream release".
+For the port, that is the whole surface. Rebasing onto a new upstream means re-applying those files, none of them
+kernels; `rocm_patches/UPSTREAM_PY_CHANGES.md` logs the Python edits. The real work is re-syncing the siblings
+and hooks whose upstream originals changed: see `RDNA_NOTES.md` → "Syncing to a new upstream release" and
+[`docs/fork/DEVELOPMENT.md`](docs/fork/DEVELOPMENT.md).
 
 ### Performance (gfx1151, 2026-09-30)
+
+> Measured by CarouselAether on a Strix Halo APU. These numbers have **not** been re-measured on the
+> discrete gfx1100 card used by the `develop` layer. For serving figures measured there, see
+> [`docs/fork/OVERVIEW.md`](docs/fork/OVERVIEW.md) and the change records.
 
 Ryzen AI Max+ 395, ROCm 10.0, bsz 1, CPU boost off. Figures are tok/s, the median of 3 runs after a warmup, all
 from one session on the final code (the regression suite's full check at `3a4502d`). pp = random-token prompt.
@@ -92,7 +115,7 @@ rationale for each change is in `exllamav3/exllamav3_ext/rocm/RDNA_NOTES.md`.
 | | |
 |---|---|
 | ROCm | **10.0 recommended; 7.2.4 minimum.** The build hard-fails below 7.2.4. |
-| GPU | RDNA3 / RDNA3.5: `gfx1100`, `gfx1101`, `gfx1102`, `gfx1150`, `gfx1151`. Developed and validated on gfx1151. RDNA4 (`gfx1200`, `gfx1201`): builds and should run, but MoE models take a slower per-expert path (the fused MoE kernel's WMMA has no gfx12 encoding) and no RDNA4 hardware has validated the port. Reports welcome. |
+| GPU | RDNA3 / RDNA3.5: `gfx1100`, `gfx1101`, `gfx1102`, `gfx1150`, `gfx1151`. The port was developed and validated on gfx1151; the `develop` layer is used daily on gfx1100 (RX 7900 XT). RDNA4 (`gfx1200`, `gfx1201`): builds and should run, but MoE models take a slower per-expert path (the fused MoE kernel's WMMA has no gfx12 encoding) and no RDNA4 hardware has validated the port. Reports welcome. |
 | Python | 3.10+ (whatever the ROCm torch index publishes a wheel for) |
 | Torch | A ROCm build matching your ROCm version. See Install. |
 
@@ -169,7 +192,12 @@ Developed on a Ryzen AI Max 395+ (Strix Halo, **gfx1151**, 128 GB unified): Ubun
 HIP 7.15), torch 2.15.0.dev20260926+rocm10.0, triton-rocm 3.8.0, Python 3.12. Also verified on system ROCm 7.2.4
 with torch 2.13.0+rocm7.2.
 
-Verified end to end on the models in the performance table: DeepSeek-V4-Flash, Qwen 3.8-Flash-Next,
+The `develop` layer runs on an RX 7900 XT (**gfx1100**, 20 GB) with an i9-9980XE, under CachyOS Linux, with the
+ROCm 10 pip SDK (HIP 7.15), torch 2.15.0.dev+rocm10.0, triton 3.8.0 and Python 3.14. It is used daily to serve
+Qwen3.8-27B and Qwen3.8-Flash-Next (with `-mcl`, `-mtp` and `-vision`). Test results are in
+[`docs/fork/TESTING.md`](docs/fork/TESTING.md).
+
+The port was verified end to end on the models in the performance table: DeepSeek-V4-Flash, Qwen 3.8-Flash-Next,
 GLM-5.3-Flash, Laguna-S-2.1 (with its DFlash drafter, BF16 and 4 bpw EXL3), MiMo-V2.6-Flash and Gemma-4-31B. GLM-4.6V was verified
 at v1.5.0. The other architectures in the supported list should work but are untested. Reports welcome.
 
@@ -196,7 +224,9 @@ changes were ported into every RDNA sibling and `rocm_py` hook whose original ch
 ### Known limitations on ROCm
 
 - **Tensor-parallel is not available.** The `parallel/` kernels are excluded from the ROCm build.
-- **Vision/multimodal is untested.** Text generation is what has been verified.
+- **Vision/multimodal is only partly verified.** The bundled server's `-vision` has been used on gfx1100 with
+  Qwen3.8-Flash-Next and Qwen3.8-27B (`rocm_tools/exl3_webui/VALIDATION.md`). Other vision towers are untested.
+  Do not combine DRY sampling with image input until `docs/changes/reviews.md` R-003 is fixed.
 - **MoE decode at bsz ≤ 8 uses the fork's own fused decode op** (`torch.ops.exl3_rocm.moe_decode`: gate+up in
   one GEMV, activation folded into down), not upstream's cooperative decode kernel (`exl3_moe_coop`, inline-PTX
   GEMV based, not ported). `EXL3_ROCM_MOE_FUSED=0` / `EXL3_ROCM_MOE_BATCH=0` fall back to the per-token
@@ -256,7 +286,7 @@ Every flag has a short and a long form; the short form is shown. Run `server.py 
 | `-gs GB[,GB...]` | max VRAM to use per device, in GB; on a single-GPU Strix Halo box this is one number |
 | `-lm` | print loader metrics |
 | `-or FILE` | tensor override spec (YAML) |
-| `-tp` | load in tensor-parallel mode (multi-GPU); respects `-gs` where it can |
+| `-tp` | load in tensor-parallel mode (multi-GPU); respects `-gs` where it can. **Not available on ROCm**: these `-tp*` flags come from upstream's loader, and the `parallel/` kernels are excluded from the ROCm build |
 | `-tpb native\|nccl` | tensor-parallel backend, default `native` |
 | `-tp_attn N`, `-tp_mlp N`, `-tp_moe N`, `-tp_linear N`, `-tp_linear_attn N` | (TP) cap the parallelism of that layer class |
 | `-tp_moe_ts` | (TP) tensor-split MoE layers instead of expert parallelism |
@@ -359,6 +389,10 @@ Keep the penalty range bounded: unbounded frequency/presence penalties over a lo
 | `-lw N`, `-lmr N` | loop detection: stop after a window of N tokens repeats `-lmr` times (default 3); `-lw 0` disables |
 | `-pcs N` | prompt tokens per prefill forward (Generator chunk size), default 2048. On MoE models every forward streams the whole expert set, so larger chunks prefill faster (DS4 pp2048: 137 / 163 / 181 t/s at 512 / 1024 / 2048). `-chunk_size` only sizes load-time buffers and is raised to match |
 | `-nwu` (alias of model_init's `-nw`) | skip the startup warmups: v1.5.3 `model.warmup()` (post-load forward passes) and the server's own two short jobs that absorb Triton JIT / graph capture before the first request; without it the first requests decode at a fraction of the steady rate) |
+| `-rf FORMAT` | (`develop`) default `reasoning_format` for chat completions: `none` (default) leaves `<think>` in the content; `auto`/`deepseek` return it as `reasoning_content` |
+| `-vision`, `-vmp N` | (`develop`) load the model's vision encoder and accept `image_url` parts with base64 `data:` URLs; `-vmp` caps the pixels an image is resized to (default 1048576) |
+| `-no_webui`, `-webui_port N` | (`develop`) do not start the llama.cpp WebUI auxiliary (it starts by default once the model is loaded and stops with the server); its port, default 3954 |
+| `-webui_tools LIST`, `-webui_tools_root DIR`, `-webui_mcp_proxy` | (`develop`) WebUI server tools (`all` = file tools; `exec_shell_command` must be named), the directory they are confined to, and the WebUI's `/cors-proxy` for MCP servers without CORS |
 
 ---
 <p align="center">

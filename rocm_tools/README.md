@@ -3,8 +3,11 @@
 Verification and measurement tools for the ROCm backend. They exist so the port's conclusions can be re-checked after a ROCm bump or on a
 different RDNA card, rather than trusted.
 
-All scripts resolve paths relative to the repo, use the active virtualenv's
-torch, and detect the GPU via `rocminfo`. Nothing is hardcoded to one machine.
+Most scripts resolve paths relative to the repo, use the active virtualenv's torch, and
+detect the GPU via `rocminfo`. Not all of them do. Some default to gfx1151 or to the
+original maintainer's paths: `attn_8k_check.py`, `gap_profile.py`, `build_wmma_gate.sh`,
+the `build_*_check.sh` scripts and `bench/`. Those assumptions are listed in
+[`docs/fork/TOOLS.md`](../docs/fork/TOOLS.md).
 
 ## `hipcc_probe.sh`
 
@@ -21,7 +24,9 @@ GPU_ARCH=gfx1100 rocm_tools/hipcc_probe.sh --all   # another card
 Current baseline on gfx1151 / ROCm 7.2.4: **all 117 ROCm-built sources pass**
 (`GPU_ARCH=gfx1201` also compiles clean). The inline-PTX files are excluded, in
 step with `ROCM_EXCLUDE` in `setup.py`. Any failure after a toolchain change
-means the shim needs attention.
+means the shim needs attention. The count grew to 134/134 on gfx1151, 1100, 1101, 1200 and
+1201 at `dcc2f053`. Caveat: the probe's LDS table still uses 90 KB for gfx110x/gfx120x,
+while `setup.py` builds every RDNA arch with 64 KB (`docs/changes/reviews.md` R-017).
 
 ## `attn_check.py`
 
@@ -49,8 +54,9 @@ python rocm_tools/bench_prefill_tiles.py
 
 Kept to re-verify the RDNA tile choice. Upstream's `triton_paged.py` selects
 tiles from `get_device_capability()[0] >= 10`, which gfx1151 trips by accident
-(it reports `(11, 5)`); this fork now selects the narrow-kv tile explicitly on
-ROCm. The measured result is counter-intuitive and worth re-checking on new
+(it reports `(11, 5)`). The fork selects the narrow-kv tile explicitly on ROCm. Since the
+v1.5.3 sync this happens through the `rocm_py` hook `EXL3_ROCM_PREFILL_HD128`, not an edit to
+`triton_paged.py`. The measured result is counter-intuitive and worth re-checking on new
 hardware: the narrow-kv config is *faster* on RDNA, because upstream sizes tiles
 for ~100 KB of smem and RDNA 3.5 has 64 KB of LDS.
 
@@ -168,5 +174,7 @@ The measured facts these tools exist to protect — WMMA operand order and fragm
 layout, `sudot4` vs `sdot4`, the 64 KB LDS budget, the noise floor, and why each
 RDNA sibling differs from the upstream file it replaces — are in
 [`exllamav3/exllamav3_ext/rocm/RDNA_NOTES.md`](../exllamav3/exllamav3_ext/rocm/RDNA_NOTES.md).
-Its "Verification tools" table covers every script here, not just the four above.
+Its "Verification tools" table covers almost every script here, not just the four above. The
+ones it misses (`build_rocm10.sh`, `cpu_moe_half_check.py`, and the server and WebUI tests)
+are listed in [`docs/fork/TOOLS.md`](../docs/fork/TOOLS.md).
 

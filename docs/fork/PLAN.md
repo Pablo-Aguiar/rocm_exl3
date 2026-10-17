@@ -1,0 +1,258 @@
+# Technical plan
+
+**Status:** adopted 2026-10-17. This plan supersedes the 2026-10-16 implementation plan
+(`PLANO_IMPLEMENTACAO.md`, kept outside the repository) and every earlier plan as the reference
+for next steps. Nothing in it is implemented yet.
+
+**Baseline:** `develop` `485be61a`, or this documentation merged on top of it. Upstream state at
+planning time:
+
+- turboderp `master` `a3bfbfd0` (v1.6.3);
+- CarouselAether `main` `5226de53`.
+
+**Principles:**
+
+- Correct before optimizing (ADR-012).
+- Prefer verbatim upstream commits over local code (ADR-001, ADR-014).
+- Use one topic branch per phase item, merged into `develop` with `--no-ff` after its acceptance
+  criteria pass.
+- Do not push or publish without explicit approval.
+- Every item updates its change record, [TRACEABILITY.md](TRACEABILITY.md) and, when a
+  cherry-pick is involved, `UPSTREAM_BACKPORTS.md`.
+
+Item kinds:
+
+| Code | Kind |
+|---|---|
+| **BUG** | Bug fix |
+| **ARCH** | Architectural or process improvement |
+| **OPT** | Optional optimization |
+| **INV** | Investigation |
+
+## Order and dependencies
+
+```
+F0 baseline & safety ─┬─> F1 clean upstream fixes ──> F2 RoPE ──┐
+                      ├─> F3 server robustness ───────────────────┼─> F6 test infra ─> F7 optimizations
+                      └─> F4 import/build/observability ─> F5 ────┘                    F8 investigations (any time after F0)
+                                                                                       F9 publication prep (after F1–F6)
+```
+
+---
+
+## F0 Baseline and safety (ARCH) — prerequisite
+
+- **Objective:** a reproducible starting point, and no lost work or desktop crashes during
+  testing.
+- **Problems:** R-016; the GPU-reset incident (TESTING); the unpushed `develop` (2 commits ahead
+  of `origin/develop`).
+- **Changes:**
+  1. Record the baseline as in TESTING "Recording results": commit, extension sha256, versions,
+     GPU.
+  2. Decide whether to push `develop` and `docs/fork-consolidation`. This needs the
+     maintainer's approval.
+  3. Decide whether to keep `feat/hwlog` (reflog-only, `32f79e90`) under a tag before the
+     reflog expires (L-016).
+  4. Create a **portable minimum gate**, `bench/gate_min.sh` or a parameterised
+     `run_gates.sh`:
+     - tiers 1–4 of TESTING;
+     - repo and Python discovered, not hard-coded;
+     - the arch taken from `rocminfo`;
+     - model paths as arguments;
+     - the Windows-simulation tests in their own process;
+     - module list, exit codes and environment written to a log named by commit.
+
+     Keep `run_gates.sh`'s `logdir` argument.
+- **Files:** `bench/`, possibly `rocm_tools/`.
+- **Acceptance:**
+  - the gate runs on gfx1100 from a clean checkout without `/home/carousel` paths;
+  - it reproduces the 2026-10-16 counts within known flakes;
+  - it writes the log.
+- **Risks:** GPU reset during the run. Run it from a console, with timeouts.
+
+## F1 Clean upstream fixes (BUG)
+
+- **Objective:** apply the upstream fixes that cherry-pick cleanly and fix confirmed defects.
+- **Items, each on its own branch:**
+
+  | # | Commits | Problem | Notes |
+  |---|---|---|---|
+  | F1.1 | `677a1bda` + `6584919d` | R-001, R-002 CPU MoE reload | Plus a regression test: reload the same config with fewer, more and no offloaded layers, first with a fake worker, then real cycles in a subprocess with a timeout; also change `-mct` between loads (R-015). Make `shutdown()`/`cpu_unload()` idempotent after a partial init. |
+  | F1.2 | `b995f660` | R-004 DSv4 checkpoint size | A meta-tensor unit test like `repro_cpu.py`: positions below the window, between window and ring, past ring fill. Eviction under budget. |
+  | F1.3 | `03d00429` + `74d48b7a` + `ef55f38b` | R-005, L-008 | Verbatim; no sibling (ADR-001). Port the design of the maintainer's private regression tests: long → short → long contexts, a poisoned tail, pooled/unpooled, q_len 1 and 3, graphs off/on. Run `qsa_select_check.py` with `EXL3_ROCM_QSA_TAIL=0` and with it on. **Retire** the QSA_TAIL patch in a separate commit once the C++ path passes both runs. |
+  | F1.4 | `6b3d0fe8` (triage first) | R-014 MLA absorb | Compare the current DIV16 hint against `6b3d0fe8`'s divisibility + `pointer_range_32` on gfx1100 against an fp32 reference (upstream adds `test_mla_absorb_attrs.py`). Adopt upstream's version if it is exact on Triton 3.8 here. |
+  | F1.5 | `634a54ef`, `f4cf98e7`, `29f43faf`, `2b5223fe`, `d7441d01`, `c926de98`, `3b1163dc`, `6a23fcd8`, `22fb7b72`, `0f685aa9`, `2e70f3e5`, `b0c700ce`, `09318079` | latent upstream fixes in files compiled as-is | Triage each against this tree (`UPSTREAM_BACKPORTS.md` "After v1.6.0"). Pick in small groups by subsystem (sampling, DSA, GDN, quantizer, loader, generator/cache) and run the matching tests. |
+  | F1.6 | `cf15c604` | gfx1150 grid-barrier hang | Check whether `exl3_kernel_map_rdna.hip`'s occupancy-based grid sizing has the same exposure on gfx1100. Apply the `coop_autotune.cu` half verbatim and port the `exl3_gemm.cu` half to the sibling, only if applicable. |
+
+- **Upstream dependencies:** the commits listed. The F1.5 tests may live in turboderp's new
+  `tests/<subsystem>/` layout and need adapting.
+- **Acceptance:**
+  - every reproducer from the 2026-10-16 review (`repro_cpu.py`) passes;
+  - new regression tests fail on the old code and pass on the new;
+  - the F0 gate stays green;
+  - Qwen3.8-27B and Qwen3.8-Flash-Next (`-mcl`, `-mtp`) serve a 10-turn session.
+- **Risks:**
+  - `74d48b7a` without `ef55f38b` regresses the DSA-on-MLA workspace.
+  - Retiring QSA_TAIL before the C++ fix is validated reopens L-008 faults.
+
+## F2 RoPE precision (BUG)
+
+- **Problem:** R-008.
+- **Changes:**
+  - cherry-pick `e6871da4`;
+  - resolve the test conflict by adapting `test_rope_long_positions_match_accurate_sincos` into
+    the fork's flat `tests/`;
+  - `util.cuh` and `dsv4_compress.cu` verbatim;
+  - regenerate `rope_rdna.hip` by its recipe (upstream `rope.cu` + the `= {}` substitution + the
+    lane-0 guard).
+- **Acceptance:**
+  - the upstream bound 2^-20 × attn_factor against fp64 sin/cos of the same fp32 angle, at
+    positions 19 to 1,000,000;
+  - GPTJ and NeoX, partial rotation and attn factor covered;
+  - `repro_rope.py` max error ≤ 0.001 on fp16 unit vectors;
+  - `test_rope` unchanged;
+  - DSv4 compress test passes.
+- **Risks:** small decode numerics shift. PPL check on one long-context model.
+
+## F3 Server robustness (BUG, `rocm_tools/` only)
+
+- **Problems:** R-003, R-009, R-010, R-011.
+- **Changes:**
+  1. **Decide R-009** (breaker followers penalized or not). Recommendation: align with the
+     library and the text-generation-webui reference (never penalize breakers), and say so in the
+     changelog.
+  2. In the DRY step:
+     - treat negative and out-of-vocabulary IDs as sequence breakers;
+     - never let them be candidates;
+     - bound candidates to `[0, dim)`.
+
+     Do not drop the IDs and concatenate the text around them.
+  3. Validate DRY and XTC parameters at request parse time (non-finite values, ranges, breaker
+     list length) and return HTTP 400.
+  4. `/health` reports a latched `generator.error` (HTTP 503).
+  5. Cap `_breaker_cache` (LRU).
+- **Acceptance:**
+  - `[10,20,1e9,10,20]` with dim 128 produces no index error;
+  - an image token breaks matches;
+  - text penalties are unchanged, except the R-009 decision;
+  - after an injected sampler failure, `/health` is unhealthy;
+  - a DRY + image request against a real `-vision` model completes, and a later request works.
+- **Tests:** a new `rocm_tools/exl3_server/test_dry.py` (plain script, like the others); extend
+  `test_errors.py`.
+
+## F4 Import, build and observability (ARCH + BUG)
+
+- **Problems:** R-006, R-012; stale code comments (DOC_AUDIT §3).
+- **Changes:**
+  1. `exllamav3/ext.py`: on ROCm, raise before `load()` when the extension is missing or fails to
+     import. The message names `rocm_tools/build_rocm10.sh` and `--no-build-isolation` and
+     includes the import error. Log the edit in `UPSTREAM_PY_CHANGES.md`. CUDA JIT and a valid
+     ROCm import must be unchanged (ADR-006).
+  2. `rocm_py`, following ADR-015:
+     - warn on every `!! FAILED`;
+     - add a `fatal` flag per **C** patch;
+     - add `EXL3_ROCM_STRICT=1`;
+     - expose the status in `describe()` and in the server's `/props`.
+  3. Fix the stale comments and messages:
+     - `setup.py:150–155` and `graph_rdna.hip:2–3` (graphs on from 7.14);
+     - `setup.py:165–168` (coop routing);
+     - `rocm_py:617–619, 658, 766, 788` ("NaN", "unvalidated").
+- **Acceptance:**
+  - no compiler is invoked when the extension is absent or broken;
+  - a simulated patch failure is visible and fatal only for C patches or under strict mode;
+  - a valid import is unchanged.
+- **Tests:** import tests in subprocesses (extension absent, ABI-mismatch simulated, patch failure
+  simulated).
+
+## F5 Per-job containment of sampling failures (ARCH)
+
+- **Objective:** an exception in one job's sampling (outside `reap_failed_job`) must not latch
+  `AsyncGenerator.error` for everyone.
+- **Changes:**
+  - a `SamplerJobError` (or validation-error class) routed through `Generator.reap_failed_job`
+    in the normal **and** speculative paths;
+  - preserve the alignment of jobs, logits and batch state when a job is dropped;
+  - free pages and recurrent state.
+
+  Native GPU errors stay fatal. `generator.py` is upstream-owned: prefer upstreaming, or log the
+  edit.
+- **Acceptance:**
+  - an injected local sampler failure reaches its client;
+  - concurrent jobs finish;
+  - a later request works;
+  - no page leak (cache stats).
+- **Risks:** touching the generator core. Keep it on its own branch.
+
+## F6 Test infrastructure (ARCH + INV)
+
+- **Changes:**
+  1. Fix `hipcc_probe.sh`'s LDS table (R-017).
+  2. Run the WMMA golden gate on gfx1100. Check first whether the golden file is arch-specific.
+  3. Add a DSv4 state test that does not need the uncommitted HF module.
+  4. **Allocator experiment (R-013):**
+     - repeat the long sequence with `EXL3_EXPANDABLE_SEGMENTS=0`;
+     - if clean, minimise the sequence;
+     - report upstream if it reproduces on stock torch.
+
+     Do not change the default without a demonstrated cause.
+  5. CI on GitHub Actions for:
+     - tier 1 (server/WebUI);
+     - static checks: `gen_det_siblings --check`, and that `ROCM_EXCLUDE` agrees with
+       `hipcc_probe.sh`.
+
+     There is no hosted AMD runner, so GPU tiers stay local.
+- **Acceptance:** CI green on a PR; the allocator experiment recorded in R-013 either way.
+
+## F7 Optional optimizations (OPT), after a corrected baseline
+
+Each item needs:
+
+- the A/B protocol of ADR-011: same models, flags and prompts; warmup; five alternated
+  repetitions; prefill, decode, latency per token and memory measured;
+- a median gain above 5% on the target, with no control regressing by more than 5%;
+- numeric validation.
+
+If an item fails these, record it as tried, with the numbers, and keep the baseline.
+
+| # | Item | Notes |
+|---|---|---|
+| F7.1 | DRY on the GPU (library `SS_DRY`) | After F3. Map the semantics first: `dry_range` 0 = whole context vs the server's 0 = off; match cap 2048 vs 64; base < 1 disables. Penalty parity against the corrected CPU step. |
+| F7.2 | HIP stream memops for the CPU MoE handoff | Measure the ceiling first (rocprof time in flag kernels) and check `hipDeviceAttributeCanUseStreamWaitValue`. Port the **64-bit** flag protocol of `fefe485d`/`6681a7e5` to every consumer (Python layout, sibling, worker, watchdog) with a rebuild; keep the kernel fallback and `EXL3_MOE_MEMOPS=0`; test wrap at 2^32. |
+| F7.3 | turboderp `dd39a01`, `656b3f7`, `9434365`/`3861ca0` | Left for evaluation in the v1.6.0 triage |
+| F7.4 | turboderp CPU MoE series after v1.6.1 (`5aaf6579`, `21cfd60f`, `f50a86df`, `e4a928f9`, `82cebdf1`, `752ad63f`, `72534307`, `345eca1c`, `f35b51cc`, `2e375998`/`cc2ebee1`/`145b2cac`/`77ddae2b`/`c1214ed5`) | Several touch `cpu/moe_handoff.cu`, which is replaced here, so the sibling needs work. Benchmark on the i9-9980XE. |
+| F7.5 | `b28e19da` (pinning on by default on Linux) | Then decide whether the server override (L-010) is still needed |
+| F7.6 | `0f8cf2c3` (K=2 dense quantizer in 64 KB) | Quantization speed only; dense specialisations are disabled in `quantize_rdna.hip` |
+| F7.7 | Leads inherited from layer A | Not re-measured on gfx1100: DS4 `dsv4_attn.cpp` launch count; QC-pool spills in the DSA kernels; K2 decode VALU; hc_apply fold into GatedResidual; GDN launch fusion; fla `recompute_w_u_fwd_kernel` spills; `_mla_decode_split_kernel` scratch. See RDNA_NOTES. |
+
+## F8 Investigations (INV), may run in parallel once F0 is done
+
+| # | Question | Output |
+|---|---|---|
+| F8.1 | **ADR-008:** keep CarouselAether's layer, or move to turboderp's native ROCm backend? | A file-by-file diff of `exllamav3_ext/rocm/`; the C-records upstream covers; gfx1100 A/B on 3 models; a recommendation |
+| F8.2 | `upstream/rdna4` `b5151ad0` (gfx12 WMMA) | Merge or not; needs RDNA4 hardware to validate |
+| F8.3 | Native teardown SIGSEGV | Root cause, or proof that it is upstream's or HIP's |
+| F8.4 | NaN in the MTP drafter (L-004) | Use `EXL3_NAN_CHECK` (turboderp `25402630`, backport candidate) to catch the first occurrence |
+| F8.5 | The ROCm 10 graph-replay faults (L-002) | Only if graphs are ever wanted again |
+| F8.6 | `cc29deed` vs the server's `image_token_id` fallback (`05742260`) | Drop the fallback if it is redundant |
+| F8.7 | Behaviour-changing upstream sampling commits (`7b3e6898` top-P convention, `8048567a` top-K tail, `3ef546ea` YaRN scale) | Adopt or not; this changes outputs |
+
+## F9 Publication preparation (ARCH), no publishing
+
+- **Licenses:**
+  - turboderp MIT (LICENSE);
+  - the vendored `rocm_wmma_gemm` (MIT; `vendor/rocm_wmma_gemm/LICENSE` is present; mention it in
+    the README);
+  - the llama.cpp WebUI (MIT; built from a pinned revision, not vendored);
+  - attribution to CarouselAether.
+- **Remove personal and machine paths** (`~`, `/path/to/data`, `/home/carousel`) from the
+  docs, script defaults and `bench/regress_ref/ref.json`. Also mark gfx1151 references as such.
+- **README:**
+  - this fork's identity, and the clone URL of the public repository;
+  - the platform matrix;
+  - performance numbers labelled by machine.
+- **Repository hygiene:**
+  - decide what to do with `CLAUDE.md` in a public repository;
+  - remove the WebUI's local paths;
+  - write release notes from the change records.
+- **Acceptance:** a grep for personal paths and e-mail addresses in tracked files comes back clean
+  or with justified entries; licenses are complete.

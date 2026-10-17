@@ -31,7 +31,18 @@ extra model, and `-dds` skips drafting while the acceptance rate is low. Draft a
 up in the server log and in the native `/completion` `timings` as
 `draft_n`/`draft_n_accepted`.
 
-Measured on gfx1151: with DS4-Flash 2.04bpw (baseline 15.5 t/s), `-mtp` = 13.7
+> **Superseded verdict, kept for the record.** The paragraph below dates from 2026-08, before
+> the multi-row GEMV (`847a571c`) and the decode leftovers (`b22b243a`). Speculative decoding
+> is now a gain on both machines:
+>
+> - On gfx1151 (README performance table): DS4 goes from 29.9 to 37.5 t/s with `-mtp -ndt 2`.
+>   Laguna with its 4 bpw EXL3 DFlash drafter reaches 40.4 t/s, against 34.2 without a draft.
+> - On gfx1100 (`develop`): Qwen3.8-27B with `-mtp -ndt 3` serves at 60–115 t/s on short
+>   replies, against about 40 t/s without MTP.
+>
+> Use `-mtp` for models that have an MTP head.
+
+Measured on gfx1151 (2026-08): with DS4-Flash 2.04bpw (baseline 15.5 t/s), `-mtp` = 13.7
 t/s (net loss — DS4's MTP head is known-bad at low bpw, ~70% acceptance) and
 `-ngram 2 -dds` = ~14.6 t/s novel / 21.3 t/s (+37%) repetitive — the
 recommended cheap default for chat workloads. With Laguna-S 4bpw (baseline

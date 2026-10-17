@@ -6,18 +6,29 @@ it, the known traps, and how to verify it. A kernel comment that says
 `see RDNA_NOTES "X"` points at the heading or phrase X in this file.
 
 The complete dated engineering log (every measurement, sweep, per-run table and dead
-end behind these notes) lives outside the repo, in the maintainer's project notes.
+end behind these notes) lives outside the repo, in the maintainer's project notes. The
+versions removed from the repo are readable in git history before `847eab47`, as are
+`RESULTS.md`, `PROFILE.md` and `ENGINEER_QUESTIONS.md`. Where these notes and the later
+`develop` work meet, see `docs/fork/` and `docs/changes/`: the layer map, every change with
+its evidence, open findings, and the plan.
 
 As of 2026-09-30 (upstream v1.5.3 + the perf stack). Everything here was measured on
 gfx1151 (Strix Halo, RDNA 3.5, wave32) on system ROCm 7.2.4 unless a section says
 otherwise (ROCm 10.0 / HIP 7.15 wheels on the `rocm-10` line), not inferred from
 documentation. Each item has a plausible-looking wrong answer, which is why it is
-written down.
+written down. Sections added on `develop` (the QSA stale score tail, the HIP graphs
+default) were measured on gfx1100 (RX 7900 XT, ROCm 10 pip SDK) and say so.
 
 ## Switches
 
 C++ switches are read per call (an in-process A/B works); `rocm_py` switches are read at
 import / load. Graph-captured kernels bake the switches in at capture time.
+
+This table covers the kernel and performance switches. The patch-level `rocm_py` switches
+that are missing here, and the build, server, tool and test variables, are listed in
+`docs/fork/ENV_VARS.md`. Missing `rocm_py` switches include `EXL3_ROCM_PATCH`, `_QSA_TAIL`,
+`_MLA_ABSORB_DIV16`, `_PREFILL_SPLITS`, `_KV_UPDATE_ROWS` and the bisect handles. Each patch
+is classified as correctness or performance in `docs/fork/PATCHES.md`.
 
 | switch | default | effect |
 |---|---|---|
@@ -50,7 +61,7 @@ import / load. Graph-captured kernels bake the switches in at capture time.
 | `EXL3_ROCM_ROUTER_GEMV` | on | router GEMV for m = 1..8 (`=0` also drops the fuse) |
 | `EXL3_ROCM_ROUTER_FUSE` | on | router + top-k in one launch |
 | `EXL3_ROCM_ROUTER_U` | 8 | router blocks in flight per wave (2/4/8/16) |
-| `EXL3_ROCM_ROUTER_STD_MR` | on | std softmax routing at 2..8 rows on the multi-row router GEMV, not hgemm |
+| `EXL3_ROCM_ROUTER_STD_MR` | retired | **Retired at the v1.5.3 sync** (upstream does the same; `rocm_py` no longer reads it). Was: std softmax routing at 2..8 rows on the multi-row router GEMV, not hgemm |
 | `EXL3_ROCM_ROUTER_DET` | on | upstream v1.5.3 deterministic router math; `=0` = v1.5.0 fast math |
 | `EXL3_ROCM_ROUTER_I8` | 0 | `=1` lets `_gate_t` build the (unused on ROCm) int8 router tables |
 | `EXL3_ROCM_HC_DPP` / `_HC_FUSE` / `_HC_NORM` | on | mHC: DPP cross-lane ops / apply folded into the next mix / RMSNorm folded into the finalize |
@@ -683,7 +694,7 @@ DS4 runs none of these paths (mHC, routing_ds3, DSA/MLA) and was A/B'd flat.
 | `EXL3_ROCM_GR_DOTS` (`_GR_RB`) | `gr_dots_rows_kernel` (`hc_mix_rdna.hip`): 4 fn rows per block, stream stack in registers, a row's loads in flight; 60.8 -> 36.3 us per site | bit-identical |
 | `EXL3_ROCM_GR_PREFILL` | `torch.ops.exl3_rocm.gr_gate_mean`: prefill gate-mean tail in one pass (3.6 -> 0.4 ms per site at R 2048) | bit-identical to torch (under `#pragma clang fp contract(off)`: torch rounds the product before the sum) |
 | `EXL3_ROCM_BC_BUFOPS` | bc_attn's AOT GQA decode split kernels (paged + QSA sparse) compiled with the `tt.pointer_range = 32` / `tt.divisibility = 16` attributes the Triton JIT adds on AMD, at 8 warps / 1 stage; gated per layer on K/V storage < 2 GB. In-model ctx 512 91.5 -> 31.8 us, QSA 8K 117 -> 31.9, MTP verify (q_len 3) 163 -> 62 | bit-identical (decode_bitwise at 21- and 4001-token prompts) |
-| `EXL3_ROCM_ROUTER_STD_MR` | `routing_std` at 2..8 rows on the multi-row router GEMV (105 -> 40 us per verify) | verify rows use the m == 1 chain |
+| `EXL3_ROCM_ROUTER_STD_MR` (retired at v1.5.3) | `routing_std` at 2..8 rows on the multi-row router GEMV (105 -> 40 us per verify) | verify rows use the m == 1 chain |
 | `EXL3_ROCM_PREFILL_HD256` | paged prefill at head_dim 256: 1 stage, 128-row tile (64 below 128 query rows); upstream's spilled (256 VGPR + 772 B); 2-3x per kernel | PPL +0.074%, error vs fp32 unchanged |
 
 - The JIT path was never the problem: the JIT launch of the same kernel took 13.5 us;
@@ -746,6 +757,14 @@ Graphs on are exposed too: each slot's first, eager run scans the full width. Th
 full-width top-k pattern appears in `mla_attention.cpp` / `dsv4_attn.cpp` at the
 `dsa_topk_gr` calls without a device-side T. Not audited: check whether their scoring
 writes past T before relying on DS4 / GLM serving with graphs off.
+
+Update 2026-10-17: confirmed for `mla_attention.cpp`, both pooled and unpooled
+(`docs/changes/reviews.md` R-005). The comment there that claims full-width scoring is
+wrong: the scoring kernel retires tiles past `t_scan` without writing. turboderp fixed both
+paths in C++: `03d00429` (QSA, #494), `74d48b7a` (MLA), and `ef55f38b` (the workspace
+regression introduced by `74d48b7a`). All three are compiled as-is on ROCm, so they are
+verbatim cherry-picks, and `EXL3_ROCM_QSA_TAIL` retires once they are validated (PLAN F1.3).
+`dsv4_attn.cpp` is still unaudited.
 
 ## HIP graphs
 
@@ -830,7 +849,10 @@ PPL and bitwise gates. (Bare `tokenizer.encode` drops BOS and fakes corruption.)
 
 ## ROCm wheel stack (TheRock)
 
-Production stays on system ROCm 7.2.4. The pip stacks — 7.13 (torch 2.11), 7.14 (torch
+(Superseded, kept for the record: this paragraph is the 2026-08-27 verdict. Since
+`f8f7adc2` (2026-09-29) the README recommends ROCm 10.0 and treats 7.2.4 as the minimum.
+`develop` runs only on the ROCm 10 pip SDK.) At the time, production stayed on system
+ROCm 7.2.4. The pip stacks — 7.13 (torch 2.11), 7.14 (torch
 2.15 nightly) and ROCm 10.0 (`https://stable.repo.amd.com/rocm/whl-next/`, torch 2.13 +
 triton 3.8, HIP 7.15; branch `rocm-10`) — all pass validation, but **decode is flat**:
 this port's own kernels already run near roofline; community gains come from stacks
@@ -1046,9 +1068,11 @@ What bit before:
   `dsa_topk.cu` scans: `shfl_up_scan_check.hip`, PASS).
 - **CC-major checks** pick Blackwell / tensor-core paths on RDNA (HIP reports 11).
 - `requirements_rocm.txt` duplicates the dependency list; mirror upstream swaps.
-- No upstream `.py` file carries a ROCm edit: Python changes are `rocm_py` hooks (only
-  the two-line hook at the end of `exllamav3/__init__.py` touches an upstream file),
-  logged in `rocm_patches/UPSTREAM_PY_CHANGES.md`.
+- Python changes are `rocm_py` hooks wherever possible. The upstream `.py` edits that
+  remain are logged in `rocm_patches/UPSTREAM_PY_CHANGES.md`. They are the hook at the end
+  of `exllamav3/__init__.py`, the DFlash draft-row edits (`3a4502d5`, four files), and on
+  `develop` `generator/draft_confidence.py`. Re-apply them after a sync. (This line used to
+  say that only the hook touched an upstream file; that stopped being true at `3a4502d5`.)
 
 History: v1.3.0 -> v1.4.1 touched 5 siblings (the fragile GEMM inner / MoE / comp_units
 files were byte-identical). v1.4.1 -> v1.4.4 had zero conflicts and added the mgemv
@@ -1174,5 +1198,7 @@ mgemm decode route (no model needs either).
 - **MiMo-V2.6-Flash** (GQA 64/4, QK 192 / V 128, SWA 128): runs out of the box; its
   half-integer experts are covered above.
 - **Laguna + DFlash drafter**: the unquantized BF16 drafter's m == 1 linears hit the
-  rocBLAS skinny-GEMM pathology beyond N = 256 ("Narrow-N hgemm"), so drafting is a net
-  loss; a plain fp16 GEMV for any N at m <= 8 would fix it.
+  rocBLAS skinny-GEMM pathology beyond N = 256 ("Narrow-N hgemm"). That made drafting a net
+  loss at `dd7a6700`; a plain fp16 GEMV for any N at m <= 8 would fix it. After the DFlash
+  draft-row change (`3a4502d5`) the BF16 drafter measures 35.4 vs 34.2 t/s plain at ndt 3,
+  and the 4 bpw EXL3 drafter 40.4 at ndt 2 (README). The fp16-GEMV lead is still open.

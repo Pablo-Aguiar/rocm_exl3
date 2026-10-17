@@ -5,7 +5,13 @@ Everything ROCm-specific lives in this directory. **No upstream `.cu` / `.cuh` /
 keeps rebasing onto new upstream releases cheap.
 
 Built and validated on **gfx1151** (Strix Halo, RDNA 3.5, wave32) with
-ROCm 7.2.4 / HIP 7.2.53211 / torch 2.13.0+rocm7.2.
+ROCm 7.2.4 / HIP 7.2.53211 / torch 2.13.0+rocm7.2. That was the port's first validation; the
+recommended stack has since become ROCm 10 (README). The `develop` layer builds and runs on
+**gfx1100** with the ROCm 10 pip SDK (HIP 7.15).
+
+Exception to the rule above: on `develop`, fixes cherry-picked from turboderp are applied
+verbatim to upstream files that this build compiles as they are. See
+`rocm_patches/UPSTREAM_BACKPORTS.md` and `docs/fork/ARCHITECTURE.md` §2.
 
 ## Selecting a backend
 
@@ -88,7 +94,16 @@ lanes at a shuffle would need the real masked forms.
 the other nine entries are one-for-one `_rdna` siblings, each justified in its
 `setup.py` comment: `rope.cu`, `quant/exl3_gemm.cu`, `quant/exl3_kernel_map.cu`,
 `quant/reconstruct.cu`, `quant/quantize.cu`, `quant/exl3_moe.cu`,
-`cpu/moe_handoff.cu`, `cuda_drv.cpp` and `graph.cu`.
+`cpu/moe_handoff.cu`, `cuda_drv.cpp` and `graph.cu`. Four more entries came later and
+are not described below:
+
+- `/routing.cu` → `routing_rdna.hip` (router GEMV, performance);
+- `/hc_mix.cu` → `hc_mix_rdna.hip` (DPP reductions, bit-identical);
+- `/routing_gemm.cu` and `/hc_mix_tiled.cu` → generated declining siblings, because RDNA
+  reports CC ≥ 8 and would otherwise select empty int8-PTX kernels
+  (`rocm_tools/gen_det_siblings.py`).
+
+The complete table of all 20 entries is in `docs/fork/ARCHITECTURE.md`.
 
 - `parallel/` (8 files) — CUDA IPC + inline PTX. Tensor-parallel is unavailable
   on ROCm.
