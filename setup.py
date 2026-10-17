@@ -164,8 +164,10 @@ ROCM_EXCLUDE = (
     "hgemm.cu",                  # -> rocm/hgemm_rdna.hip
     # v1.5.0: fused decode-shaped MoE kernel built on exl3_gemv_kernel.cuh (PTX
     # mma + cp.async). Not ported: the sibling stubs the entry points and
-    # rocm_py routes bsz <= MAX_BSZN MoE decode to the fused exl3_moe kernel
-    # instead. Its comp_units instances are already covered by "quant/comp_units/".
+    # rocm_py routes bsz <= MAX_BSZN MoE decode around it (per-token mgemm route
+    # and the fused moe_decode op; EXL3_ROCM_MOE_MGEMM_ROUTE=0 steers to the fused
+    # exl3_moe kernel instead). Its comp_units instances are already covered by
+    # "quant/comp_units/".
     "quant/exl3_moe_coop.cu",    # -> rocm/quant/exl3_moe_coop_rdna.hip (disabled stub)
     # The router GEMV (routing_gemv_kernel) runs DS4's 2 MB router at ~55 GB/s: a 32-block
     # grid with one 128-byte load in flight per wave. The sibling issues the loads ahead of

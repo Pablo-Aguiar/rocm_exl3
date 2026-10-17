@@ -14,7 +14,12 @@ divergence carries its own reason and its own off switch.
 
 A patch that cannot be applied reports "!! FAILED" in describe() rather than
 being swallowed. A bisect handle that silently does nothing is worse than no
-handle at all -- it makes a live kernel look disabled.
+handle at all -- it makes a live kernel look disabled. A failure is also
+printed at import, since a library user may never call describe(), and for
+the patches without which some model fails to load, crashes or computes
+garbage on RDNA (_CORRECTNESS_PATCHES) it is fatal: the import raises, naming
+the patch and the switch that skips it. EXL3_ROCM_STRICT=1 makes every failure
+fatal (useful after an upstream sync).
 
 Nothing here runs unless ``torch.version.hip`` is set, so a CUDA build imports
 this module and does nothing.
@@ -146,6 +151,48 @@ def is_rocm() -> bool:
 
 _applied = False
 _applied_list: list[str] = []
+
+# Patches whose absence leaves some model failing to load, crashing or computing garbage on RDNA
+# (kind C in docs/fork/PATCHES.md), keyed by the label of their "!! FAILED <label>: ..." line, with the
+# switch that deliberately skips each one (None: only EXL3_ROCM_PATCH=0 does). Failing to apply one of
+# these raises at import; any other failure is printed and the rest of the patches stay applied.
+_CORRECTNESS_PATCHES = {
+    "arch_list": None,
+    "triton hsaco alias": None,
+    "smem budget patch": "EXL3_ROCM_SMEM_LIMIT=0",
+    "QSA score tail patch": "EXL3_ROCM_QSA_TAIL=0",
+    "MLA LDS fit patch": "EXL3_ROCM_MLA_LDS_FIT=0",
+    "MLA absorb div16 patch": "EXL3_ROCM_MLA_ABSORB_DIV16=0",
+    "MoE bszN patch": "EXL3_ROCM_MOE_BSZN=1",
+    "RDNA4 MoE fallback": "EXL3_ROCM_RDNA4_FUSED_MOE=1",
+    "QKV slice patch": "EXL3_ROCM_QKV_SLICE=1",
+    "batch-recon/mtile patch": None,
+}
+
+
+def _report_failures(applied: list[str]):
+    """Print every failed patch; raise if a correctness patch failed (or any patch, with
+    EXL3_ROCM_STRICT=1)."""
+    import sys
+    failed = [p for p in applied if p.startswith("!! FAILED ")]
+    if not failed:
+        return
+    strict = _env_on("EXL3_ROCM_STRICT", False)
+    label = lambda p: p[len("!! FAILED "):].split(":", 1)[0]
+    fatal = [p for p in failed if strict or label(p) in _CORRECTNESS_PATCHES]
+    for p in failed:
+        if p not in fatal:
+            print(f" !! exllamav3 ROCm patch not applied: {p[len('!! FAILED '):]}", file = sys.stderr)
+    if fatal:
+        lines = []
+        for p in fatal:
+            switch = _CORRECTNESS_PATCHES.get(label(p))
+            skip = f"{switch} skips it" if switch else "EXL3_ROCM_PATCH=0 skips every patch"
+            lines.append(f"  {p[len('!! FAILED '):]}  ({skip})")
+        why = "EXL3_ROCM_STRICT=1" if strict else "ROCm correctness patches failed to apply"
+        raise RuntimeError(f"exllamav3: {why}:\n" + "\n".join(lines) +
+                           "\nThe upstream code these patches target has probably changed; see "
+                           "docs/fork/PATCHES.md.")
 
 
 def apply() -> list[str]:
@@ -518,7 +565,7 @@ def apply() -> list[str]:
             from ..modules import mlp as _mlp
             _attn.MultiLinear = _DisabledMultiLinear
             _mlp.MultiLinear = _DisabledMultiLinear
-            applied.append("MultiLinear fusion disabled (exl3_mgemm unvalidated on RDNA)")
+            applied.append("MultiLinear fusion disabled (legacy guard, opted in with EXL3_ROCM_MGEMM=0)")
         except Exception as e:
             applied.append(f"!! FAILED MultiLinear patch: {type(e).__name__}: {e}")
 
@@ -579,7 +626,7 @@ def apply() -> list[str]:
                 return r
 
             _bsq_cls.load_local = _load_no_mgemm_decode
-            applied.append("bsz-1 MoE decode -> fused exl3_moe (exl3_mgemm NaNs on RDNA)")
+            applied.append("bsz-1 MoE decode -> fused exl3_moe (legacy guard, opted in with EXL3_ROCM_MGEMM=0)")
         except Exception as e:
             applied.append(f"!! FAILED MoE bsz-1 patch: {type(e).__name__}: {e}")
 
@@ -709,7 +756,7 @@ def apply() -> list[str]:
                 return r
 
             _cls.load_local = _load_no_fused_moe
-            applied.append("fused block-sparse MoE disabled (exl3_moe unvalidated on RDNA)")
+            applied.append("fused block-sparse MoE disabled (bisect handle EXL3_ROCM_MOE_DISABLE=1)")
         except Exception as e:
             applied.append(f"!! FAILED MoE patch: {type(e).__name__}: {e}")
 
@@ -1626,6 +1673,7 @@ def apply() -> list[str]:
         applied.append(f"!! FAILED HIP graphs state report: {type(e).__name__}: {e}")
 
     globals()['_applied_list'] = applied
+    _report_failures(applied)
     return applied
 
 
