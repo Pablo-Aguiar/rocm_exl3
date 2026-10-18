@@ -44,16 +44,13 @@ fi
 #
 # Compiling per-file without rdc forces codegen now, so "ok" means the ISA was
 # actually emitted.
-# Mirror setup.py's GPU_ARCH_SMEM table. The APUs have 64 KB of LDS per
-# workgroup (measured on gfx1151); the discrete RDNA parts take 90 KB. This
-# probe claims to compile exactly as HIPBuildExtension does, so it has to make
-# the same choice -- otherwise it would validate shapes the real build rejects,
-# or vice versa, on any non-Strix card.
-case "$GPU_ARCH" in
-  gfx1150|gfx1151) SMEM_MAX_BYTES=65536 ;;
-  gfx1100|gfx1101|gfx1102|gfx1200|gfx1201) SMEM_MAX_BYTES=92160 ;;
-  *)               SMEM_MAX_BYTES=65536 ;;   # unknown: conservative
-esac
+# Mirror setup.py's GPU_ARCH_SMEM table: every RDNA arch caps a workgroup at
+# 64 KB of LDS (measured on gfx1151 and gfx1201, issue #1; since 14cb4922 the
+# build no longer gives the discrete parts upstream's 90 KB). This probe claims
+# to compile exactly as HIPBuildExtension does, so it has to make the same
+# choice -- otherwise it would validate shapes the real build rejects, or vice
+# versa.
+SMEM_MAX_BYTES=65536
 
 # Mirror setup.py's standard choice: torch >= 2.14 headers use C++20 `requires` clauses
 # and std::bit_width, so a fixed -std=c++17 fails every torch-including TU there.
