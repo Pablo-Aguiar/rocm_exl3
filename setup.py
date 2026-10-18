@@ -150,9 +150,9 @@ ROCM_EXCLUDE = (
     # HIP graph capture/replay corrupts BC decode across generator jobs and
     # intermittently hangs at capture on ROCm 7.2.x (runtime-level, not this
     # codebase -- see the sibling's header for the exclusion experiments). The
-    # sibling gates capture on the loaded HIP runtime: eager passthrough below
-    # 7.14, capture/replay on from 7.14 / ROCm 10 (validated there);
-    # EXL3_ROCM_HIP_GRAPHS=1/0 overrides.
+    # sibling runs every BC step eagerly on every runtime: ROCm 10 long-serving
+    # sessions with capture/replay on hit NULL-read memory faults (RDNA_NOTES
+    # "HIP graphs"). EXL3_ROCM_HIP_GRAPHS=1 turns capture/replay on.
     "graph.cu",                  # -> rocm/graph_rdna.hip
     # v1.5.0: fp16-accumulator tensor-core GEMM (cp.async + mma.sync PTX). The
     # stub sibling keeps hgemm_recon / hgemm_batched on hipBLAS.
