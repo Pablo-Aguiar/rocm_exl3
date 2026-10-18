@@ -39,7 +39,11 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
   (L-008) is a separate cause of similar faults in eager mode.
 - **Impact:** stability; no measurable decode cost on these models.
 - **Components:** `rocm/graph_rdna.hip` (decision), `rocm_py` `describe()`, server.
-- **Upstream difference:** turboderp `96838c94` made the same default change upstream.
+- **Upstream difference:** turboderp `96838c94` made the same default change upstream, but
+  through `Graph::disabled`, so BC sites run with `graph == nullptr`. This fork's passthrough
+  kept a non-null `Graph*`, which made upstream's later eager-path fixes inert. Corrected on
+  2026-10-17 (R-018, `96838c94` + `f2160633`). Greedy decode on Qwen3.8-27B is bit-identical
+  between the two mechanisms.
 - **Solution:** every BC step eager unless `EXL3_ROCM_HIP_GRAPHS=1`. The server also sets
   `EXL3_ROCM_HIP_GRAPHS=0` unless already set (`e1b27000`), so it is safe on library builds that
   still default graphs on.
@@ -148,7 +152,10 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
 - **Validation:** **Proven** by `qsa_select_check.py` (model-level bounds check).
 - **Risks / limits:** covers only the BC/QSA path; the single-job MLA/DSA path still scans the full
   width (R-005).
-- **Status:** active; to be **retired** after the upstream C++ fix is applied and validated (PLAN F1).
+- **Status:** active, and since 2026-10-17 **redundant**. The C++ fix is applied (R-005, R-018).
+  `qsa_select_check.py` passes on Qwen3.8-Flash-Next with `EXL3_ROCM_QSA_TAIL=0` (3468 sparse
+  steps). The patch is kept on as a safety net for a Python tree run against an older extension
+  build. Retire it after the installed extension is rebuilt (PLAN F1.3).
 
 ### L-009 Generation failures reported to the client
 - **Problem:** a job whose generation raised escaped the stream generator: uvicorn printed an ASGI

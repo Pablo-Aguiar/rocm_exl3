@@ -61,7 +61,7 @@ Experimental, **?** = Unknown.
 | L-004 | Generator latched on NaN draft score | NaN drafter logits (cause unknown) | Non-finite → 0, logged | `fc760087` `ae78c362` | `test_draft_confidence_nonfinite.py` | A | V |
 | L-006 | Missing server features | — | Reasoning, vision, tools, streaming args | `51d34efb`…`f3fd9970` | server tests (44 passed 2026-10-16) | A | V |
 | L-007 | No browser UI | — | llama.cpp WebUI proxy | `06266e15`…`c93751f1` | node + Playwright (25 passed) | A | V |
-| L-008 | GPU faults serving Qwen3.8-Flash-Next | full-width top-k over stale scores | Fill stale tail with −inf (Python) | `e24841e6` `5a4a2118` | `qsa_select_check.py` | A → R after F1 | P |
+| L-008 | GPU faults serving Qwen3.8-Flash-Next | full-width top-k over stale scores | Fill stale tail with −inf (Python); now also bounded in C++ (R-005/R-018) | `e24841e6` `5a4a2118` | `qsa_select_check.py` (PASS with the patch off on the new build, 2026-10-17) | A, redundant safety net; R after rebuild | P |
 | L-009 | Generation errors looked like disconnects | exception escaped stream | Error event / 500 | `e0fbca13` `c93751f1` | `test_errors.py` | A | V |
 | L-010 | Unpinned decode 24.7 vs 28.7 t/s | scheduler on this CPU | Server pins by default | `9d2c4540` | A/B ×3 | A | P |
 | L-011 | Prefill −13% after backports | 17 vs 18 workers | One worker per physical core | `d3f86169` | 878 vs 711 t/s | A | P |
@@ -75,23 +75,24 @@ Experimental, **?** = Unknown.
 
 | ID | Problem | Cause | Planned solution | Upstream | Test to add | State | Ev. |
 |---|---|---|---|---|---|---|---|
-| R-001 | Hang after reload with CPU MoE | seq state survives shutdown | Reset state | `677a1bda` | reload cycles in a subprocess with timeout | P (F1) | P/U |
-| R-002 | IndexError / wrong sizes on reload | stale `cpu_host` | Clear on unload | `6584919d` | same | P (F1) | P/U |
-| R-003 | Generator dies (DoS) with DRY + images | MM IDs as indices | Bound candidates; IDs as breakers | — | DRY + MM unit test; later request works | P (F3) | P |
-| R-004 | Checkpoint RAM over budget | ring rows under-counted | Count real tensors | `b995f660` | meta-tensor unit test | P (F1) | P/U |
-| R-005 | Stale scores in MLA/DSA single-job | full-width top-k | Narrow scan in C++ | `03d00429` `74d48b7a` `ef55f38b` | long→short contexts, pooled/unpooled, poisoned tail | P (F1) | U |
-| R-006 | Confusing JIT on ROCm | ext.py ignores ROCm build | Error with guidance | — | import with ext absent / ABI mismatch | P (F4) | P |
+| R-001 | Hang after reload with CPU MoE | seq state survives shutdown | Reset state | `677a1bda` | reload cycles in a subprocess with timeout | Fixed `677a1bda` | V |
+| R-002 | IndexError / wrong sizes on reload | stale `cpu_host` | Clear on unload | `6584919d` | same | Fixed `6584919d` | V |
+| R-003 | Generator dies (DoS) with DRY + images | MM IDs as indices | Bound candidates; IDs as breakers | — | DRY + MM unit test; later request works | Fixed `d247dde1` | V |
+| R-004 | Checkpoint RAM over budget | ring rows under-counted | Count real tensors | `b995f660` | meta-tensor unit test | Fixed `b995f660` | V |
+| R-005 | Stale scores in MLA/DSA single-job | full-width top-k | Narrow scan in C++ | `03d00429` `74d48b7a` `ef55f38b` | long→short contexts, pooled/unpooled, poisoned tail | Fixed `03d00429` `74d48b7a` `ef55f38b` `96838c94` `f2160633` | V |
+| R-006 | Confusing JIT on ROCm | ext.py ignores ROCm build | Error with guidance | — | import with ext absent / ABI mismatch | Fixed `d47bf7e7` | V |
 | R-007 | Memops never used | NVIDIA symbol names | Measure, then port 64-bit HIP memops | `fefe485d` `6681a7e5` | rocprof ceiling; wrap test | P (F7) | P |
-| R-008 | RoPE error up to 0.068 at 1M | unreduced angle | `sincos_accurate` | `e6871da4` | upstream long-position test | P (F2) | P |
-| R-009 | Server DRY penalizes breakers | candidate filter missing | Align with library | — | breaker-follower unit test | P (F3, decision) | H/P (code) |
-| R-010 | `/health` ok on dead generator | unconditional | Report error | — | server test | P (F3) | P (code) |
-| R-011 | Unbounded breaker cache | client-keyed cache | Cap + validate | — | unit test | P (F3) | P (code) |
-| R-012 | Failed patches silent | list discarded | Warn; C fatal or strict mode | — | simulated failure | P (F4) | P (code) |
+| R-008 | RoPE error up to 0.068 at 1M | unreduced angle | `sincos_accurate` | `e6871da4` | upstream long-position test | Fixed `e6871da4` | V |
+| R-009 | Server DRY penalizes breakers | candidate filter missing | Align with library | — | breaker-follower unit test | Fixed `d247dde1` | V |
+| R-010 | `/health` ok on dead generator | unconditional | Report error | — | server test | Fixed `d247dde1` | V |
+| R-011 | Unbounded breaker cache | client-keyed cache | Cap + validate | — | unit test | Fixed `d247dde1` | V |
+| R-012 | Failed patches silent | list discarded | Warn; C fatal or strict mode | — | simulated failure | Fixed `508f3754` (/props pending) | V |
 | R-013 | `empty_cache` assert after long runs | unknown (expandable segments?) | Experiment first | — | long run, segments off | P (F6) | H |
 | R-014 | MLA absorb may be finite-but-wrong | divisibility without pointer_range | Triage | `6b3d0fe8` | fp32 reference on gfx1100 | P (F1 triage) | H/U |
 | R-015 | Host affinity stays confined | per-process by design | Test, then decide | — | reload with different `-mct` | P (F1 tests) | P (code) |
 | R-016 | Gates not run on gfx1100 | non-portable scripts | Portable gate | — | — | P (F0/F6) | P |
-| R-017 | Probe compiles gfx110x with 90 KB LDS | probe table not updated with `14cb4922` | Align with setup.py | — | probe vs build flag diff | P (F6) | P (code) |
+| R-018 | QSA/MLA eager bound inert with graphs off | graph_rdna passthrough hands run_gr a non-null Graph* | `96838c94` + `Graph::disabled` in the sibling | `96838c94` | `tests/test_bc_sparse_selection_bounds_.py` (graphs off) | Fixed `f2160633` | V |
+| R-017 | Probe compiles gfx110x with 90 KB LDS | probe table not updated with `14cb4922` | Align with setup.py | — | probe vs build flag diff | Fixed `4bee744c` | V |
 
 ## Gaps that could not be reconstructed
 

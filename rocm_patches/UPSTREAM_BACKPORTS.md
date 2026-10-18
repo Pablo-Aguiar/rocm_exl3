@@ -63,8 +63,29 @@ On branch `fix/turboderp-backports`:
 Already in this fork:
 
 - `96d4db1` (lane-0 block-sum store) is on `fix/reduce-lane0-store`.
-- `96838c9` (HIP graphs off by default) is on `fix/rocm-hip-graphs-default`.
+- `96838c9` (HIP graphs off by default): the *default* was matched by `fix/rocm-hip-graphs-default`
+  (`28718839`), but not the mechanism. That mattered: upstream's later eager-path fixes key on
+  `Graph::disabled`. The commit itself was applied on 2026-10-17; see "Applied on 2026-10-17" and
+  `docs/changes/reviews.md` R-018.
 - `79d0b81` (prefill split fix, row-tiled KV append) corresponds to CarouselAether `1132e76` (`EXL3_ROCM_PREFILL_SPLITS`, `EXL3_ROCM_KV_UPDATE_ROWS`), which is in `main`.
+
+## Applied on 2026-10-17
+
+On branch `fix/turboderp-backports-v163`, which is based on `fix/turboderp-backports`. Each
+commit is a `git cherry-pick -x`. Upstream-owned files take the change verbatim; the replaced
+`rope.cu` also goes to its sibling.
+
+| upstream | change | notes |
+|---|---|---|
+| `677a1bda` | CPU MoE: reset hand-off sequence state on shutdown | clean; test `tests/test_cpu_moe_reload_state_.py` |
+| `6584919d` | CPU MoE: clear the module's worker reference on unload | clean; same test |
+| `b995f660` | DSv4: count the whole SWA ring in the checkpoint size | clean; test `tests/test_dsv4_checkpoint_size_.py` |
+| `03d00429`, `74d48b7a`, `ef55f38b` | QSA / MLA eager top-k bounded to the scored width; DSA-on-MLA workspace | clean; tests `tests/test_bc_sparse_selection_bounds_.py`, `tests/test_dsa_topk_live_prefix_.py` |
+| `96838c94` | ROCm: disable graphs by default (`Graph::disabled`, BC `run()` passes `nullptr` when disabled) | clean. The `graph.cu` part is not compiled on ROCm; the fork's sibling sets the flag in `f2160633`. Without it the previous row is inert with graphs off. |
+| `e6871da4` | RoPE: accurate sin/cos | test file conflict: `tests/kernels/rope/` does not exist here, so the test is carried as `tests/test_rope_long_positions_.py`; `rocm/rope_rdna.hip` regenerated |
+
+Local commits on the same branch: `f2160633` (graph_rdna marks a non-capturing graph disabled),
+`32a59e58` and `e278b1ea` (tests).
 
 ## Not applied
 
@@ -93,6 +114,8 @@ input to `docs/fork/PLAN.md`, and phase numbers (F1…F8) refer to that plan.
 `ROCM_EXCLUDE`. Per ADR-001 such a fix is picked verbatim, without a sibling port.
 
 ### Apply: correctness fixes that affect this fork (PLAN F1/F2)
+
+Status 2026-10-17: everything in this table is applied except `6b3d0fe8` (see "Applied on 2026-10-17").
 
 | upstream | change | notes |
 |---|---|---|

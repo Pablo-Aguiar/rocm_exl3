@@ -54,6 +54,9 @@ Status values:
   - Graphs bring no decode gain on this hardware (C-009).
   - turboderp made the same change (`96838c94`).
 - **Re-enable:** `EXL3_ROCM_HIP_GRAPHS=1`, for A/B on new runtimes.
+- **Mechanism (amended 2026-10-17):** off means `Graph::disabled` (upstream's flag, `96838c94`),
+  not only the sibling's passthrough. Upstream eager-path fixes rely on BC sites seeing
+  `graph == nullptr` (R-018).
 
 ### ADR-005 Machine-tuned CPU MoE defaults live in the server, not the library
 - **Date / status:** 2026-10-10/12 (`9d2c4540`, `d3f86169`) / Accepted.
@@ -68,7 +71,7 @@ Status values:
 - **Revisit:** when backporting turboderp `b28e19da`, which restores pinning on Linux.
 
 ### ADR-006 No HIP JIT; fail with guidance when the ROCm extension is missing
-- **Date / status:** 2026-10-17 / Proposed (PLAN F4).
+- **Date / status:** 2026-10-17 / Accepted, implemented in `d47bf7e7`.
 - **Decision:**
   - On ROCm, `exllamav3/ext.py` must not start `torch.utils.cpp_extension.load` when no compiled
     extension is importable.
@@ -157,7 +160,7 @@ Status values:
   - Replaced sources need the fix in the sibling too.
 
 ### ADR-015 Patch failures: always visible, fatal only for correctness patches
-- **Date / status:** 2026-10-17 / Proposed (PLAN F4).
+- **Date / status:** 2026-10-17 / Accepted, implemented in `508f3754`; `/props` exposure pending.
 - **Decision:**
   - `rocm_py` always warns on `!! FAILED`.
   - A failure is fatal at import only for patches of kind **C** ([PATCHES.md](PATCHES.md)), or for
