@@ -27,8 +27,28 @@ def is_precompiled_extension_available():
         for suffix in importlib.machinery.EXTENSION_SUFFIXES
     )
 
+# ROCm: the extension is built ahead of time by setup.py's HIPBuildExtension (ROCM_EXCLUDE, the
+# rocm/ siblings, the hip_compat force-include). The JIT fallback below compiles the plain CUDA
+# sources and cannot build it, so a missing or unloadable extension is an error with build
+# instructions instead (docs/fork/DECISIONS.md, ADR-006)
+
+def rocm_build_error(reason: str) -> ImportError:
+    return ImportError(
+        f"exllamav3_ext {reason}. On ROCm the extension must be built ahead of time, against the "
+        f"torch that runs it: rocm_tools/build_rocm10.sh (pip install --no-build-isolation .) in "
+        f"this environment. A torch update needs a rebuild. JIT compilation is not supported on ROCm."
+    )
+
 if is_precompiled_extension_available():
-    import exllamav3_ext
+    if torch.version.hip:
+        try:
+            import exllamav3_ext
+        except ImportError as e:
+            raise rocm_build_error(f"is installed but cannot be loaded ({e})") from e
+    else:
+        import exllamav3_ext
+elif torch.version.hip:
+    raise rocm_build_error("is not installed")
 else:
 
     # Kludge to get compilation working on Windows
