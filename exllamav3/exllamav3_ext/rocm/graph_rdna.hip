@@ -97,7 +97,12 @@ Graph::Graph()
 {
     ready = false;
     ready_to_record = false;
-    disabled = false;
+    // ROCm sibling: a graph that will not capture is marked disabled, upstream's own flag for
+    // "run the graphed site eagerly every call" (turboderp 96838c94). The BC sites then call run_gr
+    // with graph == nullptr, which is what their eager-only code paths key on -- notably the
+    // bounded sparse top-k scan of 03d00429 / 74d48b7a. The passthrough below stays for any
+    // caller that captures without checking the flag.
+    disabled = !hip_graphs_enabled();
     graph = NULL;
     graph_exec = NULL;
     need_cublas = false;

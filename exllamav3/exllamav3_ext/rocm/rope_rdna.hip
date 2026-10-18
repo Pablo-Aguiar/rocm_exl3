@@ -3,7 +3,9 @@
 // =============================================================================
 //
 // Generated from upstream rope.cu (v1.5.0 plus turboderp-org/exllamav3 c74bb35,
-// uniform head-loop rounds so the whole block reaches every __syncthreads). The
+// uniform head-loop rounds so the whole block reaches every __syncthreads, and
+// e6871da4, sin/cos through util.cuh's sincos_accurate so the error no longer
+// grows with the angle at long context). The
 // single change is marked RDNA below: `((half2*) p)[t] = {}` does not compile
 // under hipcc (ambiguous __half2 assignment), so the zero is spelled out. Same
 // exported symbols, same behaviour.
@@ -93,14 +95,16 @@ void rope_kernel
         {
             float fr = inv_freq[t];
             float pf = __int2float_rn(pos);
-            sin = __sinf(fr * pf) * attn_factor;
-            cos = __cosf(fr * pf) * attn_factor;
+            sincos_accurate(fr * pf, &sin, &cos);
+            sin *= attn_factor;
+            cos *= attn_factor;
         }
         else
         {
             float fr = inv_freq[batch * inv_freq_stride + pos * partial_head_dim / 2 + t];
-            sin = __sinf(fr) * attn_factor;
-            cos = __cosf(fr) * attn_factor;
+            sincos_accurate(fr, &sin, &cos);
+            sin *= attn_factor;
+            cos *= attn_factor;
         }
     };
 
