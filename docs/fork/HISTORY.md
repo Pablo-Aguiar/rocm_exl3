@@ -141,6 +141,27 @@ and is readable with `git show 847eab47^:rocm_tools/ROCM_PORT_MAP.md`.
     `38ea06a5`).
   - This documentation was written on `docs/fork-consolidation`.
 
+## Phase B4 (2026-10-17): first plan phases implemented
+
+- **Fixes applied:**
+  - The clean upstream cherry-picks of PLAN F1: CPU MoE reload, DSv4 checkpoint size, QSA/MLA
+    eager bound with `ef55f38b`.
+  - RoPE accurate sin/cos (F2).
+  - Server DRY bounds, breakers, validation and `/health` (F3).
+  - The JIT guard and patch failure policy (F4).
+  - The probe's LDS table.
+- **New regression:** the selection test showed that the upstream QSA/MLA fix was inert in the
+  fork's graphs-off mode. The fork had copied `96838c94`'s default but not its `Graph::disabled`
+  mechanism (R-018). It was applied, with the sibling setting the flag.
+- **Validation:**
+  - every new test fails on the old code and passes on the new;
+  - the per-module suite on the integration build is clean apart from known, pre-existing items;
+  - QSA bounds hold on Qwen3.8-Flash-Next with the Python patch off;
+  - Qwen3.8-27B decode is bit-identical across the graph-mechanism change;
+  - PPL on 8K rows: 5.406462 → 5.406321.
+- **Process:** all testing used isolated extension builds under `build/iso-*`, so the installed
+  extension the maintainer serves with stayed untouched.
+
 ## Gaps in the record
 
 - **The full engineering diary of layer A** (`RESULTS.md`, `PROFILE.md`,

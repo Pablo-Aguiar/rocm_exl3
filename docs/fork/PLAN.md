@@ -29,6 +29,20 @@ Item kinds:
 | **OPT** | Optional optimization |
 | **INV** | Investigation |
 
+## Progress
+
+| Phase | State (2026-10-17) |
+|---|---|
+| F0 | Baseline recorded (`~/Documents/rocm_exl3-work-2026-10-17/baseline.txt`). Per-module suite runner used, but not yet committed as a portable gate. Push and the `feat/hwlog` tag await the maintainer. |
+| F1.1–F1.3 | **Done**, plus R-018 (`96838c94` + `Graph::disabled`), which F1.3 needed. QSA_TAIL is kept until the installed extension is rebuilt. |
+| F1.4 (`6b3d0fe8`), F1.5, F1.6 | Open |
+| F2 | **Done** |
+| F3 | **Done**. A DRY + image request against a live `-vision` server is still to be run. |
+| F4 | **Done**, except the patch status in `/props` |
+| F5 | Open |
+| F6 | R-017 done. Allocator lead: `test_ext_norm_.py` reproduces R-013 in 2 s. The rest is open. |
+| F7–F9 | Open |
+
 ## Order and dependencies
 
 ```

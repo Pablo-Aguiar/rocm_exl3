@@ -111,6 +111,83 @@ The layer A baseline on gfx1151 was 879 passed / 11 skipped at `97063b3`, later 
 skipped at v1.5.3 (RDNA_NOTES). That baseline is not comparable: different machine, different
 exclusions.
 
+## Results of 2026-10-17 (integration of PLAN F1–F4)
+
+Build: `integration/2026-10-17` (`develop` plus the five fix branches), compiled in isolation
+into `build/iso-integ`. The baseline is the installed extension (built 2026-10-12 from
+`3e22691a`). Logs are in `~/Documents/rocm_exl3-work-2026-10-17/`.
+
+**New tests:**
+
+- 76 cases in 6 files, all passing:
+  - `test_bc_sparse_selection_bounds_.py`
+  - `test_dsa_topk_live_prefix_.py`
+  - `test_rope_long_positions_.py`
+  - `test_cpu_moe_reload_state_.py`
+  - `test_dsv4_checkpoint_size_.py`
+  - `test_rocm_import_guards_.py`
+- Plus `rocm_tools/exl3_server/test_dry.py` (10 cases).
+- Each was also run against the old code. Every file fails there in the cases it targets; a few
+  cases pass on both builds because they pin behaviour that did not change.
+
+**Per-module suite:** one module per process, 1800 s timeout each (`run_suite.sh` in the log
+folder).
+
+- Every module passed except the items below. This covers:
+  - `test_mla.py` (54) and `test_mla_dsa.py` (12);
+  - `test_sampler.py` (157), `test_kv_quant.py` (81), `test_rope*`;
+  - the CPU MoE tests;
+  - the `test_reconstruct_had.py` and `test_dsa_kernels.py` scripts (ALL PASS).
+- Items that did not pass:
+  - `test_ext_norm_.py`: 1 failure (R-013). Identical on the baseline; passes alone.
+  - `test_dflash2.py::test_topk_cuda_matches_torch`: flaky on both builds (4/8 module runs on the
+    baseline, 1/8 on the new build).
+  - `test_gated_delta_rule.py`: the 2047/2049 `True` cases fail by out-of-memory in
+    `assert_close`, on both builds. One run hung, which is recorded in R-013 and did not
+    reproduce.
+- Modules that collect nothing are main() scripts, need models, or skip themselves.
+
+**Server and WebUI:**
+
+- server 17 + 8 + 13 + 6 + 10 tests;
+- WebUI node suite 25.
+
+**Model level:**
+
+- `qsa_select_check.py`, Qwen3.8-Flash-Next `-mcl 40`, `EXL3_ROCM_QSA_TAIL=0`: PASS, 3468 sparse
+  steps, with no GPU kernel errors.
+- `decode_agree.py`, Qwen3.8-27B, 3 prompts × 128 tokens:
+  - Baseline vs baseline is bit-identical.
+  - The new build vs a variant without the `Graph::disabled` change is bit-identical.
+  - The new build vs the baseline differs, from the RoPE change: prompt 1 diverges at a near-tie
+    (top-2 gap 0.016), and on the 3K prompt the top-10 logit difference reaches 11.8 with
+    identical tokens.
+- Perplexity on 34 local 8192-token rows (`eval/eval_texts`; `datasets` is not installed, so
+  `wikitext` was not used): 5.406462 → 5.406321.
+
+**Speed, Qwen3.8-27B:** `bench_model.py`, 3 alternated rounds × 4 repeats, cache 16K, medians.
+
+| | pp512 | pp2048 | pp8192 | decode |
+|---|---|---|---|---|
+| baseline | 458.4 | 1115.4 | 1288.4 | 42.9 |
+| new | 458.3 | 1115.9 | 1290.6 | 42.9 |
+| new without `Graph::disabled` | 458.5 | 1115.5 | 1289.0 | 42.9 |
+
+All differences are within ±0.2%.
+
+**Speed, Qwen3.8-Flash-Next 3.05 bpw:** `bench/run_bench.py --extra -mcl 40`,
+`EXL3_MOE_CPU_PIN=1`, 2 alternated rounds × 3 runs.
+
+| | pp512 | pp2048 | tg128 |
+|---|---|---|---|
+| baseline | 252.8 / 246.4 | 649.4 / 651.4 | 30.10 / 30.18 |
+| new | 255.4 / 259.2 | 654.4 / 654.2 | 30.00 / 30.01 |
+
+- pp2048: +0.6%.
+- tg128: −0.4%, consistent across both rounds and within the 5% bar. Recorded as an observation:
+  the `Graph::disabled` path runs MoE BC sites with `graph == nullptr`.
+- pp512 spreads are 8–17% on both builds, which is not a comparison.
+
 ## Gates that exist but cannot run here unmodified
 
 - `bench/run_gates.sh` sources `/home/carousel/Desktop/exlproject/benv.sh`. Its WMMA gate step

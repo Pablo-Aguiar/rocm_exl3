@@ -226,7 +226,7 @@ changes were ported into every RDNA sibling and `rocm_py` hook whose original ch
 - **Tensor-parallel is not available.** The `parallel/` kernels are excluded from the ROCm build.
 - **Vision/multimodal is only partly verified.** The bundled server's `-vision` has been used on gfx1100 with
   Qwen3.8-Flash-Next and Qwen3.8-27B (`rocm_tools/exl3_webui/VALIDATION.md`). Other vision towers are untested.
-  Do not combine DRY sampling with image input until `docs/changes/reviews.md` R-003 is fixed.
+  DRY sampling with image input needs the server from `develop` at or after 2026-10-17 (`docs/changes/reviews.md` R-003).
 - **MoE decode at bsz ≤ 8 uses the fork's own fused decode op** (`torch.ops.exl3_rocm.moe_decode`: gate+up in
   one GEMV, activation folded into down), not upstream's cooperative decode kernel (`exl3_moe_coop`, inline-PTX
   GEMV based, not ported). `EXL3_ROCM_MOE_FUSED=0` / `EXL3_ROCM_MOE_BATCH=0` fall back to the per-token

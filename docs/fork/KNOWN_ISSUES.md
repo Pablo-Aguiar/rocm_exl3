@@ -22,16 +22,26 @@ These are the confirmed open defects, in plan order (details in
 
 | ID | Summary | Workaround until fixed |
 |---|---|---|
-| R-001/R-002 | Reloading a model with CPU MoE offload can hang (stale sequence state) or raise `IndexError` | Restart the process between loads |
-| R-005 | Stale scores in single-job MLA/DSA sparse decode | Avoid shrinking contexts on DSA/MLA-sparse models in one process; graphs do not fully protect it |
-| R-004 | DeepSeek-V4 checkpoints exceed the recurrent cache RAM budget by up to ~1/3 | Lower `recurrent_cache_size` |
-| R-003 | DRY + images can kill the shared generator (all later requests fail) | Do not combine DRY with images, or restart the server on errors |
-| R-010 | `/health` is ok even after the generator died | Check a real request |
-| R-008 | RoPE rotation error grows with position (0.0053 at 131K, 0.021 at 524K, 0.068 at 1M) | Long-context numerics are approximate |
-| R-009 | Server DRY penalizes newlines and other breakers after repeats | Lower `dry_multiplier`, or use custom breakers |
-| R-006 | Missing or ABI-mismatched extension starts a JIT compile that fails | Rebuild with `rocm_tools/build_rocm10.sh` |
-| R-012 | A failed `rocm_py` patch is silent | Print `exllamav3.rocm_py.describe()` and look for `!! FAILED` |
-| R-013 | `empty_cache()` asserts after long test sequences | Run suites in chunks or fresh processes |
+| R-013 | `empty_cache()` / `hipErrorInvalidValue` after earlier tests in the same process; `test_ext_norm_.py` reproduces it every full-module run | Run suites one module per process; isolated cases pass |
+| R-014 | MLA absorb pointer hint may be finite-but-wrong on Triton 3.7.1 (upstream `6b3d0fe8`) | Use the ROCm 10 / Triton 3.8 stack |
+| R-007 | CPU MoE stream memops never resolve on ROCm (flag kernels used); not a bug, a performance item | — |
+| R-015 | CPU MoE host affinity stays confined after unloading an offload model | Restart the process |
+
+Fixed on 2026-10-17 (see [../changes/reviews.md](../changes/reviews.md) "Status"):
+
+- CPU MoE reload hang and `IndexError` (R-001, R-002);
+- the DSv4 checkpoint RAM budget (R-004);
+- DRY with images, breaker penalties, the unbounded cache and `/health` (R-003, R-009, R-010,
+  R-011);
+- stale sparse scores with graphs off (R-005, R-018);
+- RoPE drift (R-008);
+- the JIT on ROCm (R-006);
+- silent patch failures (R-012);
+- the probe LDS budget (R-017).
+
+These need an extension built from `develop` at or after the 2026-10-17 merges. The extension
+installed earlier keeps the old kernels until it is rebuilt with `rocm_tools/build_rocm10.sh`.
+
 | — | Native SIGSEGV at process exit after a model load | Harmless. Tools and the server exit with `os._exit`. Exit code is not a test signal. |
 
 ## Troubleshooting

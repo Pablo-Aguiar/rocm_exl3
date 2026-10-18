@@ -31,6 +31,25 @@ The environment for both reviews was the same:
 
 Each heading carries the severity agreed after the re-review.
 
+## Status (2026-10-17)
+
+Fixed on branches merged into `develop` on 2026-10-17. Validation logs are outside the
+repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
+
+| ID | State | Fix | Validation |
+|---|---|---|---|
+| R-001, R-002 | **Fixed** | `677a1bda`, `6584919d` (fix/turboderp-backports-v163) | **Validated**: `tests/test_cpu_moe_reload_state_.py` (fails 2 of 3 cases on the old code) |
+| R-003, R-009, R-010, R-011 | **Fixed** | `d247dde1` (fix/server-dry-robustness) | **Validated**: `rocm_tools/exl3_server/test_dry.py` (8 of 10 cases fail on the old code); server and WebUI suites green |
+| R-004 | **Fixed** | `b995f660` | **Validated**: `tests/test_dsv4_checkpoint_size_.py` (fails 4 of 4 on the old code) |
+| R-005 | **Fixed**, after R-018 | `03d00429`, `74d48b7a`, `ef55f38b`, `96838c94` + `f2160633` | **Validated**: `tests/test_bc_sparse_selection_bounds_.py`, 19 cases incl. graphs off; **Proven** on Qwen3.8-Flash-Next with `EXL3_ROCM_QSA_TAIL=0`: 3468 sparse steps, all selections inside the context |
+| R-006 | **Fixed** | `d47bf7e7` (fix/rocm-import-guards) | **Validated**: `tests/test_rocm_import_guards_.py` (the old code reaches the JIT) |
+| R-008 | **Fixed** | `e6871da4` (+ `rope_rdna.hip` regenerated) | **Validated**: `tests/test_rope_long_positions_.py`, 38 cases up to 1M positions; PPL on 34 local 8K-token rows, Qwen3.8-27B: 5.406462 → 5.406321 |
+| R-012 | **Fixed**, except `/props` exposure | `508f3754` | **Validated**: `tests/test_rocm_import_guards_.py` |
+| R-017 | **Fixed** | `4bee744c` (fix/hipcc-probe-lds) | script check |
+| R-018 | **Fixed** | `f2160633` | see R-018 |
+| R-007, R-014, R-015, R-016 | Open | PLAN F7.2, F1.4, F1.1 tests, F6 | — |
+| R-013 | Open; narrowed | — | see R-013 |
+
 ## Findings
 
 ### R-001 CPU MoE hand-off sequence state survives `shutdown()` (High)
@@ -258,10 +277,50 @@ Each heading carries the severity agreed after the re-review.
     too.
 - **Hypothesis:** the assert points at the expandable-segments path. The discriminating
   experiment has not been run: repeat the *long* sequence with `EXL3_EXPANDABLE_SEGMENTS=0`.
+- **New evidence (2026-10-17):**
+  - `test_ext_norm_.py` fails `test_rms_norm_rows_times_dim_beyond_int32` with
+    `hipErrorInvalidValue` **every time the whole module runs**, with the old and the new build
+    alike (2 of 2 runs each). The test passes alone.
+  - This is a 2-second deterministic reproducer of a cumulative state problem: start the
+    investigation here.
+  - Separately, one full `test_gated_delta_rule.py` run on the new build stopped on its
+    `2049-True` case until the 30-minute timeout. The kernel log showed four `sq_intr` wave errors
+    19 s into the run, with no reset.
+  - Two later full runs (new build and baseline) and isolated runs of the large cases behaved
+    identically on both builds: the `2047-True` and `2049-True` cases fail by out-of-memory in
+    `assert_close`, as in the 2026-10-16 review, with no hang and no `sq_intr`.
+  - The hang did not reproduce. It is recorded, not explained.
 - **Related loss of evidence:** a `test_ext_norm_.py::test_rms_norm_rows_times_dim_beyond_int32`
   failure in the same long run lost its error text when pytest crashed with `INTERNALERROR`.
   The pytest crash came from a test that patches `os.name` to `nt`. That failure belongs to the
   same unexplained bucket.
+
+### R-018 The upstream eager top-k bound was inert with the fork's graphs-off passthrough (High; found 2026-10-17)
+- **Problem:** after cherry-picking `03d00429` / `74d48b7a` / `ef55f38b`, the new selection-bounds test
+  still failed 6 of its 8 graphs-off cases. QSA, MLA and pooled MLA selected entries past the
+  context, for example tokens 160..191 at a 160-token context.
+- **Root cause:** **Proven** by code reading and the test.
+  - The upstream fix narrows the top-k scan only when `run_gr()` gets `graph == nullptr`.
+  - Upstream's BC `run()` passes `nullptr` on the first call of a slot, and on every call when
+    `Graph::disabled` is set. That disable mechanism came with turboderp `96838c94` ("ROCm: Disable
+    graphs by default").
+  - This fork had disabled graphs differently (L-002, `28718839`): `graph_rdna.hip` left
+    `disabled = false` and ran a passthrough. Every call after the first therefore still handed
+    `run_gr()` a non-null `Graph*`, and the scan stayed full-width.
+  - The fork had recorded `96838c94` as "already in this fork (≈ 28718839)". For this fix the two
+    are **not** equivalent.
+- **Fix:**
+  - cherry-pick `96838c94`, so `attention.cpp` and `mla_attention.cpp` honour `Graph::disabled`;
+  - `graph_rdna.hip` now sets `disabled = !hip_graphs_enabled()` (`f2160633`).
+
+  Every BC site (attention, MLA, MLP, MoE, GDN, DSv4) then takes upstream's disabled-graph path.
+- **Side effects checked:**
+  - Qwen3.8-27B greedy decode is **bit-identical** with and without the `disabled` change (an A/B
+    build differing only in that line).
+  - Decode/prefill speed: see the A/B in `docs/fork/TESTING.md`.
+- **Consequence:** the rocm_py `EXL3_ROCM_QSA_TAIL` patch is now redundant with the C++ fix. It
+  stays on as a safety net for Python trees run against an extension built before these commits.
+  It is retired once the installed extension is rebuilt (PLAN F1.3).
 
 ### R-014 The MLA absorb pointer hint may be incomplete on gfx1100 (Hypothesis)
 

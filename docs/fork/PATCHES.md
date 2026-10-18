@@ -23,7 +23,7 @@ Line numbers are for `develop` `485be61a`. Records: [../changes/carouselaether.m
 | 196 | `triton.compile` aliases `asm['hsaco']` → `asm['cubin']` | none (always) | C | C-004 | bc_attn reads the NVIDIA spelling; patched at `triton.compile` because bc_mla imports it directly |
 | 235 | attention smem budget from `sharedMemPerBlock` | `EXL3_ROCM_SMEM_LIMIT` (on) | C | C-025 | 64 KB on RDNA |
 | 267 | DSA split kernel `BLOCK_H=8`, 8 warps | `EXL3_ROCM_DSA_TUNE` (on) | P | C-011 | spills 2050 → 438 |
-| 312 | QSA stale score tail filled with −inf before eager BC steps | `EXL3_ROCM_QSA_TAIL` (on) | **C** | L-008 | GPU faults without it; superseded by turboderp `03d00429` once applied (R-005) |
+| 312 | QSA stale score tail filled with −inf before eager BC steps | `EXL3_ROCM_QSA_TAIL` (on) | **C** | L-008 | Redundant since 2026-10-17: the C++ bound (`03d00429` + `96838c94` + `f2160633`) covers it. Kept as a safety net for older extension builds. |
 | 380 | DSA decode MQA kernel (`rocm_py/dsa_decode_rdna.py`) | `EXL3_ROCM_DSA_DECODE` (on) + `_DECODE_*` tiling | P | C-017 | Q_SPLIT/OUT_LATENT fall back to upstream |
 | 404 | DSA prefill MQA kernel (`rocm_py/dsa_prefill_rdna.py`) | `EXL3_ROCM_DSA_PREFILL` (on) + `_PREFILL_*` | P | C-020 | |
 | 425 | MLA LDS fit (unfold `BLOCK_K`, MHA-prefill kv tile / stages) | `EXL3_ROCM_MLA_LDS_FIT` (on) | **C** | C-027 | GLM-5.3-Flash fails to load without it |
@@ -64,6 +64,9 @@ Other `rocm_py` modules:
    `rocm_patches/UPSTREAM_PY_CHANGES.md` with the reason, the change and how to verify it.
 2. Give the patch an `EXL3_ROCM_*` switch, a docstring entry, a row here, and a row in
    [ENV_VARS.md](ENV_VARS.md).
-3. Mark its kind. A **C** patch that fails to apply should not go unnoticed. Today the failure is
-   only visible in `describe()` (R-012, PLAN F4).
+3. Mark its kind, and add a **C** patch's `!! FAILED` label to `_CORRECTNESS_PATCHES` with the
+   switch that skips it. Since 2026-10-17 (`508f3754`):
+   - every failure is printed at import;
+   - a C failure raises;
+   - `EXL3_ROCM_STRICT=1` makes every failure fatal.
 4. Record the measurement or reproducer that justifies it in RDNA_NOTES or a change record.
