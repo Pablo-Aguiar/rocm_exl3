@@ -238,7 +238,8 @@ try {
  await expect(auth.getByRole('button',{name:'Mock-B-EXL3',exact:true})).toBeVisible({timeout:10000});
  await auth.locator('textarea').fill('Autenticado');await auth.locator('textarea').press('Enter');
  await expect(auth.getByRole('button',{name:'Regenerate',exact:true})).toBeVisible();
- assert.equal(completions().at(-1).auth,'Bearer browser-test-key');await auth.close();
+ // Regenerate can show before this page's request is logged (Brave every run, Chromium 1 in 4): wait for it
+ await expect.poll(()=>completions().at(-1).auth,{timeout:10000}).toBe('Bearer browser-test-key');await auth.close();
  checks.push('API key entry and authenticated generation');
  assert.deepEqual(paths.filter(p=>/^\/(slots|models|mcp|stream|completion|apply-template|tokenize|cors-proxy)(\/|$)/.test(p)),[]);
  // without --tools every /tools request (listing, home lookup) gets llama-server's 403 and the UI hides server tools
