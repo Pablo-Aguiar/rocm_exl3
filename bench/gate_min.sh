@@ -159,7 +159,9 @@ if tier 1; then
     elif (( BROWSER )); then
       run webui_browser 900 env EXL3_TEST_CHROMIUM="$chrome" node rocm_tools/exl3_webui/tests/browser.mjs; rc=$?
       (( rc )) && fail=1
-      note "$(printf '  %-34s rc=%-3s %s' webui_browser "$rc" "$(tail -1 "$LOGDIR/webui_browser.log")")"
+      if (( rc )); then res=$(grep -m1 -E 'Error|Expected|assert' "$LOGDIR/webui_browser.log")
+      else res="$(grep -cE '^    "' "$LOGDIR/webui_browser.log") checks passed ($chrome)"; fi
+      note "$(printf '  %-34s rc=%-3s %s' webui_browser "$rc" "$res")"
     fi
   else
     note "  webui: node not found, SKIPPED"
