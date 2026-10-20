@@ -61,7 +61,7 @@ Experimental, **?** = Unknown.
 | L-004 | Generator latched on NaN draft score | NaN drafter logits (cause unknown) | Non-finite → 0, logged | `fc760087` `ae78c362` | `test_draft_confidence_nonfinite.py` | A | V |
 | L-006 | Missing server features | — | Reasoning, vision, tools, streaming args | `51d34efb`…`f3fd9970` | server tests (44 passed 2026-10-16) | A | V |
 | L-007 | No browser UI | — | llama.cpp WebUI proxy | `06266e15`…`c93751f1` | node + Playwright (25 passed) | A | V |
-| L-008 | GPU faults serving Qwen3.8-Flash-Next | full-width top-k over stale scores | Fill stale tail with −inf (Python); now also bounded in C++ (R-005/R-018) | `e24841e6` `5a4a2118` | `qsa_select_check.py` (PASS with the patch off on the new build, 2026-10-17) | A, redundant safety net; R after rebuild | P |
+| L-008 | GPU faults serving Qwen3.8-Flash-Next | full-width top-k over stale scores | Fill stale tail with −inf (Python), superseded by the C++ bound (R-005/R-018) | `e24841e6` `5a4a2118`; retired `72ea7666` | `qsa_select_check.py` (PASS on the installed build with the patch off and on, 2026-10-20) | S (retired 2026-10-20) | P |
 | L-009 | Generation errors looked like disconnects | exception escaped stream | Error event / 500 | `e0fbca13` `c93751f1` | `test_errors.py` | A | V |
 | L-010 | Unpinned decode 24.7 vs 28.7 t/s | scheduler on this CPU | Server pins by default | `9d2c4540` | A/B ×3 | A | P |
 | L-011 | Prefill −13% after backports | 17 vs 18 workers | One worker per physical core | `d3f86169` | 878 vs 711 t/s | A | P |
@@ -69,7 +69,9 @@ Experimental, **?** = Unknown.
 | L-013 | Upstream fixes to replaced sources | — | Ported to siblings | `32540a30` `b4aef76f` `3616bc55` `6bd9637b` | `hipcc_probe`, `test_gemv_multirow_tail.py` | A | V |
 | L-014 | Upstream fixes after v1.5.3 | — | 41 verbatim cherry-picks | see BACKPORTS | upstream tests (in the suite) | A | U |
 | L-015 | Docs out of date after reformat | — | CLAUDE.md, paths, BACKPORTS docs | see record | — | A | — |
-| L-016 | — | — | hwlog dropped; backup branch | `32f79e90` `fda912d1` | — | reflog only | — |
+| L-017 | No gate runs on this machine | `run_gates.sh` tied to exlproject/gfx1151 | `bench/gate_min.sh` | `8c9e7f52` `fb432890` | reproduces 2026-10-17 counts | A | V |
+| L-018 | WebUI browser test fails (Brave always, Chromium 1/4) | asserted before the request was logged | poll for it | `8f71428c` | 6/6 Brave runs | A | V |
+| L-016 | — | — | hwlog dropped; backup branch | `32f79e90` `fda912d1` | — | tags `archive/feat-hwlog`, `archive/feat-hwlog-docs` (2026-10-20) | — |
 
 ## Open findings
 
@@ -88,9 +90,9 @@ Experimental, **?** = Unknown.
 | R-011 | Unbounded breaker cache | client-keyed cache | Cap + validate | — | unit test | Fixed `d247dde1` | V |
 | R-012 | Failed patches silent | list discarded | Warn; C fatal or strict mode | — | simulated failure | Fixed `508f3754` (/props pending) | V |
 | R-013 | `empty_cache` assert after long runs | unknown (expandable segments?) | Experiment first | — | long run, segments off | P (F6) | H |
-| R-014 | MLA absorb may be finite-but-wrong | divisibility without pointer_range | Triage | `6b3d0fe8` | fp32 reference on gfx1100 | P (F1 triage) | H/U |
+| R-014 | MLA absorb may be finite-but-wrong | divisibility without pointer_range | Triage | `6b3d0fe8` | fp32 reference on gfx1100: all variants exact on Triton 3.8 | Closed, not affected (hint: F7.8) | V |
 | R-015 | Host affinity stays confined | per-process by design | Test, then decide | — | reload with different `-mct` | P (F1 tests) | P (code) |
-| R-016 | Gates not run on gfx1100 | non-portable scripts | Portable gate | — | — | P (F0/F6) | P |
+| R-016 | Gates not run on gfx1100 | non-portable scripts | Portable gate | `8c9e7f52` `fb432890` | `gate_min.sh` reproduces 2026-10-17 counts | Partly fixed (WMMA golden: F6) | V |
 | R-018 | QSA/MLA eager bound inert with graphs off | graph_rdna passthrough hands run_gr a non-null Graph* | `96838c94` + `Graph::disabled` in the sibling | `96838c94` | `tests/test_bc_sparse_selection_bounds_.py` (graphs off) | Fixed `f2160633` | V |
 | R-017 | Probe compiles gfx110x with 90 KB LDS | probe table not updated with `14cb4922` | Align with setup.py | — | probe vs build flag diff | Fixed `4bee744c` | V |
 

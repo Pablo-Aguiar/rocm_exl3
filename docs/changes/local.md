@@ -152,10 +152,11 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
 - **Validation:** **Proven** by `qsa_select_check.py` (model-level bounds check).
 - **Risks / limits:** covers only the BC/QSA path; the single-job MLA/DSA path still scans the full
   width (R-005).
-- **Status:** active, and since 2026-10-17 **redundant**. The C++ fix is applied (R-005, R-018).
-  `qsa_select_check.py` passes on Qwen3.8-Flash-Next with `EXL3_ROCM_QSA_TAIL=0` (3468 sparse
-  steps). The patch is kept on as a safety net for a Python tree run against an older extension
-  build. Retire it after the installed extension is rebuilt (PLAN F1.3).
+- **Status:** **retired 2026-10-20** (`72ea7666` on `fix/retire-qsa-tail`; `ee13bbea` drops its
+  entry from the correctness table on `fix/rocm-import-guards`). The C++ fix is applied (R-005,
+  R-018). On the installed extension rebuilt from `develop` `ea8ae09e` (sha256 `ba4be63f…`),
+  `qsa_select_check.py` on Qwen3.8-Flash-Next `-mcl 40` passed with `EXL3_ROCM_QSA_TAIL=0` and with
+  it on: 3468 sparse steps each, every selection inside the context.
 
 ### L-009 Generation failures reported to the client
 - **Problem:** a job whose generation raised escaped the stream generator: uvicorn printed an ASGI
@@ -237,9 +238,32 @@ notes).
 ### L-016 Work that is not on `develop`
 - `feat/hwlog` (`32f79e90`, "rocm_tools: hwlog.sh, sensor and board-alarm log") and doc commit
   `fda912d1` were merged into `develop` on 2026-10-11 and dropped by a reset to `origin/develop` on
-  2026-10-12 at the maintainer's request. Reachable only from the reflog until it expires.
+  2026-10-12 at the maintainer's request. Since 2026-10-20 they are kept as the annotated tags
+  `archive/feat-hwlog` and `archive/feat-hwlog-docs` (pushed to `origin`).
 - `backup/feat-exl3-server-webui-2026-10-05`: pre-rewrite version of `feat/exl3-server-webui`;
   8 of 10 commits are patch-equivalent to `develop`, the other two were split or moved
   (`251d2b30` → `51d34efb`/`69cf6763`/`a719b6d3`/`06266e15`; `7b4422c5` → `e1b27000` +
   `fix/rocm-hip-graphs-default`). Nothing found missing.
 - `upstream/rdna4` `b5151ad0` (CarouselAether, gfx12 WMMA) is not merged anywhere (C-010).
+
+### L-017 Portable minimum gate (`bench/gate_min.sh`)
+- **Problem:** `run_gates.sh`, `regress.sh` and the WMMA gate source the original maintainer's
+  `exlproject/` and build for gfx1151, so no gate ran here (R-016, PLAN F0.4).
+- **Solution:** `bench/gate_min.sh` runs TESTING tiers 1–4 with nothing machine-specific: repo and
+  Python discovered, arch from `rocminfo`, models as `-m`. Tests run from a scratch copy
+  (`cuda:N` → `cuda:0`, FakeSTC fixes), one pytest module per process with a timeout; a known
+  flake counts only if it passes when rerun alone; the two GDN 2047/2049 history cases are
+  deselected (OOM in `assert_close`). Logs: `env.txt`, one per step, `summary.txt`.
+- **Commits:** `8c9e7f52`, `fb432890` on `feat/gate-min`.
+- **Validation:** **Validated** on `develop` `badb6d34`: reproduces the 2026-10-17 per-module counts
+  (TESTING "Results of 2026-10-20").
+- **Limits:** no WMMA golden comparison and no `mgemv_check` (F6.2, DS4 model).
+
+### L-018 WebUI browser test: API-key step raced the mock
+- **Problem:** `tests/browser.mjs` failed at "API key entry and authenticated generation" on every
+  Brave run and on 1 in 4 Chromium runs: the last logged chat request was the previous step's.
+- **Cause:** the test asserted on the mock's request log as soon as Regenerate was visible, before
+  the authenticated request was logged.
+- **Solution:** poll for it (`expect.poll`, as elsewhere in the test).
+- **Commits:** `8f71428c` on `fix/webui-browser-auth-race` (based on `feat/exl3-server-webui`).
+- **Validation:** **Validated**: 6/6 Brave runs and `gate_min.sh --tiers 1 --browser` pass.

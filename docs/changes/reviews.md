@@ -47,7 +47,9 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
 | R-012 | **Fixed**, except `/props` exposure | `508f3754` | **Validated**: `tests/test_rocm_import_guards_.py` |
 | R-017 | **Fixed** | `4bee744c` (fix/hipcc-probe-lds) | script check |
 | R-018 | **Fixed** | `f2160633` | see R-018 |
-| R-007, R-014, R-015, R-016 | Open | PLAN F7.2, F1.4, F1.1 tests, F6 | — |
+| R-014 | **Closed, not affected** (2026-10-20) | — (hint as optimization: PLAN F7.8) | **Validated**: absorb variants against fp32 on gfx1100 / Triton 3.8 (see R-014) |
+| R-016 | **Partly fixed** (2026-10-20) | `bench/gate_min.sh` (L-017) | **Validated**: reproduces the 2026-10-17 counts; WMMA golden still open (F6.2) |
+| R-007, R-015 | Open | PLAN F7.2, F1.1 tests | — |
 | R-013 | Open; narrowed | — | see R-013 |
 
 ## Findings
@@ -141,7 +143,7 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
   - `03d00429` + `74d48b7a`. Both apply cleanly and verbatim, because
     `libtorch/attention.cpp` and `libtorch/mla_attention.cpp` are compiled as-is on ROCm.
   - **Plus `ef55f38b`**, which fixes a workspace regression introduced by `74d48b7a`.
-  - Then retire `EXL3_ROCM_QSA_TAIL`.
+  - Then retire `EXL3_ROCM_QSA_TAIL` (done 2026-10-20, `72ea7666`).
 - **Evidence:**
   - **Upstream-confirmed.**
   - Static analysis only: not validated end-to-end on a quantized sparse-MLA model.
@@ -254,7 +256,8 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
 - **Problem:** `exllamav3/__init__.py` calls `_apply_rocm_patches()` and discards the returned
   list, which includes the `!! FAILED …` lines. A failed correctness patch is then silent unless
   the host prints `describe()`.
-  - Correctness patches include `QSA_TAIL`, `SMEM_LIMIT`, `MLA_LDS_FIT` and the bszN reroute.
+  - Correctness patches include `SMEM_LIMIT`, `MLA_LDS_FIT` and the bszN reroute (`QSA_TAIL`
+    until its retirement on 2026-10-20).
 - **Planned policy:**
   - Always warn.
   - Make a failure fatal only for correctness patches (column C in
@@ -319,8 +322,8 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
     build differing only in that line).
   - Decode/prefill speed: see the A/B in `docs/fork/TESTING.md`.
 - **Consequence:** the rocm_py `EXL3_ROCM_QSA_TAIL` patch is now redundant with the C++ fix. It
-  stays on as a safety net for Python trees run against an extension built before these commits.
-  It is retired once the installed extension is rebuilt (PLAN F1.3).
+  stayed on as a safety net until the installed extension was rebuilt; it was retired on
+  2026-10-20 (`72ea7666`) after `qsa_select_check.py` passed with it off and on (PLAN F1.3).
 
 ### R-014 The MLA absorb pointer hint may be incomplete on gfx1100 (Hypothesis)
 
@@ -341,6 +344,20 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
   - CarouselAether validated Triton 3.8 on gfx1151.
 - **Planned approach:** triage `6b3d0fe8` (it touches `bc_attn.py` and `bc_mla.py`) and check
   numerically on gfx1100.
+- **Result (2026-10-20): not affected.** The three compiles, run 20 times each against an fp32
+  reference on gfx1100 with Triton 3.8.0:
+
+  | Shape | Variant | LDS | Spills | max abs error |
+  |---|---|---|---|---|
+  | GLM-5.3 (H 64, NoPE 256, D_c 512), BLOCK_M 16 / 64 | bare | 64 KB | 204 / 321 | 1.20e-4 / 1.21e-4 |
+  | same | div16 | 32 KB | 41 / 81 | same |
+  | same | div16 + `pointer_range_32` | 32 KB | 41 / 81 | same |
+  | Mistral-Small-4 (H 32, NoPE 64, D_c 256) | all three | 16 / 8 KB | 0 | 6.0e-5 |
+
+  No non-finite values. The miscompile is specific to Triton 3.7.1. `6b3d0fe8` cannot be
+  cherry-picked as is: its `pointer_range_32` parameter comes from `f8807350`, turboderp's native
+  ROCm backend (ADR-008). The lower LDS and spill count of the hinted compile is PLAN F7.8.
+  Script and log: `absorb_triage_dce1885c.log` in the log folder.
 
 ### R-015 CPU MoE host affinity is per-process and never restored (Low)
 
@@ -361,6 +378,10 @@ The 2026-10-16 run excluded the same ten modules that `bench/run_gates.sh` exclu
 
 The `wmma_gate` build is hard-coded to `gfx1151` and to CarouselAether's SDK path, so the WMMA
 golden comparison has never been run on gfx1100.
+
+**Status (2026-10-20): partly fixed.** `bench/gate_min.sh` (L-017) runs tiers 1–4, including the two
+scripts and the Windows-simulation module in its own process. `mgemv_check` (needs DS4) and the
+WMMA golden comparison (F6.2) remain.
 
 ### R-017 `hipcc_probe.sh` does not mirror the build's LDS budget (Low; tooling)
 - **Problem:** the probe says it "mirrors setup.py's GPU_ARCH_SMEM table". That is no longer true:

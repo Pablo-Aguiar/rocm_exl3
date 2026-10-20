@@ -46,7 +46,7 @@ Exception (verbatim backports): a fix taken from turboderp is applied with `git 
   - `fix/server-generation-errors`: generation failures reach the client as an error event / 500 (server and WebUI).
   - `fix/server-moe-cpu-pin`: by default the server pins CPU MoE workers (`EXL3_MOE_CPU_PIN=1`) and, without `-mct`, runs one worker per physical core with the host on their SMT siblings. Both were measured faster here; the reserved host core cost 13-23% of prefill.
   - `fix/draft-confidence-nonfinite`: a NaN draft score (MTP drafter) cuts the draft window and is logged instead of failing the generator.
-  - `fix/rocm-qsa-stale-scores`: `rocm_py` clears the stale QSA score tail (`EXL3_ROCM_QSA_TAIL`), plus `rocm_tools/qsa_select_check.py`. To be retired after turboderp `03d00429`+`74d48b7a`+`ef55f38b` (PLAN F1.3).
+  - `fix/rocm-qsa-stale-scores`: `rocm_py` clears the stale QSA score tail (`EXL3_ROCM_QSA_TAIL`), plus `rocm_tools/qsa_select_check.py`. The patch was retired by `fix/retire-qsa-tail` on 2026-10-20; the tool stays.
   - `fix/stream-tool-calls`, `feat/webui-autostart`, `feat/webui-image-storage`: server/WebUI follow-ups to `feat/exl3-server-webui`.
   - `fix/local-paths`: paths after the 2026-10-08 reformat.
   - `docs/claude-md-backports`: this file's updates; `docs/fork-consolidation`: the `docs/` tree.
@@ -58,6 +58,12 @@ Exception (verbatim backports): a fix taken from turboderp is applied with `git 
     - `fix/hipcc-probe-lds`.
     - `fix/server-dry-robustness`, based on `fix/server-generation-errors`.
     - `docs/2026-10-17-fixes`.
+  - 2026-10-20:
+    - `fix/retire-qsa-tail`, based on `fix/rocm-qsa-stale-scores`: removes the `EXL3_ROCM_QSA_TAIL` patch (plus `ee13bbea` on `fix/rocm-import-guards`, its correctness-table entry).
+    - `feat/gate-min`: `bench/gate_min.sh`, the portable minimum gate (PLAN F0.4).
+    - `fix/webui-browser-auth-race`, based on `feat/exl3-server-webui`: `browser.mjs` waits for the authenticated request.
+    - `docs/2026-10-20-qsa-gate`, based on `docs/2026-10-17-fixes`.
+  - Tags `archive/feat-hwlog` and `archive/feat-hwlog-docs` keep the dropped hwlog commits (L-016).
   - Test against an isolated build (`python setup.py build_ext --build-temp build/iso-temp-X --build-lib build/iso-X`, then `PYTHONPATH=$PWD/build/iso-X`) so that the installed extension the server uses stays untouched.
 - `develop`: `main` plus a `merge --no-ff` of every topic branch. It is what gets built and run; never commit to it directly.
 - New work: `git switch -c feat/<subject> main` (or `fix/`), one commit per logical change with tests passing, then merge into `develop`. After `main` moves, rebase unpublished topic branches onto it (or merge `main` into published ones) and rebuild `develop`.
@@ -87,7 +93,7 @@ python rocm_tools/exl3_server/test_reasoning.py
 python rocm_tools/exl3_server/test_messages.py
 node --test rocm_tools/exl3_webui/tests/server.test.mjs rocm_tools/exl3_webui/tests/tools.test.mjs
 node --test --test-name-pattern '<regex>' rocm_tools/exl3_webui/tests/tools.test.mjs   # single test
-EXL3_TEST_CHROMIUM=/usr/bin/google-chrome-stable node rocm_tools/exl3_webui/tests/browser.mjs  # use system Chrome
+EXL3_TEST_CHROMIUM=~/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome node rocm_tools/exl3_webui/tests/browser.mjs  # no system Chrome here; Brave is not supported
 ```
 
 **Library and kernels (`tests/`):**
@@ -103,7 +109,7 @@ EXL3_TEST_CHROMIUM=/usr/bin/google-chrome-stable node rocm_tools/exl3_webui/test
 - Greedy decoding is not run-to-run deterministic on this port (split-K atomics). Don't compare outputs as strings.
 - Decode timing has ~5% run-to-run noise. Repeat measurements before trusting a gain under 5%.
 
-`bench/regress.sh` and `bench/run_gates.sh` source the upstream maintainer's `exlproject/` folder (`/home/carousel/Desktop/exlproject`: thermal guard, env, references), and so do `bench/run_ppl.sh`, `bench/run_counters.sh`, `bench/regress.py` and `bench/regress_ref/ref.json`. That folder doesn't exist on this machine, so those scripts won't run here unmodified. Every non-portable tool is listed in `docs/fork/TOOLS.md`; a portable minimum gate is PLAN F0. `bench/REGRESS.md` documents the tolerances.
+`bench/regress.sh` and `bench/run_gates.sh` source the upstream maintainer's `exlproject/` folder (`/home/carousel/Desktop/exlproject`: thermal guard, env, references), and so do `bench/run_ppl.sh`, `bench/run_counters.sh`, `bench/regress.py` and `bench/regress_ref/ref.json`. That folder doesn't exist on this machine, so those scripts won't run here unmodified. Every non-portable tool is listed in `docs/fork/TOOLS.md`. The portable minimum gate is `bench/gate_min.sh` (TESTING tiers 1-4, one pytest module per process; `--tiers`, `-o logdir`, `-m model`; `PYTHONPATH=build/iso-X` gates an isolated build). `bench/REGRESS.md` documents the tolerances.
 
 ## Running
 

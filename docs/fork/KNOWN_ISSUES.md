@@ -56,8 +56,10 @@ installed earlier keeps the old kernels until it is rebuilt with `rocm_tools/bui
   symbols.
 - **Memory access fault at address `0x1000` in long sessions:** make sure HIP graphs are off. The
   server logs "HIP graphs off" at startup.
-- **Faults within minutes of serving a QSA model:** check that `EXL3_ROCM_QSA_TAIL` is not set to
-  `0`.
+- **Faults within minutes of serving a QSA model:** check that the installed extension includes
+  the C++ top-k bound (built from `develop` at or after `ea8ae09e`); run
+  `rocm_tools/qsa_select_check.py`. The Python safety net (`EXL3_ROCM_QSA_TAIL`) was retired on
+  2026-10-20.
 - **A fault right after starting a server while the previous one is still exiting** was seen
   once. Wait for the old process to end.
 
