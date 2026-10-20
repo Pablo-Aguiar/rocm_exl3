@@ -160,7 +160,6 @@ _CORRECTNESS_PATCHES = {
     "arch_list": None,
     "triton hsaco alias": None,
     "smem budget patch": "EXL3_ROCM_SMEM_LIMIT=0",
-    "QSA score tail patch": "EXL3_ROCM_QSA_TAIL=0",
     "MLA LDS fit patch": "EXL3_ROCM_MLA_LDS_FIT=0",
     "MLA absorb div16 patch": "EXL3_ROCM_MLA_ABSORB_DIV16=0",
     "MoE bszN patch": "EXL3_ROCM_MOE_BSZN=1",
