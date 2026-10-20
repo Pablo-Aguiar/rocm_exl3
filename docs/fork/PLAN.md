@@ -2,7 +2,7 @@
 
 **Status:** adopted 2026-10-17. This plan supersedes the 2026-10-16 implementation plan
 (`PLANO_IMPLEMENTACAO.md`, kept outside the repository) and every earlier plan as the reference
-for next steps. Nothing in it is implemented yet.
+for next steps. Progress is tracked in the table below.
 
 **Baseline:** `develop` `485be61a`, or this documentation merged on top of it. Upstream state at
 planning time:
@@ -31,16 +31,17 @@ Item kinds:
 
 ## Progress
 
-| Phase | State (2026-10-17) |
+| Phase | State (2026-10-20) |
 |---|---|
-| F0 | Baseline recorded (`~/Documents/rocm_exl3-work-2026-10-17/baseline.txt`). Per-module suite runner used, but not yet committed as a portable gate. Push and the `feat/hwlog` tag await the maintainer. |
-| F1.1–F1.3 | **Done**, plus R-018 (`96838c94` + `Graph::disabled`), which F1.3 needed. QSA_TAIL is kept until the installed extension is rebuilt. |
-| F1.4 (`6b3d0fe8`), F1.5, F1.6 | Open |
+| F0 | **Done** (2026-10-20). Baseline recorded (`baseline.txt` in the log folder). `develop` and the topic branches pushed to `origin`; the dropped hwlog commits kept as tags `archive/feat-hwlog` and `archive/feat-hwlog-docs`. Portable gate `bench/gate_min.sh` (L-017): on `develop` it reproduces the 2026-10-17 per-module counts. |
+| F1.1–F1.3 | **Done**, plus R-018 (`96838c94` + `Graph::disabled`), which F1.3 needed. Installed extension rebuilt from `develop` on 2026-10-20; QSA_TAIL **retired** (`72ea7666`) after `qsa_select_check.py` passed with it off and on. |
+| F1.4 | **Closed, not affected** (2026-10-20): on Triton 3.8 / gfx1100 the bare, div16 and div16 + `pointer_range_32` absorb compiles are all exact (R-014). The hint's LDS/spill reduction moved to F7.8. `6b3d0fe8` is not cherry-picked: it needs `f8807350` (turboderp's native ROCm backend). |
+| F1.5, F1.6 | Open |
 | F2 | **Done** |
 | F3 | **Done**. A DRY + image request against a live `-vision` server is still to be run. |
 | F4 | **Done**, except the patch status in `/props` |
 | F5 | Open |
-| F6 | R-017 done. Allocator lead: `test_ext_norm_.py` reproduces R-013 in 2 s. The rest is open. |
+| F6 | R-017 done. Allocator lead: `test_ext_norm_.py` reproduces R-013 in 2 s. The rest is open (WMMA golden on gfx1100, DSv4 state test, allocator, CI). |
 | F7–F9 | Open |
 
 ## Order and dependencies
@@ -236,6 +237,7 @@ If an item fails these, record it as tried, with the numbers, and keep the basel
 | F7.4 | turboderp CPU MoE series after v1.6.1 (`5aaf6579`, `21cfd60f`, `f50a86df`, `e4a928f9`, `82cebdf1`, `752ad63f`, `72534307`, `345eca1c`, `f35b51cc`, `2e375998`/`cc2ebee1`/`145b2cac`/`77ddae2b`/`c1214ed5`) | Several touch `cpu/moe_handoff.cu`, which is replaced here, so the sibling needs work. Benchmark on the i9-9980XE. |
 | F7.5 | `b28e19da` (pinning on by default on Linux) | Then decide whether the server override (L-010) is still needed |
 | F7.6 | `0f8cf2c3` (K=2 dense quantizer in 64 KB) | Quantization speed only; dense specialisations are disabled in `quantize_rdna.hip` |
+| F7.8 | `_mla_absorb_kernel` pointer hint on Triton ≥ 3.8 | R-014 triage: the unhinted compile (what runs on Triton 3.8, C-028 inert) uses 64 KB LDS and 204–321 spills at GLM-5.3 shapes; div16 gives 32 KB and 41–81, same error. Extend C-028 to all Triton versions if an MLA A/B (GLM-5.3, Mistral-Small-4) shows a gain. |
 | F7.7 | Leads inherited from layer A | Not re-measured on gfx1100: DS4 `dsv4_attn.cpp` launch count; QC-pool spills in the DSA kernels; K2 decode VALU; hc_apply fold into GatedResidual; GDN launch fusion; fla `recompute_w_u_fwd_kernel` spills; `_mla_decode_split_kernel` scratch. See RDNA_NOTES. |
 
 ## F8 Investigations (INV), may run in parallel once F0 is done

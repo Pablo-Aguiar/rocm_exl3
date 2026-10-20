@@ -24,6 +24,7 @@ Checked on 2026-10-17. These are facts about the scripts; none of them has been 
 
 | Script | Assumption | Effect here |
 |---|---|---|
+| `bench/gate_min.sh` | none: repo, Python and arch discovered; models as `-m` | Runs (PLAN F0.4); replaces `run_gates.sh` here for tiers 1–4 |
 | `bench/run_gates.sh` | `ROOT=/home/carousel/Desktop/exlproject`; sources `benv.sh`; `thermal_guard.py`; DS4 at `~/models/...`; WMMA gate built with `GPU_ARCH=gfx1151` and `.venv10/.../_rocm_sdk_devel` | Does not run |
 | `bench/regress.sh`, `regress.py`, `regress_ref/ref.json` | `exlproject/` paths (~60 in `ref.json`), 112 GB systemd scope, CPU-boost sysfs control, references recorded on gfx1151 | Does not run; references not comparable |
 | `bench/run_ppl.sh`, `run_counters.sh` | `exlproject/`, a writable `power_dpm_force_performance_level` | Does not run |

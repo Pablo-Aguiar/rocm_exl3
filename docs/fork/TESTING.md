@@ -188,6 +188,27 @@ All differences are within ±0.2%.
   the `Graph::disabled` path runs MoE BC sites with `graph == nullptr`.
 - pp512 spreads are 8–17% on both builds, which is not a comparison.
 
+## Results of 2026-10-20 (installed rebuild, QSA_TAIL retired, portable gate)
+
+The installed extension was rebuilt from `develop` `ea8ae09e` (sha256 `ba4be63f…`, identical
+when rebuilt again at `badb6d34`). Logs are in `rocm_exl3-work-2026-10-17/` (untracked, at the checkout root).
+
+- `qsa_select_check.py`, Qwen3.8-Flash-Next `-mcl 40`: PASS with `EXL3_ROCM_QSA_TAIL=0` and with it
+  on, 3468 sparse steps each. The patch was then retired (L-008).
+- `bench/gate_min.sh --browser` on `develop` `badb6d34` (installed package, QSA_TAIL removed):
+  - tier 1: server 10 + 6 + 13 + 8 + 17, WebUI node 25;
+  - tier 2: `hipcc_probe.sh --all` 134/134 for gfx1100, `gen_det_siblings --check` ok;
+  - tier 3: every module matches the 2026-10-17 per-module counts. `test_ext_norm_.py` failed its
+    known R-013 case and passed it alone; `test_dflash2.py` passed;
+  - tier 4: both scripts ALL PASS.
+- `browser.mjs` failed its API-key step on every Brave run and 1 in 4 Chromium runs (a race in the
+  test, L-018). With the fix, 6/6 Brave runs pass, and `gate_min.sh --tiers 1 --browser` passes
+  on `develop` `d866741e`. Brave is the only Chromium browser installed here; the gate uses
+  Playwright's own Chromium (`~/.cache/ms-playwright/chromium-*`) instead.
+- R-014 triage (`_mla_absorb_kernel`, Triton 3.8.0): bare, div16 and div16 + `pointer_range_32`
+  compiles all within 1.2e-4 of fp32 at GLM-5.3 shapes and 6.1e-5 at Mistral-Small-4 shapes, no
+  non-finite value in 20 launches each.
+
 ## Gates that exist but cannot run here unmodified
 
 - `bench/run_gates.sh` sources `/home/carousel/Desktop/exlproject/benv.sh`. Its WMMA gate step
@@ -198,8 +219,12 @@ All differences are within ±0.2%.
   - CPU-boost sysfs control;
   - references.
 
-A portable minimum gate is PLAN F0. It covers tiers 1–4, plus the WMMA golden comparison once the
-golden file is confirmed valid for gfx1100.
+The portable minimum gate is `bench/gate_min.sh` (PLAN F0.4, L-017). It covers tiers 1–4 as
+described in "Running the pytest suite on one GPU": repo, Python and arch discovered, one pytest
+module per process with a timeout, known flakes accepted only if they pass alone, and
+`env.txt`/`summary.txt` written to `build/gate/<commit>` (or `-o DIR`). `--tiers 13` selects
+tiers, `--browser` adds `browser.mjs`, `-m DIR` adds a `gen_smoke.py` run per model, and
+`PYTHONPATH=build/iso-X` gates an isolated build. The WMMA golden comparison is still F6.2.
 
 ## Recording results
 

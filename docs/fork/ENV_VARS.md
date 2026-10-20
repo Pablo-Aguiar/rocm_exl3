@@ -36,7 +36,7 @@ switch. Each patch is described in [PATCHES.md](PATCHES.md).
 |---|---|---|---|
 | `EXL3_ROCM_PATCH` | 1 | `0` skips every `rocm_py` patch | global |
 | `EXL3_ROCM_STRICT` | 0 | `1` makes any `rocm_py` patch that fails to apply fatal at import. Correctness patches are always fatal, and the error names the switch that skips each one. | global |
-| `EXL3_ROCM_QSA_TAIL` | 1 | Clear the stale QSA score tail before eager BC steps (L-008). Redundant with the C++ bound since 2026-10-17, but keep it on with an extension built before `f2160633`. | correctness |
+| `EXL3_ROCM_QSA_TAIL` | — | **Retired 2026-10-20** (`72ea7666`): the C++ bound covers it (L-008, R-005). The variable is no longer read. | — |
 | `EXL3_ROCM_MLA_ABSORB_DIV16` | 1 | 16-byte pointer hint for the MLA absorb kernel on Triton < 3.8 (C-028) | correctness |
 | `EXL3_ROCM_PREFILL_SPLITS` | 1 | Prefill kv splits from the real kv length (C-030) | perf |
 | `EXL3_ROCM_PREFILL_SPLIT_KV` | 4096 | Kv tokens per split program | perf |

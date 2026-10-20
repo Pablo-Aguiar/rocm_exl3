@@ -26,7 +26,7 @@ import / load. Graph-captured kernels bake the switches in at capture time.
 
 This table covers the kernel and performance switches. The patch-level `rocm_py` switches
 that are missing here, and the build, server, tool and test variables, are listed in
-`docs/fork/ENV_VARS.md`. Missing `rocm_py` switches include `EXL3_ROCM_PATCH`, `_QSA_TAIL`,
+`docs/fork/ENV_VARS.md`. Missing `rocm_py` switches include `EXL3_ROCM_PATCH`,
 `_MLA_ABSORB_DIV16`, `_PREFILL_SPLITS`, `_KV_UPDATE_ROWS` and the bisect handles. Each patch
 is classified as correctness or performance in `docs/fork/PATCHES.md`.
 
@@ -764,7 +764,7 @@ Update 2026-10-17: confirmed for `mla_attention.cpp`, both pooled and unpooled
 wrong: the scoring kernel retires tiles past `t_scan` without writing. turboderp fixed both
 paths in C++: `03d00429` (QSA, #494), `74d48b7a` (MLA), and `ef55f38b` (the workspace
 regression introduced by `74d48b7a`). All three are compiled as-is on ROCm, so they are
-verbatim cherry-picks, and `EXL3_ROCM_QSA_TAIL` retires once they are validated (PLAN F1.3).
+verbatim cherry-picks; `EXL3_ROCM_QSA_TAIL` was retired once they were validated (2026-10-20).
 `dsv4_attn.cpp` is still unaudited.
 
 ## HIP graphs

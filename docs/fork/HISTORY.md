@@ -162,6 +162,17 @@ and is readable with `git show 847eab47^:rocm_tools/ROCM_PORT_MAP.md`.
 - **Process:** all testing used isolated extension builds under `build/iso-*`, so the installed
   extension the maintainer serves with stayed untouched.
 
+## Phase B5 (2026-10-20): plan F0 closed, QSA_TAIL retired
+
+- `develop` and the 2026-10-17 topic branches pushed to `origin` (with the maintainer's approval);
+  the dropped hwlog commits kept as tags `archive/feat-hwlog` and `archive/feat-hwlog-docs`.
+- The installed extension was rebuilt from `develop` for the first time since 2026-10-12, so the
+  served build now has the 2026-10-17 fixes.
+- `EXL3_ROCM_QSA_TAIL` retired after the model-level check passed with it off and on (L-008).
+- `bench/gate_min.sh`, the first gate that runs on this machine (L-017); a race in the WebUI
+  browser test fixed along the way (L-018).
+- R-014 triaged: not affected on Triton 3.8; the hint became an optimization candidate (F7.8).
+
 ## Gaps in the record
 
 - **The full engineering diary of layer A** (`RESULTS.md`, `PROFILE.md`,
