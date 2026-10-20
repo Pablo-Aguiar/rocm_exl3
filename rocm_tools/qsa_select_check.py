@@ -9,11 +9,11 @@ exits non-zero on the first violation, before that gather can fault the device.
 
 The load is the trigger from the field (CarouselAether issue #7): decode a long prompt, then a
 shorter, unrelated one, so the shared score buffer holds a longer context's scores past the
-new t_scan. Without the rocm_py EXL3_ROCM_QSA_TAIL patch it fails on the first short prompt;
-with it, every step must pass.
+new t_scan. An extension without turboderp's C++ top-k bound (03d00429 + 74d48b7a + ef55f38b)
+fails on the first short prompt; the rocm_py EXL3_ROCM_QSA_TAIL patch covered that until
+2026-10-20 and is retired. On a current build every step must pass.
 
     rocm_tools/qsa_select_check.py -m <model> -cs 16384 [model_init flags, e.g. -mcl 39 -cq 8,8]
-    EXL3_ROCM_QSA_TAIL=0 rocm_tools/qsa_select_check.py ...    # must FAIL (shows the bug)
 
 Exits via os._exit(): processes that load a model segfault in native teardown after all work
 completes (see RDNA_NOTES.md).
