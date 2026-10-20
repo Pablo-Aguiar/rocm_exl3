@@ -747,11 +747,12 @@ the row, i.e. garbage pages. Measured: the first request after warmup (2415 toke
 Selections inside the context were also wrong, since another conversation's scores chose
 the blocks. That degraded attention silently in every QSA model served without graphs.
 
-**Fix** (`EXL3_ROCM_QSA_TAIL`, rocm_py; upstream C++ untouched): track, per score
-backing, the first column that can hold no finite score. Before each eager sparse step,
-fill `[t_scan, high)` with `-inf` when the context shrank. Growing contexts never fill;
-a shrink costs one fill per backing. Proof tool: `rocm_tools/qsa_select_check.py`
-(fails with `EXL3_ROCM_QSA_TAIL=0`, passes with it).
+**Fix** (2026-10-06 to 2026-10-20: `EXL3_ROCM_QSA_TAIL`, rocm_py; upstream C++ untouched):
+track, per score backing, the first column that can hold no finite score. Before each eager
+sparse step, fill `[t_scan, high)` with `-inf` when the context shrank. **Retired** on
+2026-10-20: turboderp's C++ bound (`03d00429` + `74d48b7a` + `ef55f38b`, with `96838c94` and
+`graph_rdna.hip`'s `Graph::disabled`) covers it. Proof tool: `rocm_tools/qsa_select_check.py`
+(failed on builds without the C++ bound unless the patch was on; passes on current builds).
 
 Graphs on are exposed too: each slot's first, eager run scans the full width. The same
 full-width top-k pattern appears in `mla_attention.cpp` / `dsv4_attn.cpp` at the
@@ -993,7 +994,7 @@ Under `rocm_tools/` (build scripts write to `/tmp` or `$OUT_DIR`). One row per t
 | `bench_dsa_decode.py` | DSA decode split + combine: fp64 check, graph-replay us, spills; `--sweep-old/--sweep-new` |
 | `bench_dsa_prefill.py` | DSA one-shot prefill kernel: timing and sweeps |
 | `decode_agree.py` | greedy-agreement A/B of two builds / switches (prefix match, KL, top-10) |
-| `qsa_select_check.py` | QSA sparse decode: every selected block inside the context, long -> short prompts (fails with `EXL3_ROCM_QSA_TAIL=0`) |
+| `qsa_select_check.py` | QSA sparse decode: every selected block inside the context, long -> short prompts (fails on builds without the C++ top-k bound) |
 | `wmma_gemm_check.py` | WMMA GEMM backend correctness (pinned configs, partial tiles, strides, replay) |
 | `bench_wmma_gemm.py` | WMMA GEMM backend vs hipBLAS |
 | `tune_wmma_gemm.py`, `gen_wmma_gemm_table.py` | WMMA GEMM tuning and table generation (`--tune`, `--check`) |
