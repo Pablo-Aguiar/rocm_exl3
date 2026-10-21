@@ -342,7 +342,9 @@ notes).
 - **Solution:** after warmup the server prints the driver-free VRAM per GPU, warns below 256 MiB
   (`EXL3_SERVER_MIN_FREE_VRAM_MB`, 0 disables), and refuses to start when expandable segments are
   on under ROCm.
-- **Commits:** `4d15640d` on `fix/server-vram-headroom` (based on `feat/exl3-server-webui`).
+- **Commits:** `4d15640d` and `f64715b3` (review fixes: only the GPUs in use, the allocator
+  setting read directly, the variable validated before the load, the `-no_warmup` label) on
+  `fix/server-vram-headroom` (based on `feat/exl3-server-webui`).
 - **Validation:** **Validated**: `rocm_tools/exl3_server/test_headroom.py` (8 cases; the old code
   lacks the check); the garbage config is refused at startup (135 MiB free), the served config
   starts with 1187 MiB free.
