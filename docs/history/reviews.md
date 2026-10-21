@@ -6,7 +6,7 @@ goes. The findings themselves are change records R-001…R-017 in
 [../fork/PLAN.md](../fork/PLAN.md).
 
 The original artefacts are kept outside the repository, on the maintainer's machine, in
-`~/Documents/rocm_exl3-review-2026-10-16/`. They are written in Portuguese and include local
+the review folder `rocm_exl3-review-2026-10-16/`. They are written in Portuguese and include local
 paths, which is why the repository does not copy them (ADR-013). What follows lists them so
 that the evidence can be found.
 

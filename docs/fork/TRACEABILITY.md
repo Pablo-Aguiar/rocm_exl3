@@ -74,6 +74,7 @@ Experimental, **?** = Unknown.
 | L-015 | Docs out of date after reformat | — | CLAUDE.md, paths, BACKPORTS docs | see record | — | A | — |
 | L-017 | No gate runs on this machine | `run_gates.sh` tied to exlproject/gfx1151 | `bench/gate_min.sh` | `8c9e7f52` `fb432890` | reproduces 2026-10-17 counts | A | V |
 | L-018 | WebUI browser test fails (Brave always, Chromium 1/4) | asserted before the request was logged | poll for it | `8f71428c` | 6/6 Brave runs | A | V |
+| L-024 | Personal data and workstation paths in tracked files and commit metadata | docs, examples and defaults written for one machine; personal git e-mail | placeholders, `LLAMA_CPP_DIR`, gitignored `CLAUDE.local.md`, CI `check_private_info.py`, noreply e-mail for new commits; history rewrite prepared, pending | `0dfb0651` `1b66efaa` `87e21b07` `4061d3f7` `e401cb96` `d4b6e3ba` | check clean on `develop`; `--self-test` 13 cases | A | V |
 | L-016 | — | — | hwlog dropped; backup branch | `32f79e90` `fda912d1` | — | tags `archive/feat-hwlog`, `archive/feat-hwlog-docs` (2026-10-20) | — |
 
 ## Open findings

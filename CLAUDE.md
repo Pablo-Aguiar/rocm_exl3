@@ -17,9 +17,9 @@ A ROCm/RDNA fork of turboderp's ExLlamaV3 (tracking upstream **v1.5.3**; the for
 
 Keep `docs/changes/` and `docs/fork/TRACEABILITY.md` current with every change.
 
-The machine is a single AMD Radeon RX 7900 XT (gfx1100, 20 GB) using the ROCm 10 pip SDK in `.venv/` (Python 3.14, torch `+rocm10.0`, `hipcc` lives in `.venv/bin`).
+The reference test machine is a single AMD Radeon RX 7900 XT (gfx1100, 20 GB) using the ROCm 10 pip SDK in `.venv/` (Python 3.14, torch `+rocm10.0`, `hipcc` lives in `.venv/bin`).
 
-Machine-specific notes (where the models, the llama.cpp checkout and the work-log folders live) go in `CLAUDE.local.md` at the repo root, which is gitignored; nothing personal or machine-specific belongs in tracked files (`rocm_tools/check_private_info.py` runs in CI).
+Notes about one workstation (where the models, the llama.cpp checkout and the work-log folders live) go in `CLAUDE.local.md` at the repo root, which is gitignored. Tracked files carry no personal data and no paths specific to one workstation (`rocm_tools/check_private_info.py` runs in CI); the reference hardware above and generic tool locations are fine.
 
 ## The core constraint: the sibling rule
 
