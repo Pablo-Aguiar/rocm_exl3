@@ -63,6 +63,10 @@ Exception (verbatim backports): a fix taken from turboderp is applied with `git 
     - `feat/gate-min`: `bench/gate_min.sh`, the portable minimum gate (PLAN F0.4).
     - `fix/webui-browser-auth-race`, based on `feat/exl3-server-webui`: `browser.mjs` waits for the authenticated request.
     - `docs/2026-10-20-qsa-gate`, based on `docs/2026-10-17-fixes`.
+    - `fix/turboderp-backports-f15`, based on `fix/turboderp-backports-v163`: the PLAN F1.5 latent fixes and their tests.
+    - `fix/generator-sampling-containment`, based on `fix/turboderp-backports-f15`: one job's sampling failure is contained to it (PLAN F5).
+    - `feat/f6-test-infra`: WMMA golden verified on gfx1100, DSv4 compressor state test, `check_exclude_sync.py` and the no-GPU CI workflow (PLAN F6); `feat/gate-min` also gained the WMMA step.
+    - `docs/2026-10-20-f15-f16`, based on `docs/2026-10-20-qsa-gate`.
   - Tags `archive/feat-hwlog` and `archive/feat-hwlog-docs` keep the dropped hwlog commits (L-016).
   - Test against an isolated build (`python setup.py build_ext --build-temp build/iso-temp-X --build-lib build/iso-X`, then `PYTHONPATH=$PWD/build/iso-X`) so that the installed extension the server uses stays untouched.
 - `develop`: `main` plus a `merge --no-ff` of every topic branch. It is what gets built and run; never commit to it directly.

@@ -87,6 +87,60 @@ commit is a `git cherry-pick -x`. Upstream-owned files take the change verbatim;
 Local commits on the same branch: `f2160633` (graph_rdna marks a non-capturing graph disabled),
 `32a59e58` and `e278b1ea` (tests).
 
+## Applied on 2026-10-20 (PLAN F1.5)
+
+On branch `fix/turboderp-backports-f15`, which is based on `fix/turboderp-backports-v163`. Each
+commit is a `git cherry-pick -x`; every file involved is compiled or run as-is on ROCm, so no
+sibling changes. Upstream's tests live in its `tests/<subsystem>/` layout (09a15b54), which this
+tree does not have, so the cases that cover these fixes are carried as three fork tests:
+`tests/test_ext_latent_fixes_v163_.py` (kernels and the codebook marker),
+`tests/test_recurrent_state_allocation_.py` and `tests/test_recurrent_checkpoint_budget_.py`.
+
+| upstream | change | notes |
+|---|---|---|
+| `634a54ef` | DSA top-k: a row with exactly k finite scores on the split path (R <= 16, T >= 32768) is emitted in the single pass's order | clean |
+| `29f43faf` | Gumbel sample: no misaligned `half2` loads on odd-length rows; one Philox subsequence per (row, thread) | clean. Before it every row of a batch drew the same noise, so identical rows always sampled the same token. |
+| `2b5223fe` | repetition / presence / frequency penalty range covered one token fewer than `sustain + decay` | clean. With decay 0 the oldest token in range was skipped: `sustain_range = 1` penalised nothing. |
+| `f4cf98e7` | fractional trellis pack/unpack above 32 words per tile | clean. Not only an out-of-bounds read here: with the old kernels the K = 5.5 round trip (44 words) **hung the GPU** (GFX 100%, memory 1%) until the process was killed. K = 1.5 was fine. Conversion only: `quantize.py` calls `pack_trellis_frac`, and `unpack_trellis_frac` has no Python caller; decode uses the GEMM kernels. |
+| `3b1163dc` | `count_inf_nan`: empty input returns, dtype checked, launch error checked | clean |
+| `6a23fcd8` | quantizer: codebook selection by value everywhere (`quant_codebook`, `codebook_markers`) | clean. `{"mcg": False}` used to encode with mcg (key presence) and store no marker (value). |
+| `d7441d01` | loader: bf16 → fp16 into 2-byte-aligned device destinations | clean |
+| `22fb7b72` | GatedDeltaNet eager path: `beta_scale` after the sigmoid | clean; latent (every released model has `beta_scale = 1.0`), no test |
+| `2e70f3e5` | generator: hold text while it contains U+FFFD anywhere, repair held pieces at the end of a job | clean; the hold bound (`stop_string_max_length + 20`) is already in this tree, no test |
+| `c926de98` | `cuda_host.cpp`: consume the sticky error of every failed runtime call | conflict: `cuda_device_get_attribute`'s `USE_ROCM` branch is from turboderp's ROCm port (`f8807350`); kept this tree's call and added `consume_error`. TP/arena paths only. |
+| `b0c700ce` | recurrent state allocation rollback (#508) | conflict: `Generator.new_recurrent_state` / `PairedState` come from `7de419b7` (draft-model recurrent state), not in this tree. Kept the `cache.py` hunks (allocators return the slot when the state constructor raises) and the `job.py` hunk (the rewind path clears its reference before allocating the replacement, so a failed allocation no longer frees the old state twice). |
+| `09318079` | recurrent checkpoint cache skips a checkpoint larger than its whole budget | test-file conflict only. Before it, `-rcs` below one checkpoint (including `-rcs 0`) evicted every stored checkpoint and then raised `KeyError` from `popitem()` inside the generator. |
+
+Not applied:
+
+| upstream | why |
+|---|---|
+| `0f685aa9` | Both halves target code this tree does not have. The `v_split` fix is in `batched_scan_replay` (#506), which came with `3a8e2fb8`; this tree's Mamba2 launch already uses `blocks(bsz, num_v_heads, 1)`. The register-resident state slice fixes the per-token pool round trip `3a8e2fb8` introduced (#505); this tree's `scan_body` predates it. Revisit with F7 if `3a8e2fb8` is ever taken. |
+
+## F1.6: `cf15c604` (gfx1150 grid-barrier hang), not applied
+
+`cf15c604` clamps turboderp's ROCm GEMM autotune grid, which it sized as WGPs ×
+`cudaOccupancyMaxActiveBlocksPerMultiprocessor` (3 on gfx1150) under a spinning device barrier,
+to one block per WGP. The `coop_autotune.cu` half adds only `EXL3_DEBUG_AUTOTUNE` prints.
+
+This fork's GEMM sibling does not have that exposure:
+
+- `exl3_gemm_rdna.hip` sizes autotune candidates as `MIN(max_slices, num_sms)` with no occupancy
+  factor (`num_sms` is the WGP count, times `EXL3_RDNA_SMS_MULT`, default 1).
+- `exl3_mgemm` keeps `num_sms × concurrency <= total_sms` on both the fixed and the autotune path
+  (`coop_autotune.cu` enumerates `concurrency = total_sms / num_sms`).
+- Both launch with `cudaLaunchCooperativeKernel` and `grid.sync()`; the device-side
+  `group_barrier` is compiled only for `__CUDA_ARCH__ > 890`.
+- `exl3_kernel_map_rdna.hip` queries occupancy only to score shapes, not to size grids.
+
+So grids never exceed one block per WGP, which is the state `cf15c604` clamps to.
+
+The remaining analogue is the MoE kernel (`exl3_moe_rdna.hip`): a plain launch whose group
+barriers spin, sized `num_sms × moe_blocks_per_sm` where the latter is the occupancy query capped
+at 2. That is verified on gfx1100 (every MoE model served here) but would have the same failure
+on a part where the query over-reports; `EXL3_ROCM_MOE_BPS=1` forces one block per WGP. Recorded
+for gfx1150 in `docs/fork/OVERVIEW.md`.
+
 ## Not applied
 
 | reason | upstream commits |
@@ -127,6 +181,9 @@ Status 2026-10-17: everything in this table is applied except `6b3d0fe8` (see "A
 | `6b3d0fe8` | BC-MLA: absorb-kernel miscompile on gfx1100 (divisibility + `pointer_range_32`) | overlaps the fork's `EXL3_ROCM_MLA_ABSORB_DIV16`; verify numerically first; R-014 |
 
 ### Triage, then apply: latent fixes in code compiled as-is (PLAN F1.5)
+
+Status 2026-10-20: the first 13 rows are done; see "Applied on 2026-10-20". The rows from
+`8962e94a` on are still open.
 
 | upstream | change |
 |---|---|

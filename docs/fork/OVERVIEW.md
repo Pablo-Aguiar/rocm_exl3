@@ -44,7 +44,7 @@ Evidence labels are defined in [../changes/README.md](../changes/README.md).
 | gfx1100 (RX 7900 XT, 20 GB), ROCm 10 pip SDK, HIP 7.15, torch 2.15 nightly, Python 3.14, Linux | **Daily use by this fork** | Validated: server/WebUI suites, ~1000 pytest cases, CPU MoE half-rate checks (2026-10-16). Proven in serving: Qwen3.8-27B, Qwen3.8-Flash-Next (with `-mcl`, `-mtp`, `-vision`). |
 | gfx1151 (Strix Halo, Radeon 8060S), ROCm 7.2.4 and ROCm 10 wheels | Layer A's development platform | Reported: 879-test gates, PPL baselines, a regression suite, performance tables. Not re-run here. |
 | gfx1101, gfx1200, gfx1201 | Compile-only | Reported: `hipcc_probe --all` 134/134 (`dcc2f053`). RDNA4 runs MoE on the per-expert path (C-010). |
-| gfx1150 | Unknown | turboderp `cf15c604` reports grid-barrier hangs; not triaged here. |
+| gfx1150 | Unknown | turboderp `cf15c604` reports grid-barrier hangs in its own GEMM grid sizing. This fork's GEMM grids never exceed one block per WGP; the MoE kernel sizes its grid from the occupancy query (capped at 2 per WGP), so on a hang try `EXL3_ROCM_MOE_BPS=1` (UPSTREAM_BACKPORTS "F1.6"). |
 | Windows | Not validated | Arena tests simulate Windows only. |
 | Tensor parallelism | Not available on ROCm | `parallel/` is excluded from the build. |
 | CUDA | Builds upstream's code path untouched | Reported by layer A (source counts). Not exercised by this fork. |

@@ -75,8 +75,8 @@ python -c 'import exllamav3, exllamav3_ext; print(exllamav3.__file__, exllamav3_
 |---|---|---|
 | `test_dflash2.py::test_topk_cuda_matches_torch` | flaky in long runs, never alone | known (RDNA_NOTES) |
 | `test_mla_dsa.py::test_dsa_selection[300]` | flaky | known (RDNA_NOTES) |
-| `test_triton_paged_overflow.py` (two cases) | `empty_cache()` → `hipErrorInvalidValue` / `HIPCachingAllocator` assert after a long sequence; pass in a fresh process in both allocator modes | **R-013, cause unknown** |
-| `test_ext_norm_.py::test_rms_norm_rows_times_dim_beyond_int32` | failed once in the long run (message lost), passes alone | R-013 bucket |
+| `test_triton_paged_overflow.py` (two cases) | `empty_cache()` → `hipErrorInvalidValue` / `HIPCachingAllocator` assert after a long sequence; pass in a fresh process in both allocator modes | **R-013**: PyTorch expandable-segments bug (`.item()` then `empty_cache()`); passes with `EXL3_EXPANDABLE_SEGMENTS=0` |
+| `test_ext_norm_.py::test_rms_norm_rows_times_dim_beyond_int32` | fails whenever a 4096-wide case runs first in the same process (`hipErrorInvalidValue` in its final `empty_cache()`), passes alone | R-013; 3/3 pass with `EXL3_EXPANDABLE_SEGMENTS=0` |
 | `TypeError: incompatible function arguments` | upstream test staleness, not a port bug | known (RDNA_NOTES) |
 | Native teardown SIGSEGV after a model load | process exits after its work is done; tools use `os._exit` | known, harmless, not validated as clean unload |
 
@@ -224,7 +224,11 @@ described in "Running the pytest suite on one GPU": repo, Python and arch discov
 module per process with a timeout, known flakes accepted only if they pass alone, and
 `env.txt`/`summary.txt` written to `build/gate/<commit>` (or `-o DIR`). `--tiers 13` selects
 tiers, `--browser` adds `browser.mjs`, `-m DIR` adds a `gen_smoke.py` run per model, and
-`PYTHONPATH=build/iso-X` gates an isolated build. The WMMA golden comparison is still F6.2.
+`PYTHONPATH=build/iso-X` gates an isolated build (put the tree first as well,
+`PYTHONPATH=$PWD:$PWD/build/iso-X`, when its Python differs from the installed package). Tier 2
+also builds and runs the WMMA gate against `rocm_tools/wmma_gate.golden` (F6.2). Keep `TMPDIR`
+outside any git checkout: the WebUI `grep_search` test lists files with `git ls-files
+--exclude-standard`, so a temp dir inside an ignored path such as `build/` finds nothing.
 
 ## Recording results
 

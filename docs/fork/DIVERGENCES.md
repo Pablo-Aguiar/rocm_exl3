@@ -56,8 +56,10 @@ section 2.
 | `generator/draft_confidence.py` | Non-finite scores ignored and logged | L-004 |
 | `CLAUDE.md` (added) | Contributor and agent guide | L-015 |
 | `tests/test_draft_confidence_nonfinite.py` (added) | Test for L-004 | L-004 |
+| `generator/generator.py` | Per-job containment of sampling failures (`iterate_gen`) | L-020 |
+| `tests/test_sampling_error_class_.py` (added) | Test for L-020 | L-020 |
 
-### 2.3 Verbatim turboderp backports (49 commits; full list in `UPSTREAM_BACKPORTS.md`)
+### 2.3 Verbatim turboderp backports (60 commits; full list in `UPSTREAM_BACKPORTS.md`)
 
 Files:
 
@@ -77,7 +79,8 @@ Files:
   - `util/{device_copy,memory,rope}.py`
   - `doc/env_vars.md`
 - **C++/CUDA compiled as-is on ROCm:**
-  - `bindings.cpp`, `stloader.*`
+  - `bindings.cpp`, `stloader.*`, `stloader_cu.cu`, `cuda_host.cpp`, `dsa_topk.cu`
+  - `generator/{rep_pen,sampling_basic}.cu`, `quant/{frac,util}.cu` (2026-10-20, L-019)
   - `cache/q_cache_kernels.cuh`
   - `cpu/moe_mul1.{cpp,h}`
   - `libtorch/gated_delta_net.cpp`
@@ -86,7 +89,8 @@ Files:
   - `quant/comp_units/exl3_moe_inst_h*` (9 added; excluded on ROCm), `exl3_moe_instances.cuh`
   - `quant/exl3_moe.cu`, `quant/exl3_moe_kernel.cuh` (excluded on ROCm; the sibling got the fix)
   - `rope.cu` (excluded; the sibling was regenerated)
-- **Tests:** `tests/test_{dflash2,job_params,kv_quant,gemv_multirow_tail,moe_cpu_host_affinity_}.py`.
+- **Tests:** `tests/test_{dflash2,job_params,kv_quant,gemv_multirow_tail,moe_cpu_host_affinity_}.py`;
+  fork tests carrying upstream cases: `tests/test_{ext_latent_fixes_v163,recurrent_state_allocation,recurrent_checkpoint_budget}_.py` (L-019).
 
 Of these paths, 25 are now **byte-identical** to turboderp `master`, which means no divergence
 remains, for example `glm4v.py`, `qwen3_5.py`, `stloader.*`, `q_cache_kernels.cuh` and
@@ -108,7 +112,7 @@ remains, for example `glm4v.py`, `qwen3_5.py`, `stloader.*`, `q_cache_kernels.cu
 
 ## 4. State against turboderp `master` (v1.6.3)
 
-- **Already carried:** 49 commits; see `UPSTREAM_BACKPORTS.md` § Applied.
+- **Already carried:** 60 commits; see `UPSTREAM_BACKPORTS.md` § Applied.
 - **Equivalent fixes carried under other shas:** `96d4db13`, `79d0b817`. `96838c94` was listed
   here, but it was equivalent only in its default. It was applied on 2026-10-17 (R-018).
 - **Pending, triaged on 2026-10-17:** 114 non-merge commits after `151539c7`. The fixes that apply

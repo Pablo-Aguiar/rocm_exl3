@@ -162,7 +162,7 @@ and is readable with `git show 847eab47^:rocm_tools/ROCM_PORT_MAP.md`.
 - **Process:** all testing used isolated extension builds under `build/iso-*`, so the installed
   extension the maintainer serves with stayed untouched.
 
-## Phase B5 (2026-10-20): plan F0 closed, QSA_TAIL retired
+## Phase B5 (2026-10-20): plan F0, F1.5, F1.6 and F5 closed, QSA_TAIL retired
 
 - `develop` and the 2026-10-17 topic branches pushed to `origin` (with the maintainer's approval);
   the dropped hwlog commits kept as tags `archive/feat-hwlog` and `archive/feat-hwlog-docs`.
@@ -172,6 +172,9 @@ and is readable with `git show 847eab47^:rocm_tools/ROCM_PORT_MAP.md`.
 - `bench/gate_min.sh`, the first gate that runs on this machine (L-017); a race in the WebUI
   browser test fixed along the way (L-018).
 - R-014 triaged: not affected on Triton 3.8; the hint became an optimization candidate (F7.8).
+- PLAN F1.5: 11 latent turboderp fixes picked with tests (L-019); the old fractional trellis kernel
+  hung the GPU at K = 5.5. F1.6 (`cf15c604`) found not applicable to this fork's GEMM grids.
+- PLAN F5: a sampling failure in one job no longer stops the generator (L-020).
 
 ## Gaps in the record
 

@@ -59,8 +59,8 @@ excludes `rocm/`, `rocm_py/`, `rocm_tools/`, and the fork's own `bench/`, `docs/
 There are also two added files (`requirements_rocm.txt`, `requirements_rocm10.txt`) and a few ignore lines in
 `.gitignore`. On `develop`, the backports listed above bring the count to 85 upstream-owned paths, inventoried
 in [`docs/fork/DIVERGENCES.md`](docs/fork/DIVERGENCES.md). Besides the table below, `develop` edits
-`exllamav3/generator/draft_confidence.py` (non-finite draft scores) and `exllamav3_ext/reduction.cuh`
-(lane-0 store).
+`exllamav3/generator/draft_confidence.py` (non-finite draft scores), `exllamav3/generator/generator.py`
+(sampling failures contained per job) and `exllamav3_ext/reduction.cuh` (lane-0 store).
 
 | file | change |
 |---|---|

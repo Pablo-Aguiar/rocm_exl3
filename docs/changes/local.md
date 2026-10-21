@@ -226,6 +226,41 @@ modules, architectures, conversion, CPU MoE loading and affinity, `ROCPROFILER_R
 Full table and reasons in [UPSTREAM_BACKPORTS.md](../../rocm_patches/UPSTREAM_BACKPORTS.md).
 The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-011.
 
+### L-019 Latent upstream fixes after v1.6.0 (PLAN F1.5)
+- **Problem:** 13 turboderp fixes from v1.6.1–v1.6.3 in code the ROCm build compiles or runs as
+  it is: penalty range, Gumbel batch noise, DSA top-k order, fractional trellis packing, loader
+  alignment, codebook marker, sticky runtime errors, recurrent state rollback, checkpoint budget,
+  GDN `beta_scale`, held-text repair.
+- **Solution:** 11 `cherry-pick -x` on `fix/turboderp-backports-f15` (based on
+  `fix/turboderp-backports-v163`); `c926de98` and `b0c700ce` with conflicts resolved, `09318079`
+  without its test file. `0f685aa9` is not applicable (it fixes `batched_scan_replay` and the
+  pool round trip of `3a8e2fb8`, neither in this tree). Table and reasons in
+  [UPSTREAM_BACKPORTS.md](../../rocm_patches/UPSTREAM_BACKPORTS.md) "Applied on 2026-10-20".
+- **Commits:** `3d800ce9`…`da8a0a6d` (picks), `c1c7543e` (tests).
+- **Validation:** **Validated**: three fork tests, 50 cases, pass on an isolated build. On the old
+  code the penalty (decay 0), batch-noise and DSA cases fail, 19 of 25 allocation and 3 of 4
+  budget cases fail, and the K = 5.5 frac round trip **hung the GPU** until the process was
+  killed (no reset). The count_inf_nan and loader cases pass on the old kernels: RDNA tolerates
+  unaligned dword loads, so those two fixes are latent here.
+- **Not applied (F1.6):** `cf15c604`. This fork's GEMM and MGEMM grids never exceed one block per
+  WGP; the MoE kernel's occupancy-sized grid is the remaining analogue (UPSTREAM_BACKPORTS
+  "F1.6").
+
+### L-020 Sampling failures contained per job (PLAN F5)
+- **Problem:** an exception in one job's filter masks, past IDs or sampling escaped
+  `Generator.iterate()`; `AsyncGenerator` latched it and every later request failed (R-003's
+  generator side).
+- **Solution:** `iterate_gen` records the failure per job, keeps the job's batch row for the rest
+  of the round, and reaps it through `reap_failed_job` before releasing completed jobs. Device
+  errors and BaseExceptions still escape. Upstream-owned file; logged in
+  `rocm_patches/UPSTREAM_PY_CHANGES.md`.
+- **Commits:** `a8351ee5` on `fix/generator-sampling-containment` (based on
+  `fix/turboderp-backports-f15`, whose `generator.py` matches `develop`).
+- **Validation:** **Validated**: `rocm_tools/sampling_containment_check.py` on Qwen3.8-27B (hybrid,
+  recurrent state), 6 of 6; the n-gram case verified 34 draft tokens in the surviving jobs. On
+  the old code 5 of 6 fail, with the error latched and 3 of 32 pages and 3 of 4 state slots
+  leaked. `tests/test_sampling_error_class_.py` (14 cases, no GPU).
+
 ## Documentation and process
 
 ### L-015 Contributor documentation and local paths
@@ -267,3 +302,21 @@ notes).
 - **Solution:** poll for it (`expect.poll`, as elsewhere in the test).
 - **Commits:** `8f71428c` on `fix/webui-browser-auth-race` (based on `feat/exl3-server-webui`).
 - **Validation:** **Validated**: 6/6 Brave runs and `gate_min.sh --tiers 1 --browser` pass.
+
+### L-021 Test infrastructure (PLAN F6)
+- **WMMA golden on gfx1100 (F6.2):** the gate refused any arch but gfx1151. On gfx1100 its math
+  check passes all 27 cases, and a `--record` run gives bit-identical output for every case. The
+  golden's arch line now lists the archs verified (`gfx1151 gfx1100`); `gate_min.sh` tier 2 builds
+  and runs the gate. `build_wmma_gate.sh` no longer defaults to the original maintainer's scratch
+  path. Commits `cbce9484` (`feat/f6-test-infra`), `5d4f2ef0` (`feat/gate-min`).
+- **DSv4 compressor state (F6.3):** `tests/test_dsv4_compressor_state_.py` builds
+  `DSV4Compressor` with in-memory projections, so the chunked-vs-whole check of
+  `test_dsv4_state.py` runs without its uncommitted HF helper. 13 cases; four mutations of
+  `DSV4CompressorState` fail 6 to 11 of them. Commit `84908cd4`.
+- **Allocator (F6.4):** R-013's cause proven, a stock PyTorch bug (see reviews.md R-013).
+- **CI (F6.5):** `.github/workflows/fork-checks.yml` runs the det-sibling check, the new
+  `rocm_tools/check_exclude_sync.py` (ROCM_EXCLUDE vs the probe regex, 181 sources), the
+  torch-free server tests and the WebUI node tests on `develop` and its pull requests. Every step
+  passed locally in a fresh venv; not yet run on GitHub (the branch is not pushed). Commit
+  `9ffb28f3`.
+
