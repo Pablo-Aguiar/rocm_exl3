@@ -37,8 +37,7 @@ Checked on 2026-10-17. These are facts about the scripts; none of them has been 
 | `rocm_tools/build_wmma_gate.sh` | default `GPU_ARCH=gfx1151` (`OUT_DIR` defaults to `$TMPDIR/wmma_gate` since L-021) | Set `GPU_ARCH`; `gate_min.sh` does |
 | `rocm_tools/build_coop_check.sh`, `build_gemv_tiles_bench.sh` | default `GPU_ARCH=gfx1151`, output to `/tmp` | Set `GPU_ARCH` |
 | `rocm_tools/hipcc_probe.sh` | `ROCM_PATH` default `/opt/rocm`; falls back to gfx1151 without rocminfo; **90 KB LDS for gfx110x/gfx120x, while setup.py uses 64 KB** (R-017) | Use a full build as the compile check on gfx1100 |
-| `rocm_tools/exl3_webui/prepare.sh` | llama.cpp checkout at `~/Projetos/llama.cpp` | Set the path |
-| `rocm_tools/exl3_webui/UPSTREAM.md` | names `~/AI/llama.cpp` (stale) | DOC_AUDIT |
+| `rocm_tools/exl3_webui/prepare.sh` | a llama.cpp checkout holding the pinned revision | Pass it, or set `LLAMA_CPP_DIR` (default `~/llama.cpp`) |
 
 Build outputs: never build in `/tmp`. On this machine `/tmp` is tmpfs, and a parallel wheel build
 there triggered systemd-oomd, which killed the desktop session (2026-10-12). Build on disk with

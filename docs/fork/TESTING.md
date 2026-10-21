@@ -191,7 +191,7 @@ All differences are within ±0.2%.
 ## Results of 2026-10-20 (installed rebuild, QSA_TAIL retired, portable gate)
 
 The installed extension was rebuilt from `develop` `ea8ae09e` (sha256 `ba4be63f…`, identical
-when rebuilt again at `badb6d34`). Logs are in `rocm_exl3-work-2026-10-17/` (untracked, at the checkout root).
+when rebuilt again at `badb6d34`). Logs are in `~/Documents/rocm_exl3-work-2026-10-17/`.
 
 - `qsa_select_check.py`, Qwen3.8-Flash-Next `-mcl 40`: PASS with `EXL3_ROCM_QSA_TAIL=0` and with it
   on, 3468 sparse steps each. The patch was then retired (L-008).
@@ -211,7 +211,7 @@ when rebuilt again at `badb6d34`). Logs are in `rocm_exl3-work-2026-10-17/` (unt
 
 ## Results of 2026-10-20/21 (PLAN F1.5, F5, F6)
 
-Logs in the work-log folder (`rocm_exl3-work-2026-10-17/`).
+Logs in the work-log folder (`~/Documents/rocm_exl3-work-2026-10-17/`).
 
 - **Isolated build of `fix/turboderp-backports-f15`** (`build/iso-f15`): the three new test files,
   50 cases, pass (`f15_newtests_iso.log`). The old kernels: see L-019 (the K = 5.5 frac round

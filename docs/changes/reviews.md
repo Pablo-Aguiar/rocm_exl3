@@ -51,7 +51,7 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
 | R-018 | **Fixed** | `f2160633` | see R-018 |
 | R-014 | **Closed, not affected** (2026-10-20) | — (hint as optimization: PLAN F7.8) | **Validated**: absorb variants against fp32 on gfx1100 / Triton 3.8 (see R-014) |
 | R-016 | **Partly fixed** (2026-10-20) | `bench/gate_min.sh` (L-017) | **Validated**: reproduces the 2026-10-17 counts; WMMA golden still open (F6.2) |
-| R-019 | **Mitigated** 2026-10-21: expandable segments off on ROCm (R-013) removes the trigger; the server checks the VRAM left after warmup | `4665cfab`, `4d15640d` + `f64715b3` (fix/server-vram-headroom) | **Validated**: the garbage config is refused at startup with segments on (135 MiB free) and the served config starts (1187 MiB free); `rocm_tools/exl3_server/test_headroom.py` (8 cases) |
+| R-019 | **Mitigated** 2026-10-21: expandable segments off on ROCm (R-013) removes the trigger; the server checks the VRAM left after warmup | `4665cfab`, `4d15640d` + `f64715b3` (fix/server-vram-headroom) | **Validated**: the garbage config is refused at startup with segments on (135 MiB free) and the served config starts (1187 MiB free); `rocm_tools/exl3_server/test_headroom.py` (10 cases) |
 | R-007, R-015 | Open | PLAN F7.2, F1.1 tests | — |
 | R-013 | **Fixed** 2026-10-21 (expandable segments off on ROCm, upstream `da7983bc`) | `4665cfab` (fix/rocm-expandable-segments-off), `def48aed` (server note) | **Validated**: `tests/test_rocm_allocator_default_.py` (2 of 4 cases fail on the old code); `rocm_tools/expandable_oom_check.py` 3/4 trials corrupt on, 0/4 off; served config fits off (A/B below) |
 

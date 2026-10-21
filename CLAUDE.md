@@ -19,7 +19,7 @@ Keep `docs/changes/` and `docs/fork/TRACEABILITY.md` current with every change.
 
 The machine is a single AMD Radeon RX 7900 XT (gfx1100, 20 GB) using the ROCm 10 pip SDK in `.venv/` (Python 3.14, torch `+rocm10.0`, `hipcc` lives in `.venv/bin`).
 
-Locations on this machine (local to this workstation, not part of the public project): the repo is `/path/to/rocm_exl3`, EXL3 models are in `/path/to/models/`, projects are in `~/Projetos/`, and `prepare.sh` expects the llama.cpp checkout at `~/Projetos/llama.cpp`.
+Machine-specific notes (where the models, the llama.cpp checkout and the work-log folders live) go in `CLAUDE.local.md` at the repo root, which is gitignored; nothing personal or machine-specific belongs in tracked files (`rocm_tools/check_private_info.py` runs in CI).
 
 ## The core constraint: the sibling rule
 
@@ -121,7 +121,7 @@ EXL3_TEST_CHROMIUM=~/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome no
 ```sh
 python rocm_tools/exl3_server/server.py -m /path/to/models/<model>-exl3 -cs 32768 -ngram 2 -dds   # :3953
 python rocm_tools/exl3_server/server.py -m <dir> -cs 32768 -mtp -ndt 2                       # MTP-head models
-python rocm_tools/exl3_server/server.py -m <dir> -cs 32768 -vision -webui_tools all -webui_tools_root ~/Projetos   # also starts the WebUI on :3954 (-no_webui: don't)
+python rocm_tools/exl3_server/server.py -m <dir> -cs 32768 -vision -webui_tools all -webui_tools_root /path/to/project   # also starts the WebUI on :3954 (-no_webui: don't)
 rocm_tools/exl3_webui/run.sh [--backend URL] [--mcp-proxy] [--tools all --tools-root DIR]   # WebUI on its own, :3954
 python examples/chat.py -m <dir> -mode <prompt_mode>
 python convert.py -i <in> -o <out> -w <work> -b <bpw>     # untested on RDNA
@@ -138,7 +138,7 @@ Always pass `-cs`: the default cache size is the model's max context, which can 
   - Endpoints: OpenAI `/v1/chat/completions` and `/v1/completions`, llama.cpp-native `/completion`, `/props`, `/tokenize`, `/apply-template`, and `/v1/chat/completions/control` (skip reasoning).
   - The process exits with `os._exit` because of the known native teardown segfault after a model load (RDNA_NOTES "Teardown segfault").
 - **`exl3_webui/`**: a Node (>= 22) proxy with no runtime dependencies, which never loads models or touches the GPU.
-  - `prepare.sh` runs `git archive` on a **pinned** llama.cpp revision's `tools/ui` (from a local checkout, default `~/Projetos/llama.cpp`). It then applies `adapt.mjs` and builds into `.cache/ui/dist` (gitignored).
+  - `prepare.sh` runs `git archive` on a **pinned** llama.cpp revision's `tools/ui` (from a local checkout: its argument, else `LLAMA_CPP_DIR`, else `~/llama.cpp`). It then applies `adapt.mjs` and builds into `.cache/ui/dist` (gitignored).
   - `adapt.mjs` patches the upstream Svelte sources with anchor checks and TypeScript AST edits that fail loudly when an anchor goes missing. Keep that fail-fast style when adding adaptations, and record them in `UPSTREAM.md`.
   - `server.mjs` serves the UI and proxies to the EXL3 server. Its `translate()` whitelists request fields: a new server-side field must be added both there and in the Python Pydantic models. It also serves `/cors-proxy` (with `--mcp-proxy`) and `/tools` (with `--tools`).
   - `tools.mjs` implements llama-server's server tools, confined to `--tools-root`, except `exec_shell_command`, which must be named explicitly.

@@ -129,8 +129,8 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
   (`c93751f1`), startup errors (`c52f3ee5`).
 - **Validation:** **Validated**: `node --test` proxy suite and Playwright browser suite (25 tests on
   2026-10-16); dated runs in [`rocm_tools/exl3_webui/VALIDATION.md`](../../rocm_tools/exl3_webui/VALIDATION.md).
-- **Risks / limits:** documentation is Portuguese only (DOC_AUDIT); `~` and `~/Projetos`
-  defaults.
+- **Risks / limits:** documentation is Portuguese only (DOC_AUDIT); machine-specific path defaults
+  (generalised on 2026-10-21, L-024).
 - **Status:** active.
 
 ### L-008 QSA sparse decode: stale score tail (GPU faults in serving)
@@ -265,8 +265,8 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
 
 ### L-015 Contributor documentation and local paths
 `1d2fce67`, `a97f0119`, `3316613f`, `586bb3a9` (`-asnf` hides a VRAM overflow), `5d9c1435`,
-`451e824f`, `7696b32d` (CLAUDE.md); `2df73d0c` (paths after the 2026-10-08 reformat:
-`/path/to/rocm_exl3`, `/path/to/models`, `~/Projetos`; `~/AI` gone);
+`451e824f`, `7696b32d` (CLAUDE.md); `2df73d0c` (local paths after the 2026-10-08 reformat;
+generalised on 2026-10-21, L-024);
 `ab8437bf`, `90ff0068`, `e37091fd` (UPSTREAM_BACKPORTS); `c4c215bf`, `368c6ed5` (README diff-surface
 notes).
 
@@ -348,3 +348,26 @@ notes).
 - **Validation:** **Validated**: `rocm_tools/exl3_server/test_headroom.py` (8 cases; the old code
   lacks the check); the garbage config is refused at startup (135 MiB free), the served config
   starts with 1187 MiB free.
+
+### L-024 No personal data in tracked files (PLAN F9)
+- **Problem:** tracked files named the maintainer's home, data disk, projects folder and llama.cpp
+  checkout (`CLAUDE.md`, the server and WebUI READMEs, `prepare.sh`'s default, several fork docs),
+  and the fork's commits carried a personal e-mail address.
+- **Solution:**
+  - placeholders in the examples (`/path/to/models`, `/caminho/do/projeto`, the repository root);
+    `prepare.sh` takes the llama.cpp checkout from its argument, `LLAMA_CPP_DIR` or `~/llama.cpp`
+    and says so when there is none;
+  - machine notes move to a gitignored `CLAUDE.local.md` (Claude Code's documented place for
+    personal project instructions); `CLAUDE.md` stays tracked, as the project's shared
+    instructions;
+  - `rocm_tools/check_private_info.py`, run by CI, rejects home and mount paths outside upstream's
+    public conventions (`/home/carousel/`, `/mnt/str/`, `/mnt/models/`, `/mnt/temp/`) and e-mail
+    addresses at personal providers outside the upstream calibration data;
+  - commits use the GitHub noreply address (`71328281+Pablo-Aguiar@users.noreply.github.com`),
+    and the fork's history was rewritten to it (only author and committer e-mail; trees are
+    unchanged and verified). Commit hashes cited in these records were remapped at the same time.
+- **Justified entries that stay:** `/home/carousel/...` in CarouselAether's `bench/` scripts and
+  `bench/regress_ref/ref.json` (upstream-owned, already public; TOOLS.md lists them); turboderp's
+  `/mnt/str/...` example paths; e-mail-like strings inside the upstream calibration text; the
+  maintainer's GitHub identity (`Pablo-Aguiar`) as the owner of `origin`.
+- **Validation:** **Validated**: `rocm_tools/check_private_info.py` clean on `develop`.
