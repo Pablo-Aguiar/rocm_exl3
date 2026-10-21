@@ -52,6 +52,24 @@ def test_custom_floor():
     assert S.vram_headroom_verdict({0: 300}, expandable = True, hip = True, floor = 512)[0] == "fatal"
 
 
+def test_no_warmup_label():
+    _, msg = S.vram_headroom_verdict({0: 900}, expandable = False, hip = True,
+                                     when = "after load (no warmup: optimistic)")
+    assert "after load (no warmup: optimistic)" in msg
+
+
+def test_floor_parsing():
+    assert S.min_free_vram_floor(None) == S.MIN_FREE_VRAM_MB
+    assert S.min_free_vram_floor("0") == 0 and S.min_free_vram_floor("512") == 512
+    for bad in ("256.0", "", "512MB"):
+        try:
+            S.min_free_vram_floor(bad)
+        except ValueError as e:
+            assert "EXL3_SERVER_MIN_FREE_VRAM_MB" in str(e) and repr(bad) in str(e)
+        else:
+            raise AssertionError(bad)
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

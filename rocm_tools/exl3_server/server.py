@@ -1507,36 +1507,60 @@ def warmup(args):
 
 # Driver-free VRAM a loaded server should keep (R-019). Kernels and libraries load their device code
 # into VRAM on first launch and the HIP runtime allocates outside torch's pool, so what torch has
-# cached does not count. With PyTorch's expandable segments on (ROCm opt-in), a server left with
-# 14-30 MiB free answered every request with garbage and no error; 70 MiB and up was correct, and
-# so was 50 MiB with them off. EXL3_SERVER_MIN_FREE_VRAM_MB overrides the floor, 0 disables it.
+# cached does not count. With PyTorch's expandable segments on (ROCm opt-in), a server this check
+# reads at 135 MiB free after warmup (14-30 MiB in rocm-smi once serving) answered every request with
+# garbage and no error; 70 MiB and up in rocm-smi was correct, and so was 50 MiB with them off. The
+# floor is a margin above those readings, not a measured threshold, and free VRAM can drop further
+# once requests run. EXL3_SERVER_MIN_FREE_VRAM_MB overrides it, 0 disables it.
 MIN_FREE_VRAM_MB = 256
 
 
 def vram_headroom_verdict(free_mb: dict[int, int], expandable: bool, hip: bool,
-                          floor: int = MIN_FREE_VRAM_MB) -> tuple[str, str]:
-    """("ok" | "warn" | "fatal", message) for the driver-free VRAM per device after warmup. Below the
-    floor it is fatal only with expandable segments on ROCm, where the failure is silent."""
+                          floor: int = MIN_FREE_VRAM_MB, when: str = "after warmup") -> tuple[str, str]:
+    """("ok" | "warn" | "fatal", message) for the driver-free VRAM per device. Below the floor it is
+    fatal only with expandable segments on ROCm, where the failure is silent; with them off a server
+    at about 50 MiB was still correct, so it only warns."""
     low = {d: f for d, f in sorted(free_mb.items()) if f < floor}
     if floor <= 0 or not low:
-        return "ok", "VRAM free after warmup: " + ", ".join(f"cuda:{d} {f} MiB" for d, f in sorted(free_mb.items()))
+        return "ok", f"VRAM free {when}: " + ", ".join(f"cuda:{d} {f} MiB" for d, f in sorted(free_mb.items()))
     where = ", ".join(f"cuda:{d} {f} MiB" for d, f in low.items())
     advice = ("Free some: a larger -mcl, a smaller -cs or -cq, -ambs 1, or close other GPU programs. "
               "EXL3_SERVER_MIN_FREE_VRAM_MB=0 skips this check.")
     if expandable and hip:
-        return "fatal", (f"only {where} of VRAM free after warmup, below {floor} MiB, with PyTorch expandable "
+        return "fatal", (f"only {where} of VRAM free {when}, below {floor} MiB, with PyTorch expandable "
                          f"segments on: on ROCm a server this full returned garbage with no error (R-019). "
                          + advice)
-    return "warn", (f"only {where} of VRAM free after warmup, below {floor} MiB: kernels first used later "
+    return "warn", (f"only {where} of VRAM free {when}, below {floor} MiB: kernels first used later "
                     f"(new shapes, images, sampling paths) load their code into VRAM and can fail. " + advice)
 
 
-def check_vram_headroom():
-    """Print the driver-free VRAM after warmup; exit when it is unsafe (vram_headroom_verdict)."""
-    floor = int(os.environ.get("EXL3_SERVER_MIN_FREE_VRAM_MB", MIN_FREE_VRAM_MB))
-    free_mb = {i: torch.cuda.mem_get_info(i)[0] >> 20 for i in range(torch.cuda.device_count())}
-    expandable = any(s.get("is_expandable") for s in torch.cuda.memory_snapshot())
-    level, msg = vram_headroom_verdict(free_mb, expandable, bool(torch.version.hip), floor)
+def min_free_vram_floor(raw: str | None) -> int:
+    """EXL3_SERVER_MIN_FREE_VRAM_MB as whole MiB; unset gives the default. Raises ValueError with
+    the variable's name on anything else, before the model loads."""
+    if raw is None:
+        return MIN_FREE_VRAM_MB
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError(f"EXL3_SERVER_MIN_FREE_VRAM_MB must be a whole number of MiB, got {raw!r}") from None
+
+
+def expandable_segments_on() -> bool:
+    """Whether the caching allocator uses expandable segments (environment or runtime setter)"""
+    getter = getattr(torch._C, "_accelerator_getAllocatorSettings", None)
+    if getter is not None:
+        return "expandable_segments:true" in getter().replace(" ", "").lower()
+    return any(s.get("is_expandable") for s in torch.cuda.memory_snapshot())
+
+
+def check_vram_headroom(floor: int, warmed: bool):
+    """Print the driver-free VRAM on the GPUs this process uses; exit when it is unsafe
+    (vram_headroom_verdict). Without warmup no kernel has loaded its code yet, so the reading is
+    optimistic and says so."""
+    used = [i for i in range(torch.cuda.device_count()) if torch.cuda.memory_reserved(i) > 0]
+    free_mb = {i: torch.cuda.mem_get_info(i)[0] >> 20 for i in used}
+    when = "after warmup" if warmed else "after load (no warmup: optimistic)"
+    level, msg = vram_headroom_verdict(free_mb, expandable_segments_on(), bool(torch.version.hip), floor, when)
     print(f" {'--' if level == 'ok' else '!!'} {msg}", flush = True)
     if level == "fatal":
         os._exit(2)          # skip interpreter teardown after a model load (RDNA_NOTES)
@@ -1606,6 +1630,11 @@ def main(args):
     state.args = args
     state.model_name = args.served_model_name or Path(args.model_dir).name
     default_moe_cpu_threads(args)
+    try:
+        vram_floor = min_free_vram_floor(os.environ.get("EXL3_SERVER_MIN_FREE_VRAM_MB"))
+    except ValueError as e:
+        print(f" !! {e}", flush = True)
+        sys.exit(2)
 
     # Default the cache to the model's native max context (like llama.cpp's n_ctx_train
     # default). Long-context models advertise huge maximums, so warn about the allocation.
@@ -1653,7 +1682,7 @@ def main(args):
     state.context_length = state.cache.max_num_tokens
     if not args.no_warmup:
         warmup(args)
-    check_vram_headroom()
+    check_vram_headroom(vram_floor, warmed = not args.no_warmup)
 
     # Stop tokens: model EOS list plus tokenizer EOS
     stop_ids = set()
