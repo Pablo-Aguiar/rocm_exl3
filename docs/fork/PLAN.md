@@ -39,7 +39,7 @@ Item kinds:
 | F1.5 | **Done** (2026-10-20): 11 of the 13 commits picked (L-019), `0f685aa9` not applicable; three fork tests (50 cases). The second group of the triage table (`8962e94a` onward) is still open. |
 | F1.6 | **Closed, not applicable** (2026-10-20): the sibling GEMM/MGEMM grids never exceed one block per WGP. The MoE kernel's occupancy-sized grid (capped at 2 per WGP, `EXL3_ROCM_MOE_BPS=1` forces 1) is the remaining analogue on other parts. |
 | F2 | **Done** |
-| F3 | **Done**. A DRY + image request against a live `-vision` server is still to be run. |
+| F3 | **Done**, including the live check (2026-10-21): DRY + image requests against a `-vision` server, and R-003's forcing case, leave it healthy. |
 | F4 | **Done** (the `/props` patch status since 2026-10-21: `rocm_py.status()`, server field `rocm_patches`) |
 | F5 | **Done** (2026-10-20, L-020): sampling failures contained per job; `rocm_tools/sampling_containment_check.py`. |
 | F6 | **Done except the R-013 decision** (2026-10-20, branch `feat/f6-test-infra`): R-017; WMMA golden verified bit-identical on gfx1100 and run by `gate_min` tier 2 (F6.2); DSv4 compressor state test without the HF module (F6.3); R-013 cause proven, a stock PyTorch expandable-segments bug, default unchanged pending a VRAM fit check (F6.4); CI workflow for tier 1 and the static checks, not yet run on GitHub (F6.5). |

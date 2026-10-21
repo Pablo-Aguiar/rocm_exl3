@@ -240,6 +240,12 @@ Logs in the work-log folder (`rocm_exl3-work-2026-10-17/`).
     `test_recurrent_state_allocation_` 25 and `test_sampling_error_class_` 14. The only failure is
     `test_ext_norm_`'s R-013 case, which passes alone.
   - Tier 4: both scripts ALL PASS; smoke rc 0.
+- **Live DRY + image (PLAN F3)**, 2026-10-21, `develop` installed build, Qwen3.8-27B with
+  `-cs 16384 -vision` (`f3_dry_vision_client.py`, `f3_dry_vision_*.log`): an image of a red circle
+  and a blue square with `dry_multiplier 0.8, dry_base 1.75, dry_allowed_length 2,
+  dry_penalty_last_n -1`, non-streamed and streamed, both name both shapes and colours; R-003's
+  forcing request (`continue_final_message` ending in `<|vision_start|>`) returns 200; `/health`
+  stays ok and a follow-up request answers.
 
 ## Gates that exist but cannot run here unmodified
 

@@ -67,6 +67,7 @@ Exception (verbatim backports): a fix taken from turboderp is applied with `git 
     - `fix/generator-sampling-containment`, based on `fix/turboderp-backports-f15`: one job's sampling failure is contained to it (PLAN F5).
     - `feat/f6-test-infra`: WMMA golden verified on gfx1100, DSv4 compressor state test, `check_exclude_sync.py` and the no-GPU CI workflow (PLAN F6); `feat/gate-min` also gained the WMMA step.
     - `docs/2026-10-20-f15-f16`, based on `docs/2026-10-20-qsa-gate`.
+  - 2026-10-21: `feat/server-props-rocm-patches`, based on `feat/exl3-server-webui` (`/props` `rocm_patches`; `rocm_py.status()` is on `fix/rocm-import-guards`); `docs/2026-10-21`, based on `docs/2026-10-20-f15-f16`.
   - Tags `archive/feat-hwlog` and `archive/feat-hwlog-docs` keep the dropped hwlog commits (L-016).
   - Test against an isolated build (`python setup.py build_ext --build-temp build/iso-temp-X --build-lib build/iso-X`, then `PYTHONPATH=$PWD/build/iso-X`) so that the installed extension the server uses stays untouched.
 - `develop`: `main` plus a `merge --no-ff` of every topic branch. It is what gets built and run; never commit to it directly.
