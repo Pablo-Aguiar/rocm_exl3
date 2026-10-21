@@ -90,7 +90,7 @@ of guards, **not** environment variables.
 |---|---|---|
 | `EXL3_TEST_CHROMIUM` | `exl3_webui/tests/browser.mjs` | Browser binary for the Playwright suite |
 | `EXL3_API_KEY`, `EXL3_BACKEND_URL`, `EXL3_UI_URL` | `exl3_webui/tests/real-smoke.mjs` | Real-model smoke test targets |
-| `EXL3_SERVER_MIN_FREE_VRAM_MB` | `server.py` | VRAM that must stay free after warmup (default 256; 0 disables). Below it the server warns, or refuses to start with expandable segments on under ROCm (R-019) |
+| `EXL3_SERVER_MIN_FREE_VRAM_MB` | `server.py` | VRAM that must stay free after warmup on the GPUs in use (default 256; 0 disables; a whole number, checked before the load). Below it the server warns, or refuses to start with expandable segments on under ROCm (R-019) |
 | `EXL3_WEBUI_CALLER_CWD` | `server.py` → WebUI | Internal: resolves `-webui_tools_root` relative to the caller |
 | `EXL3_REGRESS_ALLOW_BOOST` | `bench/regress.sh` | Allow runs with CPU boost on (results not comparable) |
 | `EXL3_REPO` | `rocm_tools/gap_profile.py` | Repo path. The default points at CarouselAether's machine. |
