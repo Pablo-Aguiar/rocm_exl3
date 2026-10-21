@@ -117,6 +117,14 @@ Not applied:
 |---|---|
 | `0f685aa9` | Both halves target code this tree does not have. The `v_split` fix is in `batched_scan_replay` (#506), which came with `3a8e2fb8`; this tree's Mamba2 launch already uses `blocks(bsz, num_v_heads, 1)`. The register-resident state slice fixes the per-token pool round trip `3a8e2fb8` introduced (#505); this tree's `scan_body` predates it. Revisit with F7 if `3a8e2fb8` is ever taken. |
 
+## Applied on 2026-10-21 (PLAN F8.6)
+
+On branch `fix/turboderp-image-token-id`, based on `fix/turboderp-backports-f15`.
+
+| upstream | change | notes |
+|---|---|---|
+| `cc29deed` | `Config` reads `image_token_id` (or `image_token_index`) in the base class | clean. Qwen3.5/3.8 dense (`Qwen3_5VLConfig`) had no `image_token_id`, so `Tokenizer.hf_chat_template(..., embeddings=...)` raised `AttributeError` there; Qwen3.8-27B now reads 248056. The server's fallback (`05742260`) becomes redundant on `develop` but stays: it keeps `feat/exl3-server-webui` working against a library without this commit, and it reports a missing id as a 500. |
+
 ## F1.6: `cf15c604` (gfx1150 grid-barrier hang), not applied
 
 `cf15c604` clamps turboderp's ROCm GEMM autotune grid, which it sized as WGPs ×
@@ -242,7 +250,7 @@ Status 2026-10-20: the first 13 rows are done; see "Applied on 2026-10-20". The 
 | `3ef546ea` | YaRN scale handling matches transformers 5.17 (except Mistral-4) |
 | `02446529`, `b87823e6` | GDN/KDA recurrent state stored in fp16 by default (and the earlier opt-in) |
 | `b28e19da` | CPU MoE: restore default pinning on Linux, no topology subprocess (#471); interacts with the server override `9d2c4540` |
-| `cc29deed` | Qwen3-VL: read `image_token_id` in the base config; may make the server fallback `05742260` redundant |
+| `cc29deed` | Qwen3-VL: read `image_token_id` in the base config; **applied 2026-10-21** (PLAN F8.6), the server fallback `05742260` kept |
 
 ### Features and performance: evaluate separately (PLAN F7)
 

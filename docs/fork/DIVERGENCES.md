@@ -59,7 +59,7 @@ section 2.
 | `generator/generator.py` | Per-job containment of sampling failures (`iterate_gen`) | L-020 |
 | `tests/test_sampling_error_class_.py` (added) | Test for L-020 | L-020 |
 
-### 2.3 Verbatim turboderp backports (60 commits; full list in `UPSTREAM_BACKPORTS.md`)
+### 2.3 Verbatim turboderp backports (61 commits; full list in `UPSTREAM_BACKPORTS.md`)
 
 Files:
 
@@ -108,11 +108,11 @@ remains, for example `glm4v.py`, `qwen3_5.py`, `stloader.*`, `q_cache_kernels.cu
 | **Features added or changed** | Server and WebUI (C-031, L-006, L-007, L-009); n-gram table lock (C-023); `-pcs` and warmup; DFlash draft rows (C-029) |
 | **Behaviour changes vs upstream** | HIP graphs off on ROCm (L-002; upstream did the same in `96838c94`); server-only defaults `EXL3_MOE_CPU_PIN=1` and one worker per physical core; server sets `EXL3_ROCM_HIP_GRAPHS=0`; `ROCPROFILER_REGISTER_ENABLED=0` (backport); JIT on ROCm to become an error (ADR-006, planned) |
 | **Workarounds and limits** | QSA tail patch (to be replaced by C++); `os._exit` at server exit (teardown segfault); `-asnf` must not be used; TP unavailable; RDNA4 compile-only; WMMA GEMM untested on gfx1100 hardware (C-016) |
-| **Redundant or likely redundant after upstream updates** | `EXL3_ROCM_PREFILL_SPLITS`/`KV_UPDATE_ROWS` vs `79d0b817`; `b60f2dcc` vs `96d4db13`; the server's pin override vs `b28e19da`; the server's `image_token_id` fallback (`05742260`) vs `cc29deed` (hypothesis); the whole of layer A vs turboderp's native ROCm backend (ADR-008, not audited). (`EXL3_ROCM_QSA_TAIL`, superseded by the applied C++ fix, was retired on 2026-10-20.) |
+| **Redundant or likely redundant after upstream updates** | `EXL3_ROCM_PREFILL_SPLITS`/`KV_UPDATE_ROWS` vs `79d0b817`; `b60f2dcc` vs `96d4db13`; the server's pin override vs `b28e19da`; the server's `image_token_id` fallback (`05742260`), redundant on `develop` since `cc29deed` was applied (2026-10-21) and kept on purpose; the whole of layer A vs turboderp's native ROCm backend (ADR-008, not audited). (`EXL3_ROCM_QSA_TAIL`, superseded by the applied C++ fix, was retired on 2026-10-20.) |
 
 ## 4. State against turboderp `master` (v1.6.3)
 
-- **Already carried:** 60 commits; see `UPSTREAM_BACKPORTS.md` § Applied.
+- **Already carried:** 61 commits; see `UPSTREAM_BACKPORTS.md` § Applied.
 - **Equivalent fixes carried under other shas:** `96d4db13`, `79d0b817`. `96838c94` was listed
   here, but it was equivalent only in its default. It was applied on 2026-10-17 (R-018).
 - **Pending, triaged on 2026-10-17:** 114 non-merge commits after `151539c7`. The fixes that apply

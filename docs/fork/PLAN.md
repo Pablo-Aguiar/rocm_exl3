@@ -250,7 +250,7 @@ If an item fails these, record it as tried, with the numbers, and keep the basel
 | F8.3 | Native teardown SIGSEGV | Root cause, or proof that it is upstream's or HIP's |
 | F8.4 | NaN in the MTP drafter (L-004) | Use `EXL3_NAN_CHECK` (turboderp `25402630`, backport candidate) to catch the first occurrence |
 | F8.5 | The ROCm 10 graph-replay faults (L-002) | Only if graphs are ever wanted again |
-| F8.6 | `cc29deed` vs the server's `image_token_id` fallback (`05742260`) | Drop the fallback if it is redundant |
+| F8.6 | `cc29deed` vs the server's `image_token_id` fallback (`05742260`) | **Done** 2026-10-21: `cc29deed` applied; the fallback is redundant on `develop` but kept (UPSTREAM_BACKPORTS) |
 | F8.7 | Behaviour-changing upstream sampling commits (`7b3e6898` top-P convention, `8048567a` top-K tail, `3ef546ea` YaRN scale) | Adopt or not; this changes outputs |
 
 ## F9 Publication preparation (ARCH), no publishing
