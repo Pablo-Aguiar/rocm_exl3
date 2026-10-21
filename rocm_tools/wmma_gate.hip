@@ -677,7 +677,7 @@ static void sync_or_die(const char* kname)
 //
 // Text, deterministic:
 //   # comment lines
-//   arch <gcnArchName>
+//   arch <gcnArchName> [<gcnArchName> ...]   every arch listed was checked to give these bits
 //   case <n_elems> <elem_bytes> <case name to end of line>
 //   <hex words, 8 per line>          (n_elems words of 2*elem_bytes hex digits)
 
@@ -686,6 +686,22 @@ static std::map<std::string, GoldenCase> g_golden, g_record;
 static std::vector<std::string> g_record_order;
 static std::string g_golden_arch, g_arch;
 static bool g_golden_loaded = false, g_record_mode = false;
+
+// Whether this device's arch is one the golden was recorded or verified on. --record writes only the
+// recording arch; add another by hand once a run on it shows identical bits (diff the two goldens
+// with the arch line removed)
+static bool golden_arch_matches()
+{
+    size_t i = 0;
+    while (i < g_golden_arch.size())
+    {
+        size_t j = g_golden_arch.find(' ', i);
+        if (j == std::string::npos) j = g_golden_arch.size();
+        if (j > i && g_golden_arch.compare(i, j - i, g_arch) == 0) return true;
+        i = j + 1;
+    }
+    return false;
+}
 
 [[maybe_unused]] static bool golden_load(const std::string& path)
 {
@@ -889,7 +905,7 @@ static void gate(const char* name, DevBuf& out, const Want& want, bool tdiag = t
         gstat = "recorded";
     }
     else if (!g_golden_loaded)            { golden_ok = false; gstat = "NO GOLDEN FILE"; }
-    else if (g_golden_arch != g_arch)     { golden_ok = false; gstat = "ARCH MISMATCH"; }
+    else if (!golden_arch_matches())     { golden_ok = false; gstat = "ARCH MISMATCH"; }
     else
     {
         auto it = g_golden.find(name);

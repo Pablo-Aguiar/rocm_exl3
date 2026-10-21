@@ -25,7 +25,7 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 SRC=$HERE/wmma_gate.hip
-OUT_DIR=${OUT_DIR:-/tmp/claude-1000/-home-carousel-Desktop-exlproject/22e0f5a9-bfaf-4643-af9d-f1b51fa95cd1/scratchpad/wmma_gate}
+OUT_DIR=${OUT_DIR:-${TMPDIR:-/tmp}/wmma_gate}
 mkdir -p "$OUT_DIR"
 
 if [[ "${1:-}" == "--design-check" ]]; then
