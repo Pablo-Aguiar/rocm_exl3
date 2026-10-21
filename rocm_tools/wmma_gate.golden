@@ -1,7 +1,9 @@
 # wmma_gate golden: raw output bits of every gate case (full buffer incl. guard cells).
 # Written by `wmma_gate --record`. Re-record only deliberately: after a reviewed
 # toolchain / header change, or after changing the gate's inputs.
-arch gfx1151
+# Recorded on gfx1151. gfx1100 added 2026-10-20: a --record run there (ROCm 10 pip SDK, AMD clang 23)
+# gave bit-identical output for all 27 cases.
+arch gfx1151 gfx1100
 case 320 4 f32 K=64 chained x4, padded A/B/C strides
 c0880001 41c40000 422c0000 411e0000 4097ffff c2b00000 c1320000 c1940000
 c2220000 bf3fffff 425e0000 42160000 40fc0000 4117ffff c177fffc c0b7ffff
