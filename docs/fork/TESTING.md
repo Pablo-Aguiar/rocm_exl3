@@ -75,8 +75,8 @@ python -c 'import exllamav3, exllamav3_ext; print(exllamav3.__file__, exllamav3_
 |---|---|---|
 | `test_dflash2.py::test_topk_cuda_matches_torch` | flaky in long runs, never alone | known (RDNA_NOTES) |
 | `test_mla_dsa.py::test_dsa_selection[300]` | flaky | known (RDNA_NOTES) |
-| `test_triton_paged_overflow.py` (two cases) | `empty_cache()` → `hipErrorInvalidValue` / `HIPCachingAllocator` assert after a long sequence; pass in a fresh process in both allocator modes | **R-013**: PyTorch expandable-segments bug (`.item()` then `empty_cache()`); passes with `EXL3_EXPANDABLE_SEGMENTS=0` |
-| `test_ext_norm_.py::test_rms_norm_rows_times_dim_beyond_int32` | fails whenever a 4096-wide case runs first in the same process (`hipErrorInvalidValue` in its final `empty_cache()`), passes alone | R-013; 3/3 pass with `EXL3_EXPANDABLE_SEGMENTS=0` |
+| `test_triton_paged_overflow.py` (two cases) | `empty_cache()` → `hipErrorInvalidValue` / `HIPCachingAllocator` assert after a long sequence; pass in a fresh process in both allocator modes | **R-013**, fixed 2026-10-21: PyTorch expandable-segments bug (`.item()` then `empty_cache()`); expandable segments are now off on ROCm |
+| `test_ext_norm_.py::test_rms_norm_rows_times_dim_beyond_int32` | fails whenever a 4096-wide case runs first in the same process (`hipErrorInvalidValue` in its final `empty_cache()`), passes alone | R-013, fixed 2026-10-21 (expandable segments off on ROCm); 3/3 passed with them off before the fix |
 | `TypeError: incompatible function arguments` | upstream test staleness, not a port bug | known (RDNA_NOTES) |
 | Native teardown SIGSEGV after a model load | process exits after its work is done; tools use `os._exit` | known, harmless, not validated as clean unload |
 

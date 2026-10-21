@@ -125,6 +125,14 @@ On branch `fix/turboderp-image-token-id`, based on `fix/turboderp-backports-f15`
 |---|---|---|
 | `cc29deed` | `Config` reads `image_token_id` (or `image_token_index`) in the base class | clean. Qwen3.5/3.8 dense (`Qwen3_5VLConfig`) had no `image_token_id`, so `Tokenizer.hf_chat_template(..., embeddings=...)` raised `AttributeError` there; Qwen3.8-27B now reads 248056. The server's fallback (`05742260`) becomes redundant on `develop` but stays: it keeps `feat/exl3-server-webui` working against a library without this commit, and it reports a missing id as a 500. |
 
+## Applied on 2026-10-21 (R-013)
+
+On branch `fix/rocm-expandable-segments-off`, based on `main`.
+
+| upstream | change | notes |
+|---|---|---|
+| `da7983bc` (allocator hunk of `__init__.py` only) | `_default_allocator_settings()` returns early on a HIP torch: no expandable segments on ROCm | The rest of `da7983bc` is upstream's ROCm port and stays out (see "Not applied"); its `_default_triton_backend()` hunk is a separate subject and was not taken. Stock PyTorch on ROCm fails `empty_cache()` with expandable segments on and hands out unbacked memory after an out-of-memory (reviews.md R-013). Commit `4665cfab`, with `tests/test_rocm_allocator_default_.py` and `rocm_tools/expandable_oom_check.py`. |
+
 ## F1.6: `cf15c604` (gfx1150 grid-barrier hang), not applied
 
 `cf15c604` clamps turboderp's ROCm GEMM autotune grid, which it sized as WGPs ×
@@ -153,7 +161,7 @@ for gfx1150 in `docs/fork/OVERVIEW.md`.
 
 | reason | upstream commits |
 |---|---|
-| Upstream's ROCm port: the fork has its own siblings, build and `rocm_py` | `da7983b` `0ca49f2` (except `host_to_device`) `25aa7cb` `f880735` `551356e` `8f39dce` `f1cf869` `926c6f8` `1c9faa2` `44f6474` `233f890` `a8fe598` `d68e8fb` `1c0c0ad` `9c10acc` `1426f1c` `a3e4cac` |
+| Upstream's ROCm port: the fork has its own siblings, build and `rocm_py` | `da7983b` (except the allocator hunk, applied on 2026-10-21) `0ca49f2` (except `host_to_device`) `25aa7cb` `f880735` `551356e` `8f39dce` `f1cf869` `926c6f8` `1c9faa2` `44f6474` `233f890` `a8fe598` `d68e8fb` `1c0c0ad` `9c10acc` `1426f1c` `a3e4cac` |
 | Tensor parallelism (not available on ROCm) | `94b69de` `6b4e247` `7933814` `9665f7e` `d6fc208` `8114c49` `a530c6c` `0701bde` `3105ded` `f1cfbee` |
 | CUDA-only paths | `d078844` (int8 GEMV; the ROCm sibling is a stub) `3bbc777` + `cea301b` (CUDA GEMM tiles) `2f2b3e6` + `fa61934` (graph-path compile hint for the decode kernels; HIP graphs are off by default here) `b68373d` (asserts in `activation.cu`) `9edac21` `116fae6` `d8380c2` (Windows) |
 | Cooperative MoE (`exl3_moe_coop` is a stub on ROCm) | `e2d2475` |

@@ -13,6 +13,7 @@ CarouselAether's gfx1151 box.
 | `rocm_tools/cpu_moe_half_check.py` | CPU MoE kernel at K 1.5–4 (native and swizzled) against GPU reconstruct (L-012) |
 | `rocm_tools/qsa_select_check.py` | QSA sparse decode bounds (L-008). It is in the table, but it is the only model-level guard for that bug. |
 | `rocm_tools/check_exclude_sync.py` | setup.py `ROCM_EXCLUDE` vs `hipcc_probe.sh`'s exclusion regex on every upstream source (L-021); run by CI |
+| `rocm_tools/expandable_oom_check.py` | Whether this torch still hands out unbacked memory after an out-of-memory with expandable segments (R-013). Fills the whole GPU; run before opting back in after a torch or ROCm upgrade. `--off` is the control. |
 | `rocm_tools/sampling_containment_check.py` | Per-job containment of sampling failures on a real model (L-020): sampler, filters, n-gram speculative, async, device error. `-m <model>`. |
 | `rocm_tools/exl3_server/test_{tool_calls,reasoning,messages,errors}.py` | Server unit tests. Plain scripts, not pytest. |
 | `rocm_tools/exl3_webui/tests/*.mjs` | Proxy and tools unit tests (`node --test`), Playwright browser suite, real-model smoke test |

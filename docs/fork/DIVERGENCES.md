@@ -59,11 +59,12 @@ section 2.
 | `generator/generator.py` | Per-job containment of sampling failures (`iterate_gen`) | L-020 |
 | `tests/test_sampling_error_class_.py` (added) | Test for L-020 | L-020 |
 
-### 2.3 Verbatim turboderp backports (61 commits; full list in `UPSTREAM_BACKPORTS.md`)
+### 2.3 Verbatim turboderp backports (61 commits and one partial, `da7983bc`'s allocator hunk; full list in `UPSTREAM_BACKPORTS.md`)
 
 Files:
 
 - **Python:**
+  - `__init__.py` (`95de0ad0`; the `da7983bc` allocator hunk)
   - `generator/{job,generator,async_generator}.py`
   - `generator/sampler/custom.py`
   - `cache/{cache,dsa,recurrent}.py`
@@ -112,14 +113,16 @@ remains, for example `glm4v.py`, `qwen3_5.py`, `stloader.*`, `q_cache_kernels.cu
 
 ## 4. State against turboderp `master` (v1.6.3)
 
-- **Already carried:** 61 commits; see `UPSTREAM_BACKPORTS.md` § Applied.
+- **Already carried:** 61 commits, plus the allocator hunk of `da7983bc` (2026-10-21, R-013); see
+  `UPSTREAM_BACKPORTS.md` § Applied.
 - **Equivalent fixes carried under other shas:** `96d4db13`, `79d0b817`. `96838c94` was listed
   here, but it was equivalent only in its default. It was applied on 2026-10-17 (R-018).
 - **Pending, triaged on 2026-10-17:** 114 non-merge commits after `151539c7`. The fixes that apply
   to this fork are listed in `UPSTREAM_BACKPORTS.md` § "After v1.6.0" and scheduled in
   [PLAN.md](PLAN.md) F1/F2.
 - **Not applicable by design:**
-  - turboderp's own ROCm backend: `da7983bc`, `0ca49f29` and the rest of that set;
+  - turboderp's own ROCm backend: `da7983bc` (except its allocator hunk), `0ca49f29` and the rest of
+    that set;
   - tensor parallelism;
   - CUDA-only paths;
   - Windows.

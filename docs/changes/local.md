@@ -313,10 +313,24 @@ notes).
   `DSV4Compressor` with in-memory projections, so the chunked-vs-whole check of
   `test_dsv4_state.py` runs without its uncommitted HF helper. 13 cases; four mutations of
   `DSV4CompressorState` fail 6 to 11 of them. Commit `84908cd4`.
-- **Allocator (F6.4):** R-013's cause proven, a stock PyTorch bug (see reviews.md R-013).
+- **Allocator (F6.4):** R-013's cause proven, a stock PyTorch bug (see reviews.md R-013). Fixed
+  on 2026-10-21 (L-022).
 - **CI (F6.5):** `.github/workflows/fork-checks.yml` runs the det-sibling check, the new
   `rocm_tools/check_exclude_sync.py` (ROCM_EXCLUDE vs the probe regex, 181 sources), the
   torch-free server tests and the WebUI node tests on `develop` and its pull requests. Every step
   passed locally in a fresh venv; not yet run on GitHub (the branch is not pushed). Commit
   `9ffb28f3`.
 
+### L-022 Expandable segments off on ROCm (R-013)
+- **Problem:** with PyTorch's expandable segments on (the inherited exllamav3 default), stock
+  PyTorch on ROCm fails `empty_cache()` after `.item()` on freed memory, and after an
+  out-of-memory leaves part of the segment unbacked, so later allocations read back zeros. The
+  generator and server keep running after an inference-time out-of-memory.
+- **Solution:** upstream's own default, `da7983bc` (allocator hunk only): on a HIP torch
+  exllamav3 does not enable them. `PYTORCH_HIP_ALLOC_CONF=expandable_segments:True` opts in.
+- **Cost:** about 530 MB of VRAM on the served Qwen3.8-Flash-Next config, no measurable speed
+  change (reviews.md R-013 has the A/B).
+- **Commits:** `4665cfab` on `fix/rocm-expandable-segments-off` (based on `main`); `def48aed` on
+  `fix/server-allocator-note` (based on `feat/exl3-server-webui`), the `load_vision` note.
+- **Validation:** **Validated**: `tests/test_rocm_allocator_default_.py` (4 cases; the default and
+  the inert switch fail on the old code); `rocm_tools/expandable_oom_check.py` 3/4 bad on, 0/4 off.

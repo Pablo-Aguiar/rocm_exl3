@@ -92,7 +92,7 @@ Experimental, **?** = Unknown.
 | R-010 | `/health` ok on dead generator | unconditional | Report error | — | server test | Fixed `d247dde1` | V |
 | R-011 | Unbounded breaker cache | client-keyed cache | Cap + validate | — | unit test | Fixed `d247dde1` | V |
 | R-012 | Failed patches silent | list discarded | Warn; C fatal or strict mode | — | simulated failure | Fixed `508f3754` `5794757f` `c63868dd` | V |
-| R-013 | `empty_cache` assert after long runs | stock PyTorch (ROCm) expandable-segments bug: `.item()` on a since-freed block, then `empty_cache()` | Not fixed; default change or `free_mem()` guard is a maintainer decision | — | 4-line torch-only reproducer; `test_ext_norm_.py` 3/3 fail on, 3/3 pass off | P (cause proven) | P |
+| R-013 | `empty_cache` assert after long runs | stock PyTorch (ROCm) expandable-segments bug: `.item()` on a since-freed block, then `empty_cache()` | Expandable segments off on ROCm (upstream `da7983bc` allocator hunk); a second failure, unbacked memory after an out-of-memory, decided it | `4665cfab`, `def48aed` | `tests/test_rocm_allocator_default_.py` (2/4 fail on the old code); `expandable_oom_check.py` 3/4 bad on, 0/4 off; served config fits off (+530 MB) | V | V |
 | R-014 | MLA absorb may be finite-but-wrong | divisibility without pointer_range | Triage | `6b3d0fe8` | fp32 reference on gfx1100: all variants exact on Triton 3.8 | Closed, not affected (hint: F7.8) | V |
 | R-015 | Host affinity stays confined | per-process by design | Test, then decide | — | reload with different `-mct` | P (F1 tests) | P (code) |
 | R-016 | Gates not run on gfx1100 | non-portable scripts | Portable gate | `8c9e7f52` `fb432890` | `gate_min.sh` reproduces 2026-10-17 counts | Partly fixed (WMMA golden: F6) | V |

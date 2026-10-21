@@ -98,9 +98,13 @@ of guards, **not** environment variables.
 
 These come from upstream. They are listed here because ROCm diagnosis uses them:
 
-- `EXL3_EXPANDABLE_SEGMENTS` (default on): caching-allocator expandable segments. With it on,
-  stock PyTorch on ROCm fails `torch.cuda.empty_cache()` after `.item()` on a since-freed block
-  (R-013, proven 2026-10-20); `0` avoids it.
+- `EXL3_EXPANDABLE_SEGMENTS` (default on, **ignored on ROCm** since 2026-10-21): caching-allocator
+  expandable segments. On a HIP torch exllamav3 leaves them off (upstream `da7983bc`): stock
+  PyTorch on ROCm then fails `torch.cuda.empty_cache()` after `.item()` on a since-freed block,
+  and after an out-of-memory hands out memory that reads back as zeros (R-013).
+  `PYTORCH_HIP_ALLOC_CONF=expandable_segments:True` still opts in, with both failures; it saves
+  about 530 MB on Qwen3.8-Flash-Next. Check a new torch with `rocm_tools/expandable_oom_check.py`
+  first.
 - `EXL3_MOE_CPU_WIDE`: wide CPU MoE GEMV.
 - `EXL3_GDN_PROJ_FP32` and `EXL3_GDN_CONV_TOKEN_MAJOR`: GDN prefill numerics, A/B handles kept at
   the v1.5.3 sync.
