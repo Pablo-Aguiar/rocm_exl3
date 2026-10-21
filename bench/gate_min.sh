@@ -6,7 +6,8 @@
 #
 #   tier 1  server + WebUI tests (no GPU, no model); --browser adds tests/browser.mjs
 #           (Chrome/Chromium from $EXL3_TEST_CHROMIUM, PATH or Playwright's download)
-#   tier 2  hipcc_probe.sh --all for the installed GPU's arch, gen_det_siblings.py --check
+#   tier 2  hipcc_probe.sh --all for the installed GPU's arch, gen_det_siblings.py --check,
+#           the WMMA gate (rocm_tools/wmma_gate.hip) against its golden
 #   tier 3  tests/ under pytest, ONE MODULE PER PROCESS with a timeout (a faulting kernel takes
 #           one module down, not the run; the Windows-simulation tests get their own process)
 #   tier 4  the main() scripts pytest collects nothing from
@@ -32,7 +33,7 @@ while (( $# )); do
     --browser) BROWSER=1; shift ;;
     --tiers) TIERS=$2; shift 2 ;;
     --only-module) ONLY+=("$2"); shift 2 ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -177,6 +178,19 @@ if tier 2; then
   run gen_det_siblings 600 "$PY" rocm_tools/gen_det_siblings.py --check; rc=$?
   (( rc )) && fail=1
   note "$(printf '  %-34s rc=%-3s %s' gen_det_siblings "$rc" "$(tail -1 "$LOGDIR/gen_det_siblings.log")")"
+  # WMMA layout and regression gate: bit-exact against rocm_tools/wmma_gate.golden, which lists
+  # the archs its bits were verified on (others report ARCH MISMATCH). Standalone hipcc build.
+  WARCH=${ARCH:-gfx1100}
+  WBIN=$LOGDIR/wmma/wmma_gate; [[ $WARCH == gfx1151 ]] || WBIN=${WBIN}_$WARCH
+  run wmma_gate_build 900 env "${ROCM_ENV[@]}" GPU_ARCH="$WARCH" OUT_DIR="$LOGDIR/wmma" rocm_tools/build_wmma_gate.sh; rc=$?
+  if (( rc == 0 )); then
+    run wmma_gate 300 env ${SDK:+LD_LIBRARY_PATH="$SDK/lib"} "$WBIN" --golden rocm_tools/wmma_gate.golden; rc=$?
+    msg=$(grep -E 'gate cases passed' "$LOGDIR/wmma_gate.log")
+  else
+    msg="build failed (wmma_gate_build.log)"
+  fi
+  (( rc )) && fail=1
+  note "$(printf '  %-34s rc=%-3s %s' wmma_gate "$rc" "$msg")"
 fi
 
 # ---------------------------------------------------------------- tiers 3-4
