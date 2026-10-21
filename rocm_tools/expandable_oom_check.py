@@ -16,13 +16,20 @@ import argparse, subprocess, sys
 CHILD = r"""
 import sys, torch
 if sys.argv[1] == "on":
-    torch.cuda.memory._set_allocator_settings("expandable_segments:True")
+    # same setter fallback as exllamav3/__init__.py
+    setter = getattr(torch._C, "_accelerator_setAllocatorSettings", None) \
+        or torch.cuda.memory._set_allocator_settings
+    setter("expandable_segments:True")
 held = []
 try:
     while True:
         held.append(torch.empty(256 * 2**20, dtype = torch.uint8, device = "cuda"))
 except torch.OutOfMemoryError:
     pass
+except RuntimeError as e:
+    # some builds report a HIP out-of-memory as a plain RuntimeError
+    if "out of memory" not in str(e).lower():
+        raise
 del held
 x = torch.ones(64 * 2**20, device = "cuda")
 torch.cuda.synchronize()
@@ -38,8 +45,13 @@ def main():
     mode = "off" if args.off else "on"
     bad = 0
     for i in range(args.trials):
-        r = subprocess.run([sys.executable, "-c", CHILD, mode], capture_output = True, text = True,
-                           timeout = 300)
+        try:
+            r = subprocess.run([sys.executable, "-c", CHILD, mode], capture_output = True, text = True,
+                               timeout = 300)
+        except subprocess.TimeoutExpired:
+            print(f"trial {i}: hung (300 s)")
+            bad += 1
+            continue
         line = next((l for l in r.stdout.splitlines() if l.startswith("WRONG")), None)
         if r.returncode != 0 or line is None:
             print(f"trial {i}: process failed (rc {r.returncode})")
