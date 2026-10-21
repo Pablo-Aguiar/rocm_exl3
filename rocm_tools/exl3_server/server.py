@@ -852,6 +852,19 @@ async def health():
     return {"status": "ok"}
 
 
+def rocm_patch_status() -> dict | None:
+    """exllamav3.rocm_py.status() (active, strict, applied lines, failed patches), or None off ROCm
+    or with a library that predates it. A failed correctness patch stops the import, so a running
+    server only ever lists non-fatal failures here"""
+    try:
+        from exllamav3 import rocm_py
+        if not rocm_py.is_rocm() or not hasattr(rocm_py, "status"):
+            return None
+        return rocm_py.status()
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
 @app.get("/props")
 async def props():
     hf_tok = getattr(state.tokenizer, "hf_tokenizer", None)
@@ -873,6 +886,8 @@ async def props():
         "ngram_table": ("ram_locked" if state.ngram_lock else
                         "ram" if getattr(state.args, "ngram_ram", False) else "disk"),
         "ngram_locked_bytes": state.ngram_lock["bytes_locked"] if state.ngram_lock else 0,
+        # ROCm patch state: applied patches and the ones that failed without stopping the import
+        "rocm_patches": rocm_patch_status(),
     }
 
 
