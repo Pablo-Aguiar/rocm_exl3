@@ -5,8 +5,13 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 revision=6a1a922d269908a29cbd4b49c27e6a8e7fd10fae
 # llama.cpp checkout to take tools/ui from: the first argument, else $LLAMA_CPP_DIR, else ~/llama.cpp
 source_checkout="${1:-${LLAMA_CPP_DIR:-$HOME/llama.cpp}}"
-if ! git -C "$source_checkout" rev-parse --git-dir >/dev/null 2>&1; then
-  echo "prepare.sh: no llama.cpp git checkout at $source_checkout; pass its path or set LLAMA_CPP_DIR" >&2
+# The path must be the top of a git checkout (not a folder inside another repository) that holds the
+# pinned revision; anything else gets this hint instead of git's own error
+if ! top="$(git -C "$source_checkout" rev-parse --show-toplevel 2>/dev/null)" ||
+   [ "$(realpath -- "$top")" != "$(realpath -- "$source_checkout")" ] ||
+   ! git -C "$source_checkout" cat-file -e "$revision^{commit}" 2>/dev/null; then
+  echo "prepare.sh: $source_checkout is not a llama.cpp checkout with revision $revision;" \
+       "pass its path or set LLAMA_CPP_DIR (git -C <checkout> fetch origin $revision if it is older)" >&2
   exit 1
 fi
 source_checkout="$(realpath -- "$source_checkout")"
