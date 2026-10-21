@@ -95,8 +95,8 @@ and is readable with `git show 847eab47^:rocm_tools/ROCM_PORT_MAP.md`.
 ## Phase B2 (2026-10-08 to 10-12): reformat, backports, serving tune-up
 
 - **2026-10-08.** The machine was reformatted.
-  - The repo moved to a new local path; `fix/local-paths` (`2df73d0c`, L-015).
-  - The first `develop` merge of that branch (`bdae0248`) was reset and redone as `b9d3bf1f`.
+  - The repo moved to a new local path; `fix/local-paths` (`a08a974a`, L-015).
+  - The first `develop` merge of that branch (`bdae0248`) was reset and redone as `7e9286f1`.
 - **2026-10-09.**
   - Comparison with turboderp v1.6.0, which now has native ROCm.
   - The QSA/MLA fix was written for the maintainer's private copy of upstream (outside this
@@ -111,7 +111,7 @@ and is readable with `git show 847eab47^:rocm_tools/ROCM_PORT_MAP.md`.
   Branches were rebased onto `5226de53` and amended, and `develop` was rebuilt by merges. Earlier
   merge commits (`3e6d8b89`, `e3ccbb21`, `a4147551`, `be59ea2f`, `bd99a7bb`, `6f13ef59`,
   `02f390b9`) were discarded by `reset: moving to origin/develop`.
-- **2026-10-11.** `feat/hwlog` (`32f79e90`) and doc commit `fda912d1` were merged into
+- **2026-10-11.** `feat/hwlog` (`192e2a4c`) and doc commit `b1565631` were merged into
   `develop`. They were removed on 10-12 by a reset to `origin/develop`, at the maintainer's
   request (L-016).
 - **2026-10-12.**
@@ -119,14 +119,14 @@ and is readable with `git show 847eab47^:rocm_tools/ROCM_PORT_MAP.md`.
     first pick on a short-lived `fix/cpu-moe-frac` was abandoned.
   - The prefill drop was traced to the host-core reservation, fixed with one worker per physical
     core (L-011).
-  - Last push: `origin/develop` = `bf0ecd38`. `develop` was then 2 commits ahead (`7696b32d`,
-    `485be61a`), and still is.
+  - Last push: `origin/develop` = `ff9a490e`. `develop` was then 2 commits ahead (`1f5decb7`,
+    `9b296a6c`), and still is.
 - **2026-10-13/14.** The server was integrated into an external agent harness (DSH). This is the
   source of the serving numbers in [OVERVIEW.md](OVERVIEW.md); none of it is in this repo.
 
 ## Phase B3 (2026-10-16 to 10-17): reviews and consolidation
 
-- **2026-10-16.** A review of `485be61a` (run by another agent):
+- **2026-10-16.** A review of `9b296a6c` (run by another agent):
   - eight findings;
   - ~1000 tests run on adapted copies;
   - documented outside the repo.

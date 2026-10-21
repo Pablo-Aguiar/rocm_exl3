@@ -64,7 +64,7 @@ Already in this fork:
 
 - `96d4db1` (lane-0 block-sum store) is on `fix/reduce-lane0-store`.
 - `96838c9` (HIP graphs off by default): the *default* was matched by `fix/rocm-hip-graphs-default`
-  (`28718839`), but not the mechanism. That mattered: upstream's later eager-path fixes key on
+  (`270bd6c2`), but not the mechanism. That mattered: upstream's later eager-path fixes key on
   `Graph::disabled`. The commit itself was applied on 2026-10-17; see "Applied on 2026-10-17" and
   `docs/changes/reviews.md` R-018.
 - `79d0b81` (prefill split fix, row-tiled KV append) corresponds to CarouselAether `1132e76` (`EXL3_ROCM_PREFILL_SPLITS`, `EXL3_ROCM_KV_UPDATE_ROWS`), which is in `main`.
@@ -81,11 +81,11 @@ commit is a `git cherry-pick -x`. Upstream-owned files take the change verbatim;
 | `6584919d` | CPU MoE: clear the module's worker reference on unload | clean; same test |
 | `b995f660` | DSv4: count the whole SWA ring in the checkpoint size | clean; test `tests/test_dsv4_checkpoint_size_.py` |
 | `03d00429`, `74d48b7a`, `ef55f38b` | QSA / MLA eager top-k bounded to the scored width; DSA-on-MLA workspace | clean; tests `tests/test_bc_sparse_selection_bounds_.py`, `tests/test_dsa_topk_live_prefix_.py` |
-| `96838c94` | ROCm: disable graphs by default (`Graph::disabled`, BC `run()` passes `nullptr` when disabled) | clean. The `graph.cu` part is not compiled on ROCm; the fork's sibling sets the flag in `f2160633`. Without it the previous row is inert with graphs off. |
+| `96838c94` | ROCm: disable graphs by default (`Graph::disabled`, BC `run()` passes `nullptr` when disabled) | clean. The `graph.cu` part is not compiled on ROCm; the fork's sibling sets the flag in `435850ee`. Without it the previous row is inert with graphs off. |
 | `e6871da4` | RoPE: accurate sin/cos | test file conflict: `tests/kernels/rope/` does not exist here, so the test is carried as `tests/test_rope_long_positions_.py`; `rocm/rope_rdna.hip` regenerated |
 
-Local commits on the same branch: `f2160633` (graph_rdna marks a non-capturing graph disabled),
-`32a59e58` and `e278b1ea` (tests).
+Local commits on the same branch: `435850ee` (graph_rdna marks a non-capturing graph disabled),
+`161d22a9` and `52b40d30` (tests).
 
 ## Applied on 2026-10-20 (PLAN F1.5)
 
@@ -123,7 +123,7 @@ On branch `fix/turboderp-image-token-id`, based on `fix/turboderp-backports-f15`
 
 | upstream | change | notes |
 |---|---|---|
-| `cc29deed` | `Config` reads `image_token_id` (or `image_token_index`) in the base class | clean. Qwen3.5/3.8 dense (`Qwen3_5VLConfig`) had no `image_token_id`, so `Tokenizer.hf_chat_template(..., embeddings=...)` raised `AttributeError` there; Qwen3.8-27B now reads 248056. The server's fallback (`05742260`) becomes redundant on `develop` but stays: it keeps `feat/exl3-server-webui` working against a library without this commit, and it reports a missing id as a 500. |
+| `cc29deed` | `Config` reads `image_token_id` (or `image_token_index`) in the base class | clean. Qwen3.5/3.8 dense (`Qwen3_5VLConfig`) had no `image_token_id`, so `Tokenizer.hf_chat_template(..., embeddings=...)` raised `AttributeError` there; Qwen3.8-27B now reads 248056. The server's fallback (`7b8b95aa`) becomes redundant on `develop` but stays: it keeps `feat/exl3-server-webui` working against a library without this commit, and it reports a missing id as a 500. |
 
 ## Applied on 2026-10-21 (R-013)
 
@@ -131,7 +131,7 @@ On branch `fix/rocm-expandable-segments-off`, based on `main`.
 
 | upstream | change | notes |
 |---|---|---|
-| `da7983bc` (allocator hunk of `__init__.py` only) | `_default_allocator_settings()` returns early on a HIP torch: no expandable segments on ROCm | The rest of `da7983bc` is upstream's ROCm port and stays out (see "Not applied"); its `_default_triton_backend()` hunk is a separate subject and was not taken. Stock PyTorch on ROCm fails `empty_cache()` with expandable segments on and hands out unbacked memory after an out-of-memory (reviews.md R-013). Commit `4665cfab`, with `tests/test_rocm_allocator_default_.py` and `rocm_tools/expandable_oom_check.py`. |
+| `da7983bc` (allocator hunk of `__init__.py` only) | `_default_allocator_settings()` returns early on a HIP torch: no expandable segments on ROCm | The rest of `da7983bc` is upstream's ROCm port and stays out (see "Not applied"); its `_default_triton_backend()` hunk is a separate subject and was not taken. Stock PyTorch on ROCm fails `empty_cache()` with expandable segments on and hands out unbacked memory after an out-of-memory (reviews.md R-013). Commit `886794a9`, with `tests/test_rocm_allocator_default_.py` and `rocm_tools/expandable_oom_check.py`. |
 
 ## F1.6: `cf15c604` (gfx1150 grid-barrier hang), not applied
 
@@ -180,7 +180,7 @@ The range holds 114 non-merge commits. Nothing in it is applied yet. Each verdic
 input to `docs/fork/PLAN.md`, and phase numbers (F1…F8) refer to that plan.
 
 "Clean" or "conflicts" records the result of `git cherry-pick --no-commit` onto `develop`
-`485be61a`, followed by a reset, on 2026-10-17. A file "compiled as-is" is not in
+`9b296a6c`, followed by a reset, on 2026-10-17. A file "compiled as-is" is not in
 `ROCM_EXCLUDE`. Per ADR-001 such a fix is picked verbatim, without a sibling port.
 
 ### Apply: correctness fixes that affect this fork (PLAN F1/F2)
@@ -257,8 +257,8 @@ Status 2026-10-20: the first 13 rows are done; see "Applied on 2026-10-20". The 
 | `8048567a` | drop the top-K tail when the K-th token is 32 nats below the max |
 | `3ef546ea` | YaRN scale handling matches transformers 5.17 (except Mistral-4) |
 | `02446529`, `b87823e6` | GDN/KDA recurrent state stored in fp16 by default (and the earlier opt-in) |
-| `b28e19da` | CPU MoE: restore default pinning on Linux, no topology subprocess (#471); interacts with the server override `9d2c4540` |
-| `cc29deed` | Qwen3-VL: read `image_token_id` in the base config; **applied 2026-10-21** (PLAN F8.6), the server fallback `05742260` kept |
+| `b28e19da` | CPU MoE: restore default pinning on Linux, no topology subprocess (#471); interacts with the server override `893babe7` |
+| `cc29deed` | Qwen3-VL: read `image_token_id` in the base config; **applied 2026-10-21** (PLAN F8.6), the server fallback `7b8b95aa` kept |
 
 ### Features and performance: evaluate separately (PLAN F7)
 

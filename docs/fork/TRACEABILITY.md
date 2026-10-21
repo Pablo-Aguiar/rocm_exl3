@@ -55,27 +55,27 @@ Experimental, **?** = Unknown.
 
 | ID | Problem | Cause | Solution | Commits | Test / evidence | State | Ev. |
 |---|---|---|---|---|---|---|---|
-| L-001 | Qwen-Next decode incoherent | lane race in block reduce | Lane-0 store | `b60f2dcc` (+`44ac769f`) | decode PPL gap closed (commit) | A (R vs `96d4db13`) | R/U |
-| L-002 | NULL-read faults in long serving | graph replay (mechanism unknown) | Graphs off everywhere; server forces off | `28718839` `e1b27000` | 222k vs 423k tokens A/B | A | P |
-| L-003 | bincount on −1 experts | fp16 overflow; pageable non-blocking copies | fp32 down proj; pinned staging | `b0b94d5e` `e9dfd901` | `nan_trace.py`; original failure not reproduced | A | U |
-| L-004 | Generator latched on NaN draft score | NaN drafter logits (cause unknown) | Non-finite → 0, logged | `fc760087` `ae78c362` | `test_draft_confidence_nonfinite.py` | A | V |
-| L-006 | Missing server features | — | Reasoning, vision, tools, streaming args | `51d34efb`…`f3fd9970` | server tests (44 passed 2026-10-16) | A | V |
-| L-007 | No browser UI | — | llama.cpp WebUI proxy | `06266e15`…`c93751f1` | node + Playwright (25 passed) | A | V |
-| L-008 | GPU faults serving Qwen3.8-Flash-Next | full-width top-k over stale scores | Fill stale tail with −inf (Python), superseded by the C++ bound (R-005/R-018) | `e24841e6` `5a4a2118`; retired `72ea7666` | `qsa_select_check.py` (PASS on the installed build with the patch off and on, 2026-10-20) | S (retired 2026-10-20) | P |
-| L-009 | Generation errors looked like disconnects | exception escaped stream | Error event / 500 | `e0fbca13` `c93751f1` | `test_errors.py` | A | V |
-| L-010 | Unpinned decode 24.7 vs 28.7 t/s | scheduler on this CPU | Server pins by default | `9d2c4540` | A/B ×3 | A | P |
-| L-011 | Prefill −13% after backports | 17 vs 18 workers | One worker per physical core | `d3f86169` | 878 vs 711 t/s | A | P |
-| L-012 | Swift quant loops under `-mcl` | 3.5 bpw read as K=3 | Backport `c42ff710` | `b6b78b4e` `008885c0` | `cpu_moe_half_check.py` | A | V |
-| L-013 | Upstream fixes to replaced sources | — | Ported to siblings | `32540a30` `b4aef76f` `3616bc55` `6bd9637b` | `hipcc_probe`, `test_gemv_multirow_tail.py` | A | V |
+| L-001 | Qwen-Next decode incoherent | lane race in block reduce | Lane-0 store | `93e2f589` (+`e158b53a`) | decode PPL gap closed (commit) | A (R vs `96d4db13`) | R/U |
+| L-002 | NULL-read faults in long serving | graph replay (mechanism unknown) | Graphs off everywhere; server forces off | `270bd6c2` `6f944360` | 222k vs 423k tokens A/B | A | P |
+| L-003 | bincount on −1 experts | fp16 overflow; pageable non-blocking copies | fp32 down proj; pinned staging | `5ed0e8f2` `5d734553` | `nan_trace.py`; original failure not reproduced | A | U |
+| L-004 | Generator latched on NaN draft score | NaN drafter logits (cause unknown) | Non-finite → 0, logged | `fecd40e0` `6743907f` | `test_draft_confidence_nonfinite.py` | A | V |
+| L-006 | Missing server features | — | Reasoning, vision, tools, streaming args | `afb5cc73`…`fbff3659` | server tests (44 passed 2026-10-16) | A | V |
+| L-007 | No browser UI | — | llama.cpp WebUI proxy | `50e24dfe`…`ef230335` | node + Playwright (25 passed) | A | V |
+| L-008 | GPU faults serving Qwen3.8-Flash-Next | full-width top-k over stale scores | Fill stale tail with −inf (Python), superseded by the C++ bound (R-005/R-018) | `8008e65d` `c88b1504`; retired `17d6d7d4` | `qsa_select_check.py` (PASS on the installed build with the patch off and on, 2026-10-20) | S (retired 2026-10-20) | P |
+| L-009 | Generation errors looked like disconnects | exception escaped stream | Error event / 500 | `2a855f47` `ef230335` | `test_errors.py` | A | V |
+| L-010 | Unpinned decode 24.7 vs 28.7 t/s | scheduler on this CPU | Server pins by default | `893babe7` | A/B ×3 | A | P |
+| L-011 | Prefill −13% after backports | 17 vs 18 workers | One worker per physical core | `66cd66a7` | 878 vs 711 t/s | A | P |
+| L-012 | Swift quant loops under `-mcl` | 3.5 bpw read as K=3 | Backport `c42ff710` | `ed16da2e` `bcb8260d` | `cpu_moe_half_check.py` | A | V |
+| L-013 | Upstream fixes to replaced sources | — | Ported to siblings | `eeb05195` `422f1172` `c5a48604` `d0d14dc8` | `hipcc_probe`, `test_gemv_multirow_tail.py` | A | V |
 | L-014 | Upstream fixes after v1.5.3 | — | 41 verbatim cherry-picks | see BACKPORTS | upstream tests (in the suite) | A | U |
-| L-019 | Latent upstream fixes after v1.6.0 (PLAN F1.5) | — | 11 cherry-picks (2 with conflicts resolved); `0f685aa9` n/a; `cf15c604` n/a (F1.6) | `3d800ce9`…`da8a0a6d` `c1c7543e` | 3 fork tests, 50 cases; old frac kernel hangs the GPU at K = 5.5 | A | V |
-| L-021 | WMMA gate arch-locked; DSv4 state untested; no CI | golden recorded on gfx1151; test needs an uncommitted module | verified gfx1100 bits; stub-built compressor test; no-GPU CI | `cbce9484` `5d4f2ef0` `84908cd4` `9ffb28f3` | gate 27/27 on gfx1100; 13 cases + mutations; CI steps run locally | A | V |
-| L-020 | One job's sampling failure kills the generator | sampling outside `reap_failed_job` | Per-job containment in `iterate_gen` | `a8351ee5` | `sampling_containment_check.py` 6/6 (old: 5 fail, error latched, pages leaked) | A | V |
+| L-019 | Latent upstream fixes after v1.6.0 (PLAN F1.5) | — | 11 cherry-picks (2 with conflicts resolved); `0f685aa9` n/a; `cf15c604` n/a (F1.6) | `194d36d2`…`e53ec9c5` `46c87e8b` | 3 fork tests, 50 cases; old frac kernel hangs the GPU at K = 5.5 | A | V |
+| L-021 | WMMA gate arch-locked; DSv4 state untested; no CI | golden recorded on gfx1151; test needs an uncommitted module | verified gfx1100 bits; stub-built compressor test; no-GPU CI | `83f45be6` `019c36d2` `d7537407` `17494b4f` | gate 27/27 on gfx1100; 13 cases + mutations; CI steps run locally | A | V |
+| L-020 | One job's sampling failure kills the generator | sampling outside `reap_failed_job` | Per-job containment in `iterate_gen` | `c69d1cd9` | `sampling_containment_check.py` 6/6 (old: 5 fail, error latched, pages leaked) | A | V |
 | L-015 | Docs out of date after reformat | — | CLAUDE.md, paths, BACKPORTS docs | see record | — | A | — |
-| L-017 | No gate runs on this machine | `run_gates.sh` tied to exlproject/gfx1151 | `bench/gate_min.sh` | `8c9e7f52` `fb432890` | reproduces 2026-10-17 counts | A | V |
-| L-018 | WebUI browser test fails (Brave always, Chromium 1/4) | asserted before the request was logged | poll for it | `8f71428c` | 6/6 Brave runs | A | V |
-| L-024 | Personal data and workstation paths in tracked files and commit metadata | docs, examples and defaults written for one machine; personal git e-mail | placeholders, `LLAMA_CPP_DIR`, gitignored `CLAUDE.local.md`, CI `check_private_info.py`, noreply e-mail for new commits; history rewrite prepared, pending | `0dfb0651` `1b66efaa` `87e21b07` `4061d3f7` `e401cb96` `d4b6e3ba` | check clean on `develop`; `--self-test` 13 cases | A | V |
-| L-016 | — | — | hwlog dropped; backup branch | `32f79e90` `fda912d1` | — | tags `archive/feat-hwlog`, `archive/feat-hwlog-docs` (2026-10-20) | — |
+| L-017 | No gate runs on this machine | `run_gates.sh` tied to exlproject/gfx1151 | `bench/gate_min.sh` | `2396b5c8` `42e53df3` | reproduces 2026-10-17 counts | A | V |
+| L-018 | WebUI browser test fails (Brave always, Chromium 1/4) | asserted before the request was logged | poll for it | `2a2e1fec` | 6/6 Brave runs | A | V |
+| L-024 | Personal data and workstation paths in tracked files and commit metadata | docs, examples and defaults written for one machine; personal git e-mail | placeholders, `LLAMA_CPP_DIR`, gitignored `CLAUDE.local.md`, CI `check_private_info.py`, fork commits rewritten to the noreply e-mail (250, trees verified), then an AI co-author trailer and machine paths dropped from commit messages | `ffe897a0` `bb544ffd` `3d3cab3a` `91451366` `5b820804` `687c5798` | check clean on `develop`; `--self-test` 13 cases | A | V |
+| L-016 | — | — | hwlog dropped; backup branch | `192e2a4c` `b1565631` | — | tags `archive/feat-hwlog`, `archive/feat-hwlog-docs` (2026-10-20) | — |
 
 ## Open findings
 
@@ -83,23 +83,23 @@ Experimental, **?** = Unknown.
 |---|---|---|---|---|---|---|---|
 | R-001 | Hang after reload with CPU MoE | seq state survives shutdown | Reset state | `677a1bda` | reload cycles in a subprocess with timeout | Fixed `677a1bda` | V |
 | R-002 | IndexError / wrong sizes on reload | stale `cpu_host` | Clear on unload | `6584919d` | same | Fixed `6584919d` | V |
-| R-003 | Generator dies (DoS) with DRY + images | MM IDs as indices; sampling outside per-job containment | Bound candidates; IDs as breakers; contain sampling failures per job (F5) | — | DRY + MM unit test; `sampling_containment_check.py` | Fixed `d247dde1` `a8351ee5` | V |
+| R-003 | Generator dies (DoS) with DRY + images | MM IDs as indices; sampling outside per-job containment | Bound candidates; IDs as breakers; contain sampling failures per job (F5) | — | DRY + MM unit test; `sampling_containment_check.py` | Fixed `25c42f6f` `c69d1cd9` | V |
 | R-004 | Checkpoint RAM over budget | ring rows under-counted | Count real tensors | `b995f660` | meta-tensor unit test | Fixed `b995f660` | V |
-| R-005 | Stale scores in MLA/DSA single-job | full-width top-k | Narrow scan in C++ | `03d00429` `74d48b7a` `ef55f38b` | long→short contexts, pooled/unpooled, poisoned tail | Fixed `03d00429` `74d48b7a` `ef55f38b` `96838c94` `f2160633` | V |
-| R-006 | Confusing JIT on ROCm | ext.py ignores ROCm build | Error with guidance | — | import with ext absent / ABI mismatch | Fixed `d47bf7e7` | V |
+| R-005 | Stale scores in MLA/DSA single-job | full-width top-k | Narrow scan in C++ | `03d00429` `74d48b7a` `ef55f38b` | long→short contexts, pooled/unpooled, poisoned tail | Fixed `03d00429` `74d48b7a` `ef55f38b` `96838c94` `435850ee` | V |
+| R-006 | Confusing JIT on ROCm | ext.py ignores ROCm build | Error with guidance | — | import with ext absent / ABI mismatch | Fixed `d0398fb8` | V |
 | R-007 | Memops never used | NVIDIA symbol names | Measure, then port 64-bit HIP memops | `fefe485d` `6681a7e5` | rocprof ceiling; wrap test | P (F7) | P |
 | R-008 | RoPE error up to 0.068 at 1M | unreduced angle | `sincos_accurate` | `e6871da4` | upstream long-position test | Fixed `e6871da4` | V |
-| R-009 | Server DRY penalizes breakers | candidate filter missing | Align with library | — | breaker-follower unit test | Fixed `d247dde1` | V |
-| R-010 | `/health` ok on dead generator | unconditional | Report error | — | server test | Fixed `d247dde1` | V |
-| R-011 | Unbounded breaker cache | client-keyed cache | Cap + validate | — | unit test | Fixed `d247dde1` | V |
-| R-012 | Failed patches silent | list discarded | Warn; C fatal or strict mode | — | simulated failure | Fixed `508f3754` `5794757f` `c63868dd` | V |
-| R-013 | `empty_cache` assert after long runs | stock PyTorch (ROCm) expandable-segments bug: `.item()` on a since-freed block, then `empty_cache()` | Expandable segments off on ROCm (upstream `da7983bc` allocator hunk); a second failure, unbacked memory after an out-of-memory, decided it | `4665cfab`, `def48aed` | `tests/test_rocm_allocator_default_.py` (2/4 fail on the old code); `expandable_oom_check.py` 3/4 bad on, 0/4 off; served config fits off (+530 MB) | V | V |
-| R-019 | Nearly full GPU with expandable segments on: garbage or a GPU fault | runtime allocations outside torch's pool fail on a device torch maps to the last MiB (Hypothesis) | Trigger removed by R-013's default; server refuses to start below 256 MiB free with segments on, warns otherwise | `4665cfab`, `4d15640d`, `f64715b3` | `test_headroom.py` (10 cases); garbage config refused at 135 MiB, served config 1187 MiB free | V (mitigation) | P (mechanism) |
+| R-009 | Server DRY penalizes breakers | candidate filter missing | Align with library | — | breaker-follower unit test | Fixed `25c42f6f` | V |
+| R-010 | `/health` ok on dead generator | unconditional | Report error | — | server test | Fixed `25c42f6f` | V |
+| R-011 | Unbounded breaker cache | client-keyed cache | Cap + validate | — | unit test | Fixed `25c42f6f` | V |
+| R-012 | Failed patches silent | list discarded | Warn; C fatal or strict mode | — | simulated failure | Fixed `99b11a15` `4c9c5f42` `476c52d6` | V |
+| R-013 | `empty_cache` assert after long runs | stock PyTorch (ROCm) expandable-segments bug: `.item()` on a since-freed block, then `empty_cache()` | Expandable segments off on ROCm (upstream `da7983bc` allocator hunk); a second failure, unbacked memory after an out-of-memory, decided it | `886794a9`, `5bf0f16f` | `tests/test_rocm_allocator_default_.py` (2/4 fail on the old code); `expandable_oom_check.py` 3/4 bad on, 0/4 off; served config fits off (+530 MB) | V | V |
+| R-019 | Nearly full GPU with expandable segments on: garbage or a GPU fault | runtime allocations outside torch's pool fail on a device torch maps to the last MiB (Hypothesis) | Trigger removed by R-013's default; server refuses to start below 256 MiB free with segments on, warns otherwise | `886794a9`, `09a6b9c6`, `85cbbe14` | `test_headroom.py` (10 cases); garbage config refused at 135 MiB, served config 1187 MiB free | V (mitigation) | P (mechanism) |
 | R-014 | MLA absorb may be finite-but-wrong | divisibility without pointer_range | Triage | `6b3d0fe8` | fp32 reference on gfx1100: all variants exact on Triton 3.8 | Closed, not affected (hint: F7.8) | V |
 | R-015 | Host affinity stays confined | per-process by design | Test, then decide | — | reload with different `-mct` | P (F1 tests) | P (code) |
-| R-016 | Gates not run on gfx1100 | non-portable scripts | Portable gate | `8c9e7f52` `fb432890` | `gate_min.sh` reproduces 2026-10-17 counts | Partly fixed (WMMA golden: F6) | V |
-| R-018 | QSA/MLA eager bound inert with graphs off | graph_rdna passthrough hands run_gr a non-null Graph* | `96838c94` + `Graph::disabled` in the sibling | `96838c94` | `tests/test_bc_sparse_selection_bounds_.py` (graphs off) | Fixed `f2160633` | V |
-| R-017 | Probe compiles gfx110x with 90 KB LDS | probe table not updated with `14cb4922` | Align with setup.py | — | probe vs build flag diff | Fixed `4bee744c` | V |
+| R-016 | Gates not run on gfx1100 | non-portable scripts | Portable gate | `2396b5c8` `42e53df3` | `gate_min.sh` reproduces 2026-10-17 counts | Partly fixed (WMMA golden: F6) | V |
+| R-018 | QSA/MLA eager bound inert with graphs off | graph_rdna passthrough hands run_gr a non-null Graph* | `96838c94` + `Graph::disabled` in the sibling | `96838c94` | `tests/test_bc_sparse_selection_bounds_.py` (graphs off) | Fixed `435850ee` | V |
+| R-017 | Probe compiles gfx110x with 90 KB LDS | probe table not updated with `14cb4922` | Align with setup.py | — | probe vs build flag diff | Fixed `cd3fa172` | V |
 
 ## Gaps that could not be reconstructed
 

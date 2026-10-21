@@ -82,7 +82,7 @@ python -c 'import exllamav3, exllamav3_ext; print(exllamav3.__file__, exllamav3_
 
 ## Last recorded results
 
-From the 2026-10-16 review on `485be61a`. Logs are outside the repo, listed in
+From the 2026-10-16 review on `9b296a6c`. Logs are outside the repo, listed in
 [../history/reviews.md](../history/reviews.md).
 
 | Run | Result |
@@ -115,7 +115,7 @@ exclusions.
 
 Build: `integration/2026-10-17` (`develop` plus the five fix branches), compiled in isolation
 into `build/iso-integ`. The baseline is the installed extension (built 2026-10-12 from
-`3e22691a`). Logs are in the work-log folder (`rocm_exl3-work-2026-10-17/`, outside the repo).
+`1edda544`). Logs are in the work-log folder (`rocm_exl3-work-2026-10-17/`, outside the repo).
 
 **New tests:**
 
@@ -190,12 +190,12 @@ All differences are within ±0.2%.
 
 ## Results of 2026-10-20 (installed rebuild, QSA_TAIL retired, portable gate)
 
-The installed extension was rebuilt from `develop` `ea8ae09e` (sha256 `ba4be63f…`, identical
-when rebuilt again at `badb6d34`). Logs are in the work-log folder (`rocm_exl3-work-2026-10-17/`).
+The installed extension was rebuilt from `develop` `c1a0a3b5` (sha256 `ba4be63f…`, identical
+when rebuilt again at `1826e867`). Logs are in the work-log folder (`rocm_exl3-work-2026-10-17/`).
 
 - `qsa_select_check.py`, Qwen3.8-Flash-Next `-mcl 40`: PASS with `EXL3_ROCM_QSA_TAIL=0` and with it
   on, 3468 sparse steps each. The patch was then retired (L-008).
-- `bench/gate_min.sh --browser` on `develop` `badb6d34` (installed package, QSA_TAIL removed):
+- `bench/gate_min.sh --browser` on `develop` `1826e867` (installed package, QSA_TAIL removed):
   - tier 1: server 10 + 6 + 13 + 8 + 17, WebUI node 25;
   - tier 2: `hipcc_probe.sh --all` 134/134 for gfx1100, `gen_det_siblings --check` ok;
   - tier 3: every module matches the 2026-10-17 per-module counts. `test_ext_norm_.py` failed its
@@ -203,7 +203,7 @@ when rebuilt again at `badb6d34`). Logs are in the work-log folder (`rocm_exl3-w
   - tier 4: both scripts ALL PASS.
 - `browser.mjs` failed its API-key step on every Brave run and 1 in 4 Chromium runs (a race in the
   test, L-018). With the fix, 6/6 Brave runs pass, and `gate_min.sh --tiers 1 --browser` passes
-  on `develop` `d866741e`. Brave is the only Chromium browser installed here; the gate uses
+  on `develop` `c5e6dfac`. Brave is the only Chromium browser installed here; the gate uses
   Playwright's own Chromium (`~/.cache/ms-playwright/chromium-*`) instead.
 - R-014 triage (`_mla_absorb_kernel`, Triton 3.8.0): bare, div16 and div16 + `pointer_range_32`
   compiles all within 1.2e-4 of fp32 at GLM-5.3 shapes and 6.1e-5 at Mistral-Small-4 shapes, no
@@ -221,7 +221,7 @@ Logs in the work-log folder (`rocm_exl3-work-2026-10-17/`).
   2026-10-20 counts except `test_gated_delta_rule.py`, where the two OOM cases ran because
   `TMPDIR` pointed inside the worktree (pytest took the worktree as rootdir and the
   `--deselect` ids missed); tier 1's WebUI tests failed for the same reason and for the missing
-  `.cache/ui`. Fixed in the gate (`d50fab12`), reproduced and checked.
+  `.cache/ui`. Fixed in the gate (`c975b357`), reproduced and checked.
 - **Coherence**, Qwen3.8-27B, chat-formatted prompt, `DefaultSampler` (seed 1234) and argmax, 160
   tokens: installed `develop` build and the integration build give identical, coherent text
   (`chat_smoke_*.log`). `gen_smoke.py`'s raw completion prompt makes this chat model repeat `A:`
@@ -231,8 +231,8 @@ Logs in the work-log folder (`rocm_exl3-work-2026-10-17/`).
 - **WMMA gate on gfx1100**: 27/27 math, bit-identical to the gfx1151 golden
   (`wmma_gate_gfx1100_vs_gfx1151golden.log`).
 - **R-013**: `r013_2026-10-20/` (logs and reproducers).
-- **`develop` `77d20d93`, installed rebuild** (sha256 `ec74a119…`; before: `ba4be63f…`),
-  `gate_min.sh --browser -m Qwen3.8-27B` (`gate_min_develop_77d20d93/`): **PASS**.
+- **`develop` `2766f925`, installed rebuild** (sha256 `ec74a119…`; before: `ba4be63f…`),
+  `gate_min.sh --browser -m Qwen3.8-27B` (`gate_min_develop_2766f925/`): **PASS**.
   - Tier 1: server 10 + 6 + 13 + 8 + 17, WebUI 25, browser 16 checks.
   - Tier 2: `hipcc_probe` 134/134, `gen_det_siblings` ok, WMMA gate 27/27.
   - Tier 3: every module as on 2026-10-20, plus `test_dsv4_compressor_state_` 13,

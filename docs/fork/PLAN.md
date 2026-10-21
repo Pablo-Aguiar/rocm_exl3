@@ -4,7 +4,7 @@
 (`PLANO_IMPLEMENTACAO.md`, kept outside the repository) and every earlier plan as the reference
 for next steps. Progress is tracked in the table below.
 
-**Baseline:** `develop` `485be61a`, or this documentation merged on top of it. Upstream state at
+**Baseline:** `develop` `9b296a6c`, or this documentation merged on top of it. Upstream state at
 planning time:
 
 - turboderp `master` `a3bfbfd0` (v1.6.3);
@@ -34,7 +34,7 @@ Item kinds:
 | Phase | State (2026-10-20) |
 |---|---|
 | F0 | **Done** (2026-10-20). Baseline recorded (`baseline.txt` in the log folder). `develop` and the topic branches pushed to `origin`; the dropped hwlog commits kept as tags `archive/feat-hwlog` and `archive/feat-hwlog-docs`. Portable gate `bench/gate_min.sh` (L-017): on `develop` it reproduces the 2026-10-17 per-module counts. |
-| F1.1–F1.3 | **Done**, plus R-018 (`96838c94` + `Graph::disabled`), which F1.3 needed. Installed extension rebuilt from `develop` on 2026-10-20; QSA_TAIL **retired** (`72ea7666`) after `qsa_select_check.py` passed with it off and on. |
+| F1.1–F1.3 | **Done**, plus R-018 (`96838c94` + `Graph::disabled`), which F1.3 needed. Installed extension rebuilt from `develop` on 2026-10-20; QSA_TAIL **retired** (`17d6d7d4`) after `qsa_select_check.py` passed with it off and on. |
 | F1.4 | **Closed, not affected** (2026-10-20): on Triton 3.8 / gfx1100 the bare, div16 and div16 + `pointer_range_32` absorb compiles are all exact (R-014). The hint's LDS/spill reduction moved to F7.8. `6b3d0fe8` is not cherry-picked: it needs `f8807350` (turboderp's native ROCm backend). |
 | F1.5 | **Done** (2026-10-20): 11 of the 13 commits picked (L-019), `0f685aa9` not applicable; three fork tests (50 cases). The second group of the triage table (`8962e94a` onward) is still open. |
 | F1.6 | **Closed, not applicable** (2026-10-20): the sibling GEMM/MGEMM grids never exceed one block per WGP. The MoE kernel's occupancy-sized grid (capped at 2 per WGP, `EXL3_ROCM_MOE_BPS=1` forces 1) is the remaining analogue on other parts. |
@@ -44,7 +44,7 @@ Item kinds:
 | F5 | **Done** (2026-10-20, L-020): sampling failures contained per job; `rocm_tools/sampling_containment_check.py`. |
 | F6 | **Done** (2026-10-20, branch `feat/f6-test-infra`; R-013 fixed 2026-10-21, `fix/rocm-expandable-segments-off`): R-017; WMMA golden verified bit-identical on gfx1100 and run by `gate_min` tier 2 (F6.2); DSv4 compressor state test without the HF module (F6.3); R-013 cause proven, a stock PyTorch expandable-segments bug; on 2026-10-21 a second failure (unbacked memory after an out-of-memory) decided it, and expandable segments are off on ROCm, +530 MB on the served config (F6.4); CI workflow for tier 1 and the static checks, first GitHub run green on 2026-10-21 (F6.5). |
 | F7, F8 | Open |
-| F9 | **In progress** (2026-10-21, L-024): personal and machine paths gone from tracked files except the justified upstream ones, `CLAUDE.local.md` for machine notes, a CI check (`rocm_tools/check_private_info.py`), new commits under the GitHub noreply address. Open: adopting the prepared history rewrite of the e-mail (force-push, maintainer's call), licenses, README identity and clone URL, release notes. |
+| F9 | **In progress** (2026-10-21, L-024): personal and machine paths gone from tracked files except the justified upstream ones, `CLAUDE.local.md` for machine notes, a CI check (`rocm_tools/check_private_info.py`), the fork's commits rewritten to the GitHub noreply address. Open: licenses, README identity and clone URL, release notes. |
 
 ## Order and dependencies
 
@@ -68,7 +68,7 @@ F0 baseline & safety ─┬─> F1 clean upstream fixes ──> F2 RoPE ──�
      GPU.
   2. Decide whether to push `develop` and `docs/fork-consolidation`. This needs the
      maintainer's approval.
-  3. Decide whether to keep `feat/hwlog` (reflog-only, `32f79e90`) under a tag before the
+  3. Decide whether to keep `feat/hwlog` (reflog-only, `192e2a4c`) under a tag before the
      reflog expires (L-016).
   4. Create a **portable minimum gate**, `bench/gate_min.sh` or a parameterised
      `run_gates.sh`:
@@ -251,7 +251,7 @@ If an item fails these, record it as tried, with the numbers, and keep the basel
 | F8.3 | Native teardown SIGSEGV | Root cause, or proof that it is upstream's or HIP's |
 | F8.4 | NaN in the MTP drafter (L-004) | Use `EXL3_NAN_CHECK` (turboderp `25402630`, backport candidate) to catch the first occurrence |
 | F8.5 | The ROCm 10 graph-replay faults (L-002) | Only if graphs are ever wanted again |
-| F8.6 | `cc29deed` vs the server's `image_token_id` fallback (`05742260`) | **Done** 2026-10-21: `cc29deed` applied; the fallback is redundant on `develop` but kept (UPSTREAM_BACKPORTS) |
+| F8.6 | `cc29deed` vs the server's `image_token_id` fallback (`7b8b95aa`) | **Done** 2026-10-21: `cc29deed` applied; the fallback is redundant on `develop` but kept (UPSTREAM_BACKPORTS) |
 | F8.7 | Behaviour-changing upstream sampling commits (`7b3e6898` top-P convention, `8048567a` top-K tail, `3ef546ea` YaRN scale) | Adopt or not; this changes outputs |
 
 ## F9 Publication preparation (ARCH), no publishing

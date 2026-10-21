@@ -7,7 +7,7 @@ the notes themselves are not part of the repo). Platform: **gfx1100** (RX 7900 X
 i9-9980XE 18 cores, CachyOS, ROCm 10 pip SDK, Python 3.14, torch `2.15.0.dev+rocm10.0`).
 
 `develop` is `main` plus a `--no-ff` merge of each topic branch. Every record below is active on
-`develop` (HEAD `485be61a`) unless its status says otherwise. Branch history (rewrites, resets,
+`develop` (HEAD `9b296a6c`) unless its status says otherwise. Branch history (rewrites, resets,
 abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
 
 ## Library correctness
@@ -22,9 +22,9 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
   compiled as-is on ROCm.
 - **Upstream difference:** the same fix exists upstream as turboderp `96d4db13` (#427); the fork's
   commit is not patch-identical (extra comment). `73d8fc6d` (`__syncthreads` after reading the
-  result) is backported on top (`44ac769f`).
+  result) is backported on top (`e158b53a`).
 - **Solution:** only lane 0 stores.
-- **Commits:** `b60f2dcc` (branch `fix/reduce-lane0-store`).
+- **Commits:** `93e2f589` (branch `fix/reduce-lane0-store`).
 - **Validation:** **Reported** in the commit (decode PPL gap); no dedicated regression test in the
   repo. **Upstream-confirmed** by `96d4db13`.
 - **Status:** active. Redundant with upstream once the fork rebases onto a turboderp base that has
@@ -42,12 +42,12 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
 - **Upstream difference:** turboderp `96838c94` made the same default change upstream, but
   through `Graph::disabled`, so BC sites run with `graph == nullptr`. This fork's passthrough
   kept a non-null `Graph*`, which made upstream's later eager-path fixes inert. Corrected on
-  2026-10-17 (R-018, `96838c94` + `f2160633`). Greedy decode on Qwen3.8-27B is bit-identical
+  2026-10-17 (R-018, `96838c94` + `435850ee`). Greedy decode on Qwen3.8-27B is bit-identical
   between the two mechanisms.
 - **Solution:** every BC step eager unless `EXL3_ROCM_HIP_GRAPHS=1`. The server also sets
-  `EXL3_ROCM_HIP_GRAPHS=0` unless already set (`e1b27000`), so it is safe on library builds that
+  `EXL3_ROCM_HIP_GRAPHS=0` unless already set (`6f944360`), so it is safe on library builds that
   still default graphs on.
-- **Commits:** `28718839`, `683b9ae2` (branch `fix/rocm-hip-graphs-default`), `e1b27000`
+- **Commits:** `270bd6c2`, `1d60ca07` (branch `fix/rocm-hip-graphs-default`), `6f944360`
   (`feat/exl3-server-webui`). Supersedes the 7.14 gating of C-009.
 - **Validation:** **Proven** by A/B: a 2-user long-generation load faulted after 222k decode tokens
   with graphs on and ran 423k tokens clean with them off, at the same speed (42.3 vs 40.7 t/s on
@@ -70,7 +70,7 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
   `modules/block_sparse_mlp_cpu.py`, `modules/moe_batch_recon.py`, `modules/sliding_attn.py`,
   `util/device_copy.py`.
 - **Solution:** backports, the second adapted (only `host_to_device` from `0ca49f29`).
-- **Commits:** `b0b94d5e`, `e9dfd901`, `beab0730` (`rocm_tools/nan_trace.py`) on
+- **Commits:** `5ed0e8f2`, `5d734553`, `4acbc940` (`rocm_tools/nan_trace.py`) on
   `fix/cpu-moe-fp16-overflow`.
 - **Validation:** **Upstream-confirmed.** The original bincount failure was **never reproduced**
   locally; the confounders found while chasing it are L-012, L-014 and the `-asnf` note in
@@ -88,7 +88,7 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
   token anyway) and `add_label` drops it; the first occurrence and every 100th are logged.
 - **Components:** `generator/draft_confidence.py` (upstream file; logged in
   `rocm_patches/UPSTREAM_PY_CHANGES.md`).
-- **Commits:** `fc760087`, `ae78c362` (`fix/draft-confidence-nonfinite`).
+- **Commits:** `fecd40e0`, `6743907f` (`fix/draft-confidence-nonfinite`).
 - **Validation:** **Validated**: `tests/test_draft_confidence_nonfinite.py`.
 - **Upstream difference:** "the same code is in turboderp's master" per the commit; upstream
   `25402630` (EXL3_NAN_CHECK) later added a fail-fast check on non-finite target logits.
@@ -98,20 +98,20 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
 
 ### L-006 Server features: draft window budget, reasoning, vision, tool calls
 - **Problem / solution, one per commit:**
-  - `51d34efb` a job reserves `max_new + 1 + num_draft_tokens`; without `max_tokens` the server
+  - `afb5cc73` a job reserves `max_new + 1 + num_draft_tokens`; without `max_tokens` the server
     asked for the whole remaining context, so drafting requests did not fit and failed with 500.
-  - `69cf6763` `reasoning_content`, `thinking_budget_tokens`, `/v1/chat/completions/control`
+  - `4777529c` `reasoning_content`, `thinking_budget_tokens`, `/v1/chat/completions/control`
     (llama.cpp semantics), `timings_per_token`.
-  - `a719b6d3` `-vision`: the vision encoder loads **before** the text model, because with
+  - `310c69b5` `-vision`: the vision encoder loads **before** the text model, because with
     expandable segments `Model.load()`'s `empty_cache` fails on ROCm once the text model is
     resident; image embeddings cached per sha256 (LRU 32) so prefix caching survives turns; `-vmp`.
-  - `05742260` image placeholder falls back to `config.json`'s `image_token_id` (Qwen3.5/3.8 dense
+  - `7b8b95aa` image placeholder falls back to `config.json`'s `image_token_id` (Qwen3.5/3.8 dense
     `Qwen3_5VLConfig` lacks the attribute). Upstream `cc29deed` ("Qwen3-VL: Read image_token_id in
     base config class") likely makes this fallback redundant — **Hypothesis**, not checked.
-  - `423e5a0e` OpenAI tool calling (Qwen3-Coder XML and Hermes JSON bodies, incremental parser).
-  - `f3fd9970` stream tool-call arguments as they are written (llama-server shape).
-  - `70b0d894` EXIF orientation applied before encoding.
-  - `af98e4e5` log how a chat output ended.
+  - `53f17e52` OpenAI tool calling (Qwen3-Coder XML and Hermes JSON bodies, incremental parser).
+  - `fbff3659` stream tool-call arguments as they are written (llama-server shape).
+  - `74b88dfd` EXIF orientation applied before encoding.
+  - `81fb49f7` log how a chat output ended.
 - **Components:** `rocm_tools/exl3_server/{server,messages,reasoning,tool_calls}.py`.
 - **Validation:** **Validated** by `rocm_tools/exl3_server/test_{tool_calls,reasoning,messages,errors}.py`
   (44 tests passed on 2026-10-16, review logs); manual checks on Qwen3.8-Flash-Next and
@@ -122,11 +122,11 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
 - **Solution:** `prepare.sh` extracts the WebUI of a pinned llama.cpp revision (`6a1a922d…`),
   `adapt.mjs` applies anchor-checked edits that fail loudly on a mismatched revision, `server.mjs`
   is a dependency-free Node proxy with a request-field whitelist. Tools and agentic loop
-  (`d940e24b`), JS sandbox and nerdamer (`b21c6ad3`), remote MCP with an opt-in, same-origin-only
-  CORS proxy (`f8246e76`), server tools confined to `--tools-root` with real-path checks and the
-  shell excluded from "all" (`25c5cceb`), image caps and quota errors (`70b0d894`, `53361504`),
-  autostart with the server and `--parent-pid` (`a9b35d83`, `ce359ddd`), mid-stream error display
-  (`c93751f1`), startup errors (`c52f3ee5`).
+  (`ab1c2a6c`), JS sandbox and nerdamer (`d4c5cb65`), remote MCP with an opt-in, same-origin-only
+  CORS proxy (`f4fdd3b2`), server tools confined to `--tools-root` with real-path checks and the
+  shell excluded from "all" (`ba31f7cc`), image caps and quota errors (`74b88dfd`, `aefebfb8`),
+  autostart with the server and `--parent-pid` (`f71299fd`, `c548a065`), mid-stream error display
+  (`ef230335`), startup errors (`71fae218`).
 - **Validation:** **Validated**: `node --test` proxy suite and Playwright browser suite (25 tests on
   2026-10-16); dated runs in [`rocm_tools/exl3_webui/VALIDATION.md`](../../rocm_tools/exl3_webui/VALIDATION.md).
 - **Risks / limits:** documentation is Portuguese only (DOC_AUDIT); machine-specific path defaults
@@ -144,7 +144,7 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
   too.
 - **Solution:** `rocm_py` tracks, per score backing, the highest column that can hold a finite score
   and fills `[t_scan, high)` with −inf when the context shrinks (`EXL3_ROCM_QSA_TAIL`). C++ untouched.
-- **Commits:** `e24841e6`, `5a4a2118` (`rocm_tools/qsa_select_check.py`) on `fix/rocm-qsa-stale-scores`.
+- **Commits:** `8008e65d`, `c88b1504` (`rocm_tools/qsa_select_check.py`) on `fix/rocm-qsa-stale-scores`.
 - **Upstream difference:** turboderp fixed the C++ selection bound directly: `03d00429` (QSA, #494),
   `74d48b7a` (MLA path) and `ef55f38b` (workspace regression introduced by `74d48b7a`). The
   maintainer's private exllamav3 copy carries an independent C++ fix with 38–44 regression tests
@@ -152,9 +152,9 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
 - **Validation:** **Proven** by `qsa_select_check.py` (model-level bounds check).
 - **Risks / limits:** covers only the BC/QSA path; the single-job MLA/DSA path still scans the full
   width (R-005).
-- **Status:** **retired 2026-10-20** (`72ea7666` on `fix/retire-qsa-tail`; `ee13bbea` drops its
+- **Status:** **retired 2026-10-20** (`17d6d7d4` on `fix/retire-qsa-tail`; `20e310ec` drops its
   entry from the correctness table on `fix/rocm-import-guards`). The C++ fix is applied (R-005,
-  R-018). On the installed extension rebuilt from `develop` `ea8ae09e` (sha256 `ba4be63f…`),
+  R-018). On the installed extension rebuilt from `develop` `c1a0a3b5` (sha256 `ba4be63f…`),
   `qsa_select_check.py` on Qwen3.8-Flash-Next `-mcl 40` passed with `EXL3_ROCM_QSA_TAIL=0` and with
   it on: 3468 sparse steps each, every selection inside the context.
 
@@ -163,7 +163,7 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
   traceback, the server logged a false "Client disconnected", the client saw a stream that stopped.
 - **Solution:** streams end with an llama-server-shaped `{"error": …}` event (no `[DONE]`),
   non-streamed requests return 500 with the same body, `n > 1` cancels sibling jobs; WebUI shows it.
-- **Commits:** `e0fbca13`, `c93751f1` (`fix/server-generation-errors`).
+- **Commits:** `2a855f47`, `ef230335` (`fix/server-generation-errors`).
 - **Validation:** **Validated**: `rocm_tools/exl3_server/test_errors.py`.
 - **Limits:** relies on `Generator.reap_failed_job`; errors outside it (e.g. sampler, R-003) still
   kill the shared generator, and `/health` does not report it (R-010).
@@ -175,7 +175,7 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
   runs each, separate starts; 28.65 with `EXL3_MOE_CPU_WIDE=0`).
 - **Solution:** the server sets `EXL3_MOE_CPU_PIN=1` unless set; the library keeps upstream's
   default.
-- **Commits:** `9d2c4540` (`fix/server-moe-cpu-pin`), measurement in UPSTREAM_BACKPORTS (`90ff0068`).
+- **Commits:** `893babe7` (`fix/server-moe-cpu-pin`), measurement in UPSTREAM_BACKPORTS (`3b686838`).
 - **Upstream difference:** turboderp `b28e19da` (2026-10-10) restored pinning by default on Linux
   ("Addresses #471"), so the override may become redundant after that backport (PLAN F7).
 - **Validation:** **Proven** (A/B above, maintainer notes).
@@ -185,11 +185,11 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
 - **Problem:** after the backports, prefill dropped 13% (Qwen3.8-Flash-Next `-mcl 40 -mtp`,
   2048 tokens: 465 vs 531 t/s); decode was unchanged.
 - **Root cause:** **Proven**: the backported host-core reservation (`fa822cf6` / `63a1957f`) sized the
-  pool to physical cores minus one (17 instead of 18). Reverting `b0b94d5e` or `e9dfd901` changed
+  pool to physical cores minus one (17 instead of 18). Reverting `5ed0e8f2` or `5d734553` changed
   nothing; `-mct 18` restored prefill (2048: 526–536 t/s).
 - **Solution:** without `-mct` the server takes one worker per physical core and the library puts
   the host on the workers' SMT siblings.
-- **Commits:** `d3f86169`.
+- **Commits:** `66cd66a7`.
 - **Validation:** **Proven**: server check with a 2219-token prompt, 878 t/s prefill with 18 workers vs
   711 with 17 (maintainer notes, 2026-10-12).
 - **Status:** active.
@@ -202,8 +202,8 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
 - **Root cause:** **Proven**: without `c42ff710`, CPU MoE read a 3.5 bpw trellis (last dim 56) as
   `K = 56 // 16 = 3` (`block_sparse_mlp_cpu.py` `dims_of`, `moe_cpu_host.py` `16 * K`) and decoded
   the experts to garbage with no error. The triage had filed `c42ff710` as performance work.
-- **Commits:** `b6b78b4e` (cherry-pick), `e37091fd`, `008885c0` (`rocm_tools/cpu_moe_half_check.py`),
-  `368c6ed5`; an earlier pick on a short-lived `fix/cpu-moe-frac` branch (`4bc3f612`) was
+- **Commits:** `ed16da2e` (cherry-pick), `6be7a25f`, `bcb8260d` (`rocm_tools/cpu_moe_half_check.py`),
+  `0b1fbadb`; an earlier pick on a short-lived `fix/cpu-moe-frac` branch (`4bc3f612`) was
   abandoned.
 - **Validation:** **Validated**: `cpu_moe_half_check.py`, 12 comparisons at 1.5–4 bpw, native and
   swizzled, row error 1.49–1.81% vs a 4% limit (review log `cpu_moe_half.log`, 2026-10-16); 10 probe
@@ -213,9 +213,9 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
 - **Status:** active.
 
 ### L-013 Backports ported into ROCm siblings
-`031966be` → `32540a30` (`exl3_moe_rdna.hip`), `45ce228e` → `b4aef76f`
-(`quantize_tiles_kernel_rdna.hip.h`), `c74bb35b` → `3616bc55` (`rope_rdna.hip` regenerated),
-`cc50bbb2` → `6bd9637b` (multi-row GEMV tail read in three sibling headers; upstream's own RDNA
+`031966be` → `eeb05195` (`exl3_moe_rdna.hip`), `45ce228e` → `422f1172`
+(`quantize_tiles_kernel_rdna.hip.h`), `c74bb35b` → `c5a48604` (`rope_rdna.hip` regenerated),
+`cc50bbb2` → `d0d14dc8` (multi-row GEMV tail read in three sibling headers; upstream's own RDNA
 kernels had the same code). **Validated**: `hipcc_probe` on gfx1100 for each, and
 `test_gemv_multirow_tail.py`. The probe compiles gfx1100 with a 90 KB LDS budget, while the real
 build uses 64 KB (R-017), so the compile evidence is weaker than "ok" suggests.
@@ -236,7 +236,7 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   without its test file. `0f685aa9` is not applicable (it fixes `batched_scan_replay` and the
   pool round trip of `3a8e2fb8`, neither in this tree). Table and reasons in
   [UPSTREAM_BACKPORTS.md](../../rocm_patches/UPSTREAM_BACKPORTS.md) "Applied on 2026-10-20".
-- **Commits:** `3d800ce9`…`da8a0a6d` (picks), `c1c7543e` (tests).
+- **Commits:** `194d36d2`…`e53ec9c5` (picks), `46c87e8b` (tests).
 - **Validation:** **Validated**: three fork tests, 50 cases, pass on an isolated build. On the old
   code the penalty (decay 0), batch-noise and DSA cases fail, 19 of 25 allocation and 3 of 4
   budget cases fail, and the K = 5.5 frac round trip **hung the GPU** until the process was
@@ -254,7 +254,7 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   of the round, and reaps it through `reap_failed_job` before releasing completed jobs. Device
   errors and BaseExceptions still escape. Upstream-owned file; logged in
   `rocm_patches/UPSTREAM_PY_CHANGES.md`.
-- **Commits:** `a8351ee5` on `fix/generator-sampling-containment` (based on
+- **Commits:** `c69d1cd9` on `fix/generator-sampling-containment` (based on
   `fix/turboderp-backports-f15`, whose `generator.py` matches `develop`).
 - **Validation:** **Validated**: `rocm_tools/sampling_containment_check.py` on Qwen3.8-27B (hybrid,
   recurrent state), 6 of 6; the n-gram case verified 34 draft tokens in the surviving jobs. On
@@ -264,20 +264,20 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
 ## Documentation and process
 
 ### L-015 Contributor documentation and local paths
-`1d2fce67`, `a97f0119`, `3316613f`, `586bb3a9` (`-asnf` hides a VRAM overflow), `5d9c1435`,
-`451e824f`, `7696b32d` (CLAUDE.md); `2df73d0c` (local paths after the 2026-10-08 reformat;
+`fd80eb67`, `3ca9b22d`, `9a451842`, `b380a35e` (`-asnf` hides a VRAM overflow), `aeef0ff7`,
+`2a6f0de9`, `1f5decb7` (CLAUDE.md); `a08a974a` (local paths after the 2026-10-08 reformat;
 generalised on 2026-10-21, L-024);
-`ab8437bf`, `90ff0068`, `e37091fd` (UPSTREAM_BACKPORTS); `c4c215bf`, `368c6ed5` (README diff-surface
+`46d24f0e`, `3b686838`, `6be7a25f` (UPSTREAM_BACKPORTS); `6996194c`, `0b1fbadb` (README diff-surface
 notes).
 
 ### L-016 Work that is not on `develop`
-- `feat/hwlog` (`32f79e90`, "rocm_tools: hwlog.sh, sensor and board-alarm log") and doc commit
-  `fda912d1` were merged into `develop` on 2026-10-11 and dropped by a reset to `origin/develop` on
+- `feat/hwlog` (`192e2a4c`, "rocm_tools: hwlog.sh, sensor and board-alarm log") and doc commit
+  `b1565631` were merged into `develop` on 2026-10-11 and dropped by a reset to `origin/develop` on
   2026-10-12 at the maintainer's request. Since 2026-10-20 they are kept as the annotated tags
   `archive/feat-hwlog` and `archive/feat-hwlog-docs` (pushed to `origin`).
 - `backup/feat-exl3-server-webui-2026-10-05`: pre-rewrite version of `feat/exl3-server-webui`;
   8 of 10 commits are patch-equivalent to `develop`, the other two were split or moved
-  (`251d2b30` → `51d34efb`/`69cf6763`/`a719b6d3`/`06266e15`; `7b4422c5` → `e1b27000` +
+  (`a30fb757` → `afb5cc73`/`4777529c`/`310c69b5`/`50e24dfe`; `7ed6747b` → `6f944360` +
   `fix/rocm-hip-graphs-default`). Nothing found missing.
 - `upstream/rdna4` `b5151ad0` (CarouselAether, gfx12 WMMA) is not merged anywhere (C-010).
 
@@ -289,8 +289,8 @@ notes).
   (`cuda:N` → `cuda:0`, FakeSTC fixes), one pytest module per process with a timeout; a known
   flake counts only if it passes when rerun alone; the two GDN 2047/2049 history cases are
   deselected (OOM in `assert_close`). Logs: `env.txt`, one per step, `summary.txt`.
-- **Commits:** `8c9e7f52`, `fb432890` on `feat/gate-min`.
-- **Validation:** **Validated** on `develop` `badb6d34`: reproduces the 2026-10-17 per-module counts
+- **Commits:** `2396b5c8`, `42e53df3` on `feat/gate-min`.
+- **Validation:** **Validated** on `develop` `1826e867`: reproduces the 2026-10-17 per-module counts
   (TESTING "Results of 2026-10-20").
 - **Limits:** no WMMA golden comparison and no `mgemv_check` (F6.2, DS4 model).
 
@@ -300,7 +300,7 @@ notes).
 - **Cause:** the test asserted on the mock's request log as soon as Regenerate was visible, before
   the authenticated request was logged.
 - **Solution:** poll for it (`expect.poll`, as elsewhere in the test).
-- **Commits:** `8f71428c` on `fix/webui-browser-auth-race` (based on `feat/exl3-server-webui`).
+- **Commits:** `2a2e1fec` on `fix/webui-browser-auth-race` (based on `feat/exl3-server-webui`).
 - **Validation:** **Validated**: 6/6 Brave runs and `gate_min.sh --tiers 1 --browser` pass.
 
 ### L-021 Test infrastructure (PLAN F6)
@@ -308,18 +308,18 @@ notes).
   check passes all 27 cases, and a `--record` run gives bit-identical output for every case. The
   golden's arch line now lists the archs verified (`gfx1151 gfx1100`); `gate_min.sh` tier 2 builds
   and runs the gate. `build_wmma_gate.sh` no longer defaults to the original maintainer's scratch
-  path. Commits `cbce9484` (`feat/f6-test-infra`), `5d4f2ef0` (`feat/gate-min`).
+  path. Commits `83f45be6` (`feat/f6-test-infra`), `019c36d2` (`feat/gate-min`).
 - **DSv4 compressor state (F6.3):** `tests/test_dsv4_compressor_state_.py` builds
   `DSV4Compressor` with in-memory projections, so the chunked-vs-whole check of
   `test_dsv4_state.py` runs without its uncommitted HF helper. 13 cases; four mutations of
-  `DSV4CompressorState` fail 6 to 11 of them. Commit `84908cd4`.
+  `DSV4CompressorState` fail 6 to 11 of them. Commit `d7537407`.
 - **Allocator (F6.4):** R-013's cause proven, a stock PyTorch bug (see reviews.md R-013). Fixed
   on 2026-10-21 (L-022).
 - **CI (F6.5):** `.github/workflows/fork-checks.yml` runs the det-sibling check, the new
   `rocm_tools/check_exclude_sync.py` (ROCM_EXCLUDE vs the probe regex, 181 sources), the
   torch-free server tests and the WebUI node tests on `develop` and its pull requests. Every step
   passed locally in a fresh venv; not yet run on GitHub (the branch is not pushed). Commit
-  `9ffb28f3`.
+  `17494b4f`.
 
 ### L-022 Expandable segments off on ROCm (R-013)
 - **Problem:** with PyTorch's expandable segments on (the inherited exllamav3 default), stock
@@ -330,8 +330,8 @@ notes).
   exllamav3 does not enable them. `PYTORCH_HIP_ALLOC_CONF=expandable_segments:True` opts in.
 - **Cost:** about 530 MB of VRAM on the served Qwen3.8-Flash-Next config, no measurable speed
   change (reviews.md R-013 has the A/B).
-- **Commits:** `4665cfab` and `f8ca3f9e` (review fixes to the test and tool) on
-  `fix/rocm-expandable-segments-off` (based on `main`); `def48aed` on
+- **Commits:** `886794a9` and `83d9b478` (review fixes to the test and tool) on
+  `fix/rocm-expandable-segments-off` (based on `main`); `5bf0f16f` on
   `fix/server-allocator-note` (based on `feat/exl3-server-webui`), the `load_vision` note.
 - **Validation:** **Validated**: `tests/test_rocm_allocator_default_.py` (4 cases; the default and
   the inert switch fail on the old code); `rocm_tools/expandable_oom_check.py` 3/4 bad on, 0/4 off.
@@ -342,7 +342,7 @@ notes).
 - **Solution:** after warmup the server prints the driver-free VRAM per GPU, warns below 256 MiB
   (`EXL3_SERVER_MIN_FREE_VRAM_MB`, 0 disables), and refuses to start when expandable segments are
   on under ROCm.
-- **Commits:** `4d15640d` and `f64715b3` (review fixes: only the GPUs in use, the allocator
+- **Commits:** `09a6b9c6` and `85cbbe14` (review fixes: only the GPUs in use, the allocator
   setting read directly, the variable validated before the load, the `-no_warmup` label) on
   `fix/server-vram-headroom` (based on `feat/exl3-server-webui`).
 - **Validation:** **Validated**: `rocm_tools/exl3_server/test_headroom.py` (10 cases; the old code
@@ -364,11 +364,17 @@ notes).
   - `rocm_tools/check_private_info.py`, run by CI, rejects home and mount paths outside upstream's
     public conventions (`/home/carousel/`, `/mnt/str/`, `/mnt/models/`, `/mnt/temp/`) and e-mail
     addresses at personal providers outside the upstream calibration data;
-  - new commits use the GitHub noreply address (`71328281+Pablo-Aguiar@users.noreply.github.com`,
-    repo-local git config). The fork's existing commits still carry the personal address: the
-    history rewrite that replaces it (author and committer e-mail only) is prepared in a separate
-    clone and waits for the maintainer, because adopting it replaces every fork branch and needs
-    a force-push. Commit hashes cited in these records change with it and are remapped then.
+  - commits use the GitHub noreply address (`71328281+Pablo-Aguiar@users.noreply.github.com`,
+    repo-local git config). The fork's 250 own commits (everything not reachable from `main`,
+    `upstream/*`, `turboderp/*` or the release tags) were rewritten to it with `git filter-repo
+    --mailmap`, author and committer e-mail only: trees, parents, names and dates verified equal
+    for all 250, `main` and the upstream tags unchanged (their GitHub signatures stay valid). Fork
+    commit hashes cited in these records were remapped in the same step (233 citations). A
+    second, message-only pass removed what the metadata still carried: the AI co-author trailer
+    on one commit (the project does not credit AI tools in commits) and the workstation paths in
+    two commit messages. 101 commits changed hash again and 57 citations followed. Files in older
+    commits keep the paths they had; rewriting their trees was not worth it for paths that are
+    not secrets.
 - **Justified entries that stay:** `/home/carousel/...` in CarouselAether's `bench/` scripts and
   `bench/regress_ref/ref.json` (upstream-owned, already public; TOOLS.md lists them); turboderp's
   `/mnt/str/...` example paths; e-mail-like strings inside the upstream calibration text; the
