@@ -3,7 +3,8 @@
 Interface: https://github.com/ggml-org/llama.cpp/tree/6a1a922d269908a29cbd4b49c27e6a8e7fd10fae/tools/ui
 
 Revisão fixa: `6a1a922d269908a29cbd4b49c27e6a8e7fd10fae`.
-Checkout usado inicialmente: `~/AI/llama.cpp` (somente leitura).
+Checkout de origem: um clone local do llama.cpp, usado somente para leitura (`prepare.sh` aceita o caminho
+como argumento ou em `LLAMA_CPP_DIR`).
 Licença MIT original: `LICENSE.llama.cpp`. Dependências mantêm suas próprias licenças.
 
 `prepare.sh` extrai exclusivamente essa revisão via `git archive`, instala o

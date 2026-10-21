@@ -11,8 +11,8 @@ revisão registrada em [UPSTREAM.md](UPSTREAM.md). A preparação usa rede apena
 para obter dependências npm; execução usa somente os módulos nativos do Node.
 
 ```bash
-cd /path/to/rocm_exl3
-./rocm_tools/exl3_webui/prepare.sh            # checkout padrão: ~/Projetos/llama.cpp
+cd rocm_exl3                                  # raiz do repositório
+./rocm_tools/exl3_webui/prepare.sh            # checkout padrão: $LLAMA_CPP_DIR ou ~/llama.cpp
 # Ou indique outro checkout de origem:
 ./rocm_tools/exl3_webui/prepare.sh /caminho/llama.cpp
 ```
@@ -29,7 +29,7 @@ quando ele mesmo fecha (Ctrl+C, falha ou `kill`). As opções passam pelo `serve
 
 ```bash
 python rocm_tools/exl3_server/server.py -m MODELO -cs 32768 -vision \
-    -webui_tools all -webui_tools_root ~/Projetos   # opcional: ferramentas de servidor
+    -webui_tools all -webui_tools_root /caminho/do/projeto   # opcional: ferramentas de servidor
 # -webui_port N, -webui_mcp_proxy; -no_webui não inicia a interface
 ```
 
@@ -38,11 +38,11 @@ Sem `node` ou sem `prepare.sh`, ou com a porta ocupada, o servidor avisa com uma
 parte (outro backend, ou sem atrelar ao servidor):
 
 ```bash
-cd /path/to/rocm_exl3
+cd rocm_exl3
 ./rocm_tools/exl3_webui/run.sh
 ./rocm_tools/exl3_webui/run.sh --backend http://127.0.0.1:OUTRA_PORTA --port 3954
 ./rocm_tools/exl3_webui/run.sh --mcp-proxy   # habilita o proxy para servidores MCP sem CORS
-./rocm_tools/exl3_webui/run.sh --tools all --tools-root ~/Projetos   # ferramentas de servidor (abaixo)
+./rocm_tools/exl3_webui/run.sh --tools all --tools-root /caminho/do/projeto   # ferramentas de servidor (abaixo)
 ```
 
 Inicie seu servidor EXL3 com o comando habitual. Abra a interface e converse.
@@ -101,8 +101,8 @@ Ferramentas de servidor (como `llama-server --tools`): o auxiliar as serve em `/
 quando iniciado com `--tools` e uma raiz obrigatória:
 
 ```bash
-./run.sh --tools all --tools-root ~/Projetos                      # arquivos
-./run.sh --tools all,exec_shell_command --tools-root ~/Projetos   # arquivos e shell
+./run.sh --tools all --tools-root /caminho/do/projeto                      # arquivos
+./run.sh --tools all,exec_shell_command --tools-root /caminho/do/projeto   # arquivos e shell
 ```
 
 `all` liga `read_file`, `file_glob_search`, `grep_search`, `write_file`, `edit_file`
@@ -162,6 +162,6 @@ Testes simulados não utilizam GPU nem alteram modelos reais. Evidências ficam 
 ## Remoção
 
 Encerre `run.sh` com Ctrl+C e remova apenas a pasta
-`/path/to/rocm_exl3/rocm_tools/exl3_webui`. Para remover só dependências/artefatos,
+`rocm_tools/exl3_webui` do repositório. Para remover só dependências/artefatos,
 remova sua subpasta `.cache` e execute `prepare.sh` antes de reutilizar. Para apagar
 histórico, limpe os dados do site no navegador após exportá-los, se desejado.
