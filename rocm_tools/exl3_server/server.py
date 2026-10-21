@@ -1509,9 +1509,10 @@ def load_vision(args):
     """-vision: load the model's image encoder on the first GPU, capping the image size the
     preprocessor resizes to (a phone photo at the checkpoint's own limit would be thousands of
     prompt tokens and a very large encoder pass). Runs BEFORE the text model loads, from its own
-    Config: Model.load() frees cached VRAM (torch.cuda.empty_cache), and with the expandable
-    segments exllamav3 enables, that fails on ROCm once the text model is resident
-    (hipErrorInvalidValue, then an allocator assert)."""
+    Config: Model.load() frees cached VRAM (torch.cuda.empty_cache), and with expandable
+    segments on, that fails on ROCm once the text model is resident (hipErrorInvalidValue, then
+    an allocator assert; R-013). exllamav3 now leaves them off on ROCm, but
+    PYTORCH_HIP_ALLOC_CONF=expandable_segments:True still opts in, so the order stays."""
     from exllamav3 import Config
     cfg = Config.from_directory(args.model_dir)
     if "vision" not in cfg.model_classes:
