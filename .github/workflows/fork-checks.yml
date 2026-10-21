@@ -2,8 +2,9 @@
 #
 # There is no hosted AMD runner, so the GPU tiers (kernels, pytest, WMMA gate, models) stay local:
 # bench/gate_min.sh. This runs what does not need the extension or torch:
-#   - static: gen_det_siblings.py --check (generated siblings match their upstream sources) and
-#     check_exclude_sync.py (setup.py ROCM_EXCLUDE and hipcc_probe.sh agree);
+#   - static: gen_det_siblings.py --check (generated siblings match their upstream sources),
+#     check_exclude_sync.py (setup.py ROCM_EXCLUDE and hipcc_probe.sh agree) and
+#     check_private_info.py (no personal or machine paths in tracked files, PLAN F9);
 #   - server: the plain-script server tests that import no torch (test_dry.py and test_errors.py
 #     need the extension and run in gate_min tier 1);
 #   - webui: the node unit tests (the Playwright browser test needs the built UI).
@@ -33,6 +34,8 @@ jobs:
         run: python rocm_tools/gen_det_siblings.py --check
       - name: ROCM_EXCLUDE and hipcc_probe agree
         run: python rocm_tools/check_exclude_sync.py
+      - name: No personal or machine paths in tracked files
+        run: python rocm_tools/check_private_info.py
 
   server:
     runs-on: ubuntu-24.04
