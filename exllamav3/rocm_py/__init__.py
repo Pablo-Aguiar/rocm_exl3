@@ -19,7 +19,8 @@ printed at import, since a library user may never call describe(), and for
 the patches without which some model fails to load, crashes or computes
 garbage on RDNA (_CORRECTNESS_PATCHES) it is fatal: the import raises, naming
 the patch and the switch that skips it. EXL3_ROCM_STRICT=1 makes every failure
-fatal (useful after an upstream sync).
+fatal (useful after an upstream sync). status() returns the same state as data (the
+server's /props reports it).
 
 Nothing here runs unless ``torch.version.hip`` is set, so a CUDA build imports
 this module and does nothing.
@@ -1675,3 +1676,26 @@ def apply() -> list[str]:
 
 def describe() -> str:
     return "\n".join(f"  - {p}" for p in apply()) or "  (no ROCm patches active)"
+
+
+def status(entries: list[str] | None = None) -> dict:
+    """The patch state as data, for hosts that report it (the server's /props, R-012).
+
+    active: patches are on (ROCm torch and EXL3_ROCM_PATCH not 0); strict: EXL3_ROCM_STRICT=1;
+    applied: the describe() lines of the patches in effect; failed: one entry per "!! FAILED"
+    line, with whether it is a correctness patch. A failed correctness patch raises at import
+    (outside strict mode only those do), so in a running process "failed" lists the non-fatal ones.
+    entries defaults to apply()'s list."""
+    if entries is None:
+        entries = apply()
+    failed = []
+    for p in entries:
+        if p.startswith("!! FAILED "):
+            label, _, error = p[len("!! FAILED "):].partition(":")
+            failed.append({"patch": label, "error": error.strip(), "correctness": label in _CORRECTNESS_PATCHES})
+    return {
+        "active": is_rocm() and _env_on("EXL3_ROCM_PATCH", True),
+        "strict": _env_on("EXL3_ROCM_STRICT", False),
+        "applied": [p for p in entries if not p.startswith("!! FAILED ")],
+        "failed": failed,
+    }
