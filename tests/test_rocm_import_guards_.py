@@ -82,6 +82,22 @@ def test_patch_failure_policy(capsys, monkeypatch):
     assert "EXL3_ROCM_STRICT=1" in str(e.value)
 
 
+def test_status_reports_failures(monkeypatch):
+    from exllamav3 import rocm_py
+    monkeypatch.delenv("EXL3_ROCM_STRICT", raising = False)
+    s = rocm_py.status(["arch_list.maybe_set_arch_list_env -> no-op",
+                        "!! FAILED DSA retune patch: AttributeError: x",
+                        "!! FAILED MLA LDS fit patch: AttributeError: y"])
+    assert s["applied"] == ["arch_list.maybe_set_arch_list_env -> no-op"]
+    assert s["failed"] == [
+        {"patch": "DSA retune patch", "error": "AttributeError: x", "correctness": False},
+        {"patch": "MLA LDS fit patch", "error": "AttributeError: y", "correctness": True},
+    ]
+    assert s["strict"] is False
+    live = rocm_py.status()
+    assert live["active"] and live["applied"] and not live["failed"]
+
+
 def test_real_patches_apply_cleanly():
     from exllamav3 import rocm_py
     failed = [p for p in rocm_py.apply() if p.startswith("!! FAILED")]
