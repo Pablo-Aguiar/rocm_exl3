@@ -51,7 +51,7 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
 | R-014 | **Closed, not affected** (2026-10-20) | — (hint as optimization: PLAN F7.8) | **Validated**: absorb variants against fp32 on gfx1100 / Triton 3.8 (see R-014) |
 | R-016 | **Partly fixed** (2026-10-20) | `bench/gate_min.sh` (L-017) | **Validated**: reproduces the 2026-10-17 counts; WMMA golden still open (F6.2) |
 | R-007, R-015 | Open | PLAN F7.2, F1.1 tests | — |
-| R-013 | Open; narrowed | — | see R-013 |
+| R-013 | **Fixed** 2026-10-21 (expandable segments off on ROCm, upstream `da7983bc`) | `4665cfab` (fix/rocm-expandable-segments-off), `def48aed` (server note) | **Validated**: `tests/test_rocm_allocator_default_.py` (2 of 4 cases fail on the old code); `rocm_tools/expandable_oom_check.py` 3/4 trials corrupt on, 0/4 off; served config fits off (A/B below) |
 
 ## Findings
 
@@ -272,7 +272,7 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
   - Making every enabled patch fatal is rejected: it would turn a failed perf patch after an
     upstream sync into a startup failure.
 
-### R-013 Cumulative allocator failure in long test runs (cause: PyTorch expandable segments on ROCm)
+### R-013 Cumulative allocator failure in long test runs (cause: PyTorch expandable segments on ROCm; fixed by leaving them off)
 
 - **Problem:** after a long sequence of tests, two `torch.cuda.empty_cache()` calls failed:
   - `hipErrorInvalidValue`;
@@ -335,11 +335,45 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
   the same process), on autosplit OOM fallback, and many times in conversion. After any `.item()`
   on since-freed memory, those calls can raise. A single-model server load is not affected in
   practice (it has run daily); a reload in the same process or a conversion run can be.
-- **Open decision (maintainer):** turning expandable segments off on ROCm by default removes the
-  failure but changes VRAM fragmentation behaviour, so it needs a fit check on the served
-  configurations first (for example Qwen3.8-Flash-Next with `-mcl 40`). A narrower option is a
-  `rocm_py` patch that makes `free_mem()` tolerate the failure. The upstream report (PyTorch) is
-  drafted here and has not been filed.
+- **Second failure, inside inference (2026-10-21): memory reads back as zeros after an
+  out-of-memory.** **Proven** with torch alone (`rocm_tools/expandable_oom_check.py`):
+  - With expandable segments on, fill the device until an allocation raises
+    `OutOfMemoryError` (the allocator logs `expandable_segments: memory mapping failed with OOM`),
+    free everything, then `torch.ones(64M)`: 0.3–3.7M elements read back 0 in 11 of 17 trials
+    across four scripts, and 2 more trials segfaulted. With them off: 0 of 13 bad.
+  - `.item()` is not needed; without the out-of-memory no trial was bad (0 of 6). Part of the
+    segment is apparently recorded as mapped while it has no physical backing: writes vanish and
+    reads return zeros.
+  - **Why it matters for serving:** the generator contains an out-of-memory raised while
+    sampling to its own job (`_is_job_local_error`, PLAN F5), and the server keeps serving after
+    a failed request (fix/server-generation-errors). After an inference-time OOM, later requests
+    could compute on that memory with no error. A sized server config should not OOM, but nothing
+    in the stack prevents it (several concurrent jobs above the `-ambs` budget, a large image).
+- **VRAM and speed cost of turning them off (2026-10-21)**, Swift-Qwen3.8-Flash-Next 3.25 bpw,
+  `-vision -cs 128000 -pcs 1024 -cq 6 -ambs 1 -mcl 41 -mtp -ndt 2 -dds`, two server loads per mode,
+  three requests per size:
+
+  | | on | off |
+  |---|---|---|
+  | VRAM after load / after requests | 20.36 / 20.46 GB | 20.89 / 20.99 GB |
+  | Load time | 131–135 s | 128–137 s |
+  | Decode, 512 tokens (median) | 27.8 t/s | 27.7 t/s |
+  | Prefill 2K / 8K (median) | 691 / 822 t/s | 702 / 795 t/s |
+
+  Speed differences are inside the run-to-run ranges. Off costs about 530 MB: the served config
+  still fits (about 470 MB free of 21.46 GB), a tighter one (`-mcl 40` with MTP) may need one more
+  CPU layer. Logs: `seg_ab_2026-10-21/` in the work-log folder.
+- **Decision and fix (2026-10-21):** the maintainer's criterion was to keep them on unless they
+  degrade quality or cause bugs during inference; the out-of-memory corruption is such a bug, so
+  they are off on ROCm. The fix takes upstream's own default, `da7983bc` ("Avoid enabling
+  expandable_segments on HIP Torch"), allocator hunk only (`4665cfab`).
+  - `EXL3_EXPANDABLE_SEGMENTS` no longer enables them on ROCm (as upstream);
+    `PYTORCH_HIP_ALLOC_CONF=expandable_segments:True` still opts in, with both failures above.
+  - The server keeps loading the vision encoder first, for that opt-in (`def48aed`).
+  - Re-enable criterion: `rocm_tools/expandable_oom_check.py` reports 0 bad trials on a new torch
+    or ROCm, and the four-line `empty_cache` reproducer above passes.
+  - The `free_mem()` guard was not taken: it would hide the first failure and not the second.
+  - The PyTorch report (both reproducers) is still not filed.
 
 ### R-018 The upstream eager top-k bound was inert with the fork's graphs-off passthrough (High; found 2026-10-17)
 - **Problem:** after cherry-picking `03d00429` / `74d48b7a` / `ef55f38b`, the new selection-bounds test

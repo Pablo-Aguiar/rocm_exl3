@@ -22,10 +22,13 @@ These are the confirmed open defects, in plan order (details in
 
 | ID | Summary | Workaround until fixed |
 |---|---|---|
-| R-013 | `empty_cache()` / `hipErrorInvalidValue` after earlier tests in the same process; `test_ext_norm_.py` reproduces it every full-module run | Run suites one module per process; isolated cases pass |
 | R-014 | MLA absorb pointer hint may be finite-but-wrong on Triton 3.7.1 (upstream `6b3d0fe8`) | Use the ROCm 10 / Triton 3.8 stack |
 | R-007 | CPU MoE stream memops never resolve on ROCm (flag kernels used); not a bug, a performance item | — |
 | R-015 | CPU MoE host affinity stays confined after unloading an offload model | Restart the process |
+
+Fixed on 2026-10-21: the allocator failures (R-013), by leaving PyTorch's expandable segments
+off on ROCm. Opting back in (`PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`) brings back both
+the `empty_cache()` error and memory that reads back as zeros after an out-of-memory.
 
 Fixed on 2026-10-17 (see [../changes/reviews.md](../changes/reviews.md) "Status"):
 
