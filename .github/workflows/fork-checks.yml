@@ -35,7 +35,9 @@ jobs:
       - name: ROCM_EXCLUDE and hipcc_probe agree
         run: python rocm_tools/check_exclude_sync.py
       - name: No personal or machine paths in tracked files
-        run: python rocm_tools/check_private_info.py
+        run: |
+          python rocm_tools/check_private_info.py --self-test
+          python rocm_tools/check_private_info.py
 
   server:
     runs-on: ubuntu-24.04
