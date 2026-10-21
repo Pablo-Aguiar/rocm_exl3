@@ -7,7 +7,8 @@ recorded here so the plan ([../fork/PLAN.md](../fork/PLAN.md)) can cite it:
   limits also gave R-012 (silent patch failures) and R-013 (the allocator failure);
 - the 2026-10-17 critical re-review, which corrected the impact of R-003, R-006, R-007 and
   R-013 and added five findings: R-009, R-010, R-011, R-015, R-016;
-- the 2026-10-17 consolidation, which added R-014 and R-017.
+- the 2026-10-17 consolidation, which added R-014 and R-017;
+- the 2026-10-21 R-013 follow-up, which added R-019.
 
 What each review did, what evidence it left and how far that evidence goes is in
 [../history/reviews.md](../history/reviews.md).
@@ -50,6 +51,7 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
 | R-018 | **Fixed** | `f2160633` | see R-018 |
 | R-014 | **Closed, not affected** (2026-10-20) | — (hint as optimization: PLAN F7.8) | **Validated**: absorb variants against fp32 on gfx1100 / Triton 3.8 (see R-014) |
 | R-016 | **Partly fixed** (2026-10-20) | `bench/gate_min.sh` (L-017) | **Validated**: reproduces the 2026-10-17 counts; WMMA golden still open (F6.2) |
+| R-019 | **Mitigated** 2026-10-21: expandable segments off on ROCm (R-013) removes the trigger; the server checks the VRAM left after warmup | `4665cfab`, `4d15640d` (fix/server-vram-headroom) | **Validated**: the garbage config is refused at startup with segments on (135 MiB free) and the served config starts (1187 MiB free); `rocm_tools/exl3_server/test_headroom.py` (8 cases) |
 | R-007, R-015 | Open | PLAN F7.2, F1.1 tests | — |
 | R-013 | **Fixed** 2026-10-21 (expandable segments off on ROCm, upstream `da7983bc`) | `4665cfab` (fix/rocm-expandable-segments-off), `def48aed` (server note) | **Validated**: `tests/test_rocm_allocator_default_.py` (2 of 4 cases fail on the old code); `rocm_tools/expandable_oom_check.py` 3/4 trials corrupt on, 0/4 off; served config fits off (A/B below) |
 
@@ -404,6 +406,50 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
 - **Consequence:** the rocm_py `EXL3_ROCM_QSA_TAIL` patch is now redundant with the C++ fix. It
   stayed on as a safety net until the installed extension was rebuilt; it was retired on
   2026-10-20 (`72ea7666`) after `qsa_select_check.py` passed with it off and on (PLAN F1.3).
+
+### R-019 A nearly full GPU with expandable segments on returns garbage or faults (High; found 2026-10-21)
+- **Problem:** Swift-Qwen3.8-Flash-Next 3.25 bpw with `-vision -cs 128000 -cq 6 -mcl 41 -mtp -ndt 2
+  -dds` and the default `-ambs` (4), expandable segments on (the inherited default then):
+  - one load faulted in warmup: `Memory access fault by GPU ... on address 0x97000. Reason: Page
+    not present`, with kernel-log page faults at 0x0, 0x1000, 0x19000 and 0x1a000;
+  - six later loads of the same config started, with 14–30 MiB of VRAM free once serving
+    (`rocm-smi`: 21.43–21.45 of 21.46 GB used). Two of them were sent requests: **every answer was garbage, with no error** ("Say hello in
+    Portuguese" → `'akseacaracaracar…'`, the image description → `'ipto  _OW    oner…'`),
+    `/health` stayed `ok`, and the first decode accepted 33 of 516 MTP drafts.
+- **What separates it:**
+
+  | free VRAM while serving (`rocm-smi`) | expandable segments | outcome |
+  |---|---|---|
+  | 14–30 MiB (the server itself at the edge) | on | garbage 2/2; one earlier warmup fault |
+  | 70 and 120 MiB (another process holding 750 / 600 MiB, `-mcl 42`) | on | correct |
+  | 860 MiB (`-mcl 42`), 1.2 GiB (`-cs 32768`) | on | correct |
+  | about 50 MiB (another process holding 250 MiB, `-mcl 42`) | off | correct |
+
+  The same config at `-mcl 42` or with a smaller cache is correct, so the model path is not at
+  fault. `AMD_LOG_LEVEL=1` showed no runtime error beyond `Cannot get amd_mem_obj for ptr`, which
+  a correct run logs as often, and torch logged no `memory mapping failed`.
+- **Mechanism (Hypothesis, not proven):** the HIP runtime allocates outside torch's pool (device
+  code loaded on a kernel's first launch, scratch, kernel arguments), and with expandable
+  segments torch maps exactly what it uses, so a full device leaves the runtime nothing. Two
+  torch-only observations point the same way: with expandable segments off and 34 MiB free, a
+  first `torch.topk` failed with `invalid device function` or crashed in 2 of 4 tries (none with
+  162 MiB or more free); and R-013's out-of-memory corruption shows that expandable segments on
+  ROCm can leave memory unbacked without an error. The server notes' `0x1000` faults with HIP
+  graphs on (exl3_server README) have the same signature; they are not explained by this either.
+- **Impact:** silent wrong output on a server that looks healthy. Only reachable with expandable
+  segments on, which is now opt-in on ROCm (R-013), and a configuration the autosplit accepts by a
+  hair: its headroom check counts torch's cached pool, which the runtime cannot use, and the MTP
+  head and draft cache load after it without a recheck. The served config (`-ambs 1`) keeps about
+  1.2 GiB free and was correct throughout.
+- **Fix:** R-013's default removes the trigger. The server now prints the VRAM left free after
+  warmup and warns below 256 MiB (`EXL3_SERVER_MIN_FREE_VRAM_MB`, 0 disables); with expandable
+  segments on under ROCm it refuses to start instead (`4d15640d`). The check reads
+  `torch.cuda.mem_get_info` right after warmup, which on the failing config gave 135 MiB (the
+  14–30 MiB above is `rocm-smi` once requests ran). The 256 MiB floor is a margin above that
+  reading, not a measured threshold.
+- **Not done:** the library's autosplit headroom (upstream `model_ls.py`) still counts torch's
+  cached pool; `examples/chat.py` and other library users get no check.
+- **Logs:** `fault_2026-10-21/` and `seg_ab_2026-10-21/` in the work-log folder.
 
 ### R-014 The MLA absorb pointer hint may be incomplete on gfx1100 (Hypothesis)
 

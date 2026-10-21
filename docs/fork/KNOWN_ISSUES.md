@@ -27,7 +27,8 @@ These are the confirmed open defects, in plan order (details in
 | R-015 | CPU MoE host affinity stays confined after unloading an offload model | Restart the process |
 
 Fixed on 2026-10-21: the allocator failures (R-013), by leaving PyTorch's expandable segments
-off on ROCm. Opting back in (`PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`) brings back both
+off on ROCm. That also removes the trigger of R-019 (garbage output from a server left with
+almost no free VRAM), and the server now refuses such a start when the segments are opted in. Opting back in (`PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`) brings back both
 the `empty_cache()` error and memory that reads back as zeros after an out-of-memory.
 
 Fixed on 2026-10-17 (see [../changes/reviews.md](../changes/reviews.md) "Status"):
