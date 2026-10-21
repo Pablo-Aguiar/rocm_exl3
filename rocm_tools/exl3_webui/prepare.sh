@@ -3,7 +3,12 @@
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 revision=6a1a922d269908a29cbd4b49c27e6a8e7fd10fae
-source_checkout="${1:-$HOME/Projetos/llama.cpp}"
+# llama.cpp checkout to take tools/ui from: the first argument, else $LLAMA_CPP_DIR, else ~/llama.cpp
+source_checkout="${1:-${LLAMA_CPP_DIR:-$HOME/llama.cpp}}"
+if ! git -C "$source_checkout" rev-parse --git-dir >/dev/null 2>&1; then
+  echo "prepare.sh: no llama.cpp git checkout at $source_checkout; pass its path or set LLAMA_CPP_DIR" >&2
+  exit 1
+fi
 source_checkout="$(realpath -- "$source_checkout")"
 git -C "$source_checkout" cat-file -e "$revision^{commit}"
 mkdir -p .cache
