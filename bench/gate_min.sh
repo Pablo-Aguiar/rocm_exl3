@@ -199,6 +199,11 @@ fi
 # Outside the repo, so pytest does not pick up the repo's own config as rootdir.
 TT=$(mktemp -d "${TMPDIR:-/tmp}/exl3-gate.XXXX")
 trap 'rm -rf "$TT"' EXIT
+# A scratch dir inside a git checkout breaks two things: pytest would take that checkout's
+# pyproject.toml as rootdir (hence --rootdir below), and the WebUI grep_search test lists files
+# with git ls-files --exclude-standard, which skips an ignored temp dir such as build/
+git -C "$TT" rev-parse --is-inside-work-tree >/dev/null 2>&1 \
+  && note "  warning: TMPDIR puts $TT inside a git checkout; set TMPDIR outside it (tier 1 grep_search fails there)"
 T=$TT/tests
 mkdir -p "$T"
 cp -r "$REPO/tests/." "$T/"
@@ -224,7 +229,7 @@ if tier 3; then
     n=${f%.py}
     desel=()
     for d in "${DESELECT[@]}"; do [[ $d == $f::* ]] && desel+=(--deselect "$d"); done
-    run "$n" "$MOD_TIMEOUT" "$PY" -m pytest -q -rfE -p no:cacheprovider "${desel[@]}" "$f"; rc=$?
+    run "$n" "$MOD_TIMEOUT" "$PY" -m pytest -q -rfE -p no:cacheprovider --rootdir "$T" "${desel[@]}" "$f"; rc=$?
     res=$(grep -E '^=*.*( passed| failed| error| skipped| no tests ran)' "$LOGDIR/$n.log" | tail -1 | tr -d '=')
     verdict=ok
     case $rc in
@@ -233,7 +238,7 @@ if tier 3; then
         mapfile -t failed < <(grep -E '^(FAILED|ERROR) ' "$LOGDIR/$n.log" | sed -E 's/^(FAILED|ERROR) //; s/ - .*//')
         for id in "${failed[@]}"; do
           if is_known "$id"; then
-            timeout 600 "$PY" -m pytest -q -p no:cacheprovider "$id" >> "$LOGDIR/$n.rerun.log" 2>&1 \
+            timeout 600 "$PY" -m pytest -q -p no:cacheprovider --rootdir "$T" "$id" >> "$LOGDIR/$n.rerun.log" 2>&1 \
               && verdict="$verdict; known flake, passes alone: $id" \
               || { verdict="FAIL (known, fails alone too): $id"; fail=1; }
           else
