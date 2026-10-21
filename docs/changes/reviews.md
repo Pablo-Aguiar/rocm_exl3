@@ -108,6 +108,8 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
   - treat out-of-vocabulary and negative IDs as sequence breakers;
   - never use them as candidates;
   - keep text behaviour.
+- **Live check (2026-10-21):** the forcing request above against a `-vision` server returns 200
+  and the server keeps serving (TESTING "Results of 2026-10-20/21").
 - **Fixed:** the DRY side in `d247dde1` (2026-10-17). The generator side in `a8351ee5`
   (2026-10-20, PLAN F5): any ordinary exception in one job's masks or sampling now reaches that
   job only, through `reap_failed_job`; device errors stay fatal.
