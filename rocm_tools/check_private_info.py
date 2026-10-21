@@ -26,7 +26,8 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SKIP_PREFIXES = ("exllamav3/conversion/standard_cal_data/",)
+# the calibration corpus, and this file (its self-test cases are made-up examples)
+SKIP_PREFIXES = ("exllamav3/conversion/standard_cal_data/", "rocm_tools/check_private_info.py")
 
 # A path component ends at "/", whitespace, punctuation or the end of the line, so a bare
 # `/home/user` is caught as well as `/home/user/x`
