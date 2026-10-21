@@ -34,7 +34,7 @@ are stale, to be fixed in PLAN F4, because this consolidation changed documentat
 | 23 | `docs/RDNA_WMMA.md` | Line citations pinned to `97063b3`; `setup.py:288` moved | Note added at the top |
 | 24 | `rocm/README.md` Status | "regression suite green on six models" vs `REGRESS.md` listing metrics without reference (thermal-killed) | **Open**: both are layer A's gfx1151 statements; not verifiable here |
 | 25 | `README.md` Install | Clone URL `CarouselAether/rocm_exl3`, while this fork's origin is `Pablo-Aguiar/rocm_exl3` | **Open, PLAN F9**: depends on how the public fork is published |
-| 26 | `rocm_tools/exl3_webui/UPSTREAM.md:6` | `~/AI/llama.cpp` | Kept: it records the checkout initially used, which is historical. `prepare.sh` defaults to `~/Projetos/llama.cpp` |
+| 26 | `rocm_tools/exl3_webui/UPSTREAM.md:6` | Named the maintainer's original llama.cpp checkout path | **Corrected 2026-10-21** (L-024): no path; `prepare.sh` takes the checkout from its argument, `LLAMA_CPP_DIR` or `~/llama.cpp` |
 | 27 | `RDNA_NOTES.md` QSA section | "Not audited" for the MLA/DSA full-width top-k | Updated: confirmed for MLA (R-005), with the upstream fix |
 | 28 | `rocm_tools/hipcc_probe.sh:47–55` | Says it mirrors setup.py's LDS table but uses 90 KB for gfx110x/gfx120x | **Script, PLAN F6** (R-017) |
 
@@ -68,8 +68,8 @@ Things that must **not** be deleted:
 - the review logs;
 - the external review reports;
 - the Claude and Codex session records;
-- `/path/to/dsh` logs (the only gfx1100 serving numbers);
-- the private `/path/to/exllamav3` validation artefacts.
+- the maintainer's `dsh` serving logs (the only gfx1100 serving numbers; outside the repo);
+- the private `exllamav3` validation artefacts (outside the repo).
 
 The opposite risk: `feat/hwlog` (`32f79e90`) and `fda912d1` exist only in the reflog and will be
 garbage-collected eventually. Tag them if they should survive (PLAN F0).

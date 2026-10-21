@@ -21,7 +21,7 @@ Preparation uses the network only to fetch npm dependencies. At run time, only N
 modules are used.
 
 ```bash
-./rocm_tools/exl3_webui/prepare.sh                 # default checkout: ~/Projetos/llama.cpp
+./rocm_tools/exl3_webui/prepare.sh                 # default checkout: $LLAMA_CPP_DIR or ~/llama.cpp
 ./rocm_tools/exl3_webui/prepare.sh /path/llama.cpp # another source checkout
 ```
 
@@ -36,7 +36,7 @@ loaded, `server.py` starts the auxiliary on port 3954, and stops it when the ser
 
 ```bash
 python rocm_tools/exl3_server/server.py -m MODEL -cs 32768 -vision \
-    -webui_tools all -webui_tools_root ~/Projetos   # optional: server tools
+    -webui_tools all -webui_tools_root /path/to/project   # optional: server tools
 # -webui_port N, -webui_mcp_proxy; -no_webui does not start the UI
 ```
 
@@ -48,7 +48,7 @@ when you do not want it tied to the server:
 ./rocm_tools/exl3_webui/run.sh
 ./rocm_tools/exl3_webui/run.sh --backend http://127.0.0.1:OTHER_PORT --port 3954
 ./rocm_tools/exl3_webui/run.sh --mcp-proxy                          # proxy for MCP servers without CORS
-./rocm_tools/exl3_webui/run.sh --tools all --tools-root ~/Projetos  # server tools (below)
+./rocm_tools/exl3_webui/run.sh --tools all --tools-root /path/to/project  # server tools (below)
 ```
 
 After loading another model, reload the page: `/v1/models` and `/props` are read again (name,

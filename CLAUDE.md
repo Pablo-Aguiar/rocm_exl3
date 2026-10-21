@@ -19,7 +19,7 @@ Keep `docs/changes/` and `docs/fork/TRACEABILITY.md` current with every change.
 
 The machine is a single AMD Radeon RX 7900 XT (gfx1100, 20 GB) using the ROCm 10 pip SDK in `.venv/` (Python 3.14, torch `+rocm10.0`, `hipcc` lives in `.venv/bin`).
 
-Locations on this machine (local to this workstation, not part of the public project): the repo is `/path/to/rocm_exl3`, EXL3 models are in `/path/to/models/`, projects are in `~/Projetos/`, and `prepare.sh` expects the llama.cpp checkout at `~/Projetos/llama.cpp`.
+Machine-specific notes (where the models, the llama.cpp checkout and the work-log folders live) go in `CLAUDE.local.md` at the repo root, which is gitignored; nothing personal or machine-specific belongs in tracked files (`rocm_tools/check_private_info.py` runs in CI).
 
 ## The core constraint: the sibling rule
 
@@ -67,7 +67,7 @@ Exception (verbatim backports): a fix taken from turboderp is applied with `git 
     - `fix/generator-sampling-containment`, based on `fix/turboderp-backports-f15`: one job's sampling failure is contained to it (PLAN F5).
     - `feat/f6-test-infra`: WMMA golden verified on gfx1100, DSv4 compressor state test, `check_exclude_sync.py` and the no-GPU CI workflow (PLAN F6); `feat/gate-min` also gained the WMMA step.
     - `docs/2026-10-20-f15-f16`, based on `docs/2026-10-20-qsa-gate`.
-  - 2026-10-21: `feat/server-props-rocm-patches`, based on `feat/exl3-server-webui` (`/props` `rocm_patches`; `rocm_py.status()` is on `fix/rocm-import-guards`); `docs/2026-10-21`, based on `docs/2026-10-20-f15-f16`; `fix/turboderp-image-token-id` (turboderp `cc29deed`), based on `fix/turboderp-backports-f15`; `fix/rocm-expandable-segments-off` (turboderp `da7983bc` allocator hunk, R-013), based on `main`; `fix/server-allocator-note`, based on `feat/exl3-server-webui`; `fix/server-vram-headroom` (R-019), based on `feat/exl3-server-webui`; `docs/2026-10-21-allocator`, based on `docs/2026-10-21`.
+  - 2026-10-21: `feat/server-props-rocm-patches`, based on `feat/exl3-server-webui` (`/props` `rocm_patches`; `rocm_py.status()` is on `fix/rocm-import-guards`); `docs/2026-10-21`, based on `docs/2026-10-20-f15-f16`; `fix/turboderp-image-token-id` (turboderp `cc29deed`), based on `fix/turboderp-backports-f15`; `fix/rocm-expandable-segments-off` (turboderp `da7983bc` allocator hunk, R-013), based on `main`; `fix/server-allocator-note`, based on `feat/exl3-server-webui`; `fix/server-vram-headroom` (R-019), based on `feat/exl3-server-webui`; `docs/2026-10-21-allocator`, based on `docs/2026-10-21`; PLAN F9: `fix/public-paths` (server/WebUI docs and `prepare.sh` default), based on `fix/local-paths`; `feat/ci-private-info` (`check_private_info.py` in CI), based on `feat/f6-test-infra`; `docs/2026-10-21-f9`, based on `docs/2026-10-21-allocator`.
   - Tags `archive/feat-hwlog` and `archive/feat-hwlog-docs` keep the dropped hwlog commits (L-016).
   - Test against an isolated build (`python setup.py build_ext --build-temp build/iso-temp-X --build-lib build/iso-X`, then `PYTHONPATH=$PWD/build/iso-X`) so that the installed extension the server uses stays untouched.
 - `develop`: `main` plus a `merge --no-ff` of every topic branch. It is what gets built and run; never commit to it directly.
@@ -121,7 +121,7 @@ EXL3_TEST_CHROMIUM=~/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome no
 ```sh
 python rocm_tools/exl3_server/server.py -m /path/to/models/<model>-exl3 -cs 32768 -ngram 2 -dds   # :3953
 python rocm_tools/exl3_server/server.py -m <dir> -cs 32768 -mtp -ndt 2                       # MTP-head models
-python rocm_tools/exl3_server/server.py -m <dir> -cs 32768 -vision -webui_tools all -webui_tools_root ~/Projetos   # also starts the WebUI on :3954 (-no_webui: don't)
+python rocm_tools/exl3_server/server.py -m <dir> -cs 32768 -vision -webui_tools all -webui_tools_root /path/to/project   # also starts the WebUI on :3954 (-no_webui: don't)
 rocm_tools/exl3_webui/run.sh [--backend URL] [--mcp-proxy] [--tools all --tools-root DIR]   # WebUI on its own, :3954
 python examples/chat.py -m <dir> -mode <prompt_mode>
 python convert.py -i <in> -o <out> -w <work> -b <bpw>     # untested on RDNA
@@ -138,7 +138,7 @@ Always pass `-cs`: the default cache size is the model's max context, which can 
   - Endpoints: OpenAI `/v1/chat/completions` and `/v1/completions`, llama.cpp-native `/completion`, `/props`, `/tokenize`, `/apply-template`, and `/v1/chat/completions/control` (skip reasoning).
   - The process exits with `os._exit` because of the known native teardown segfault after a model load (RDNA_NOTES "Teardown segfault").
 - **`exl3_webui/`**: a Node (>= 22) proxy with no runtime dependencies, which never loads models or touches the GPU.
-  - `prepare.sh` runs `git archive` on a **pinned** llama.cpp revision's `tools/ui` (from a local checkout, default `~/Projetos/llama.cpp`). It then applies `adapt.mjs` and builds into `.cache/ui/dist` (gitignored).
+  - `prepare.sh` runs `git archive` on a **pinned** llama.cpp revision's `tools/ui` (from a local checkout: its argument, else `LLAMA_CPP_DIR`, else `~/llama.cpp`). It then applies `adapt.mjs` and builds into `.cache/ui/dist` (gitignored).
   - `adapt.mjs` patches the upstream Svelte sources with anchor checks and TypeScript AST edits that fail loudly when an anchor goes missing. Keep that fail-fast style when adding adaptations, and record them in `UPSTREAM.md`.
   - `server.mjs` serves the UI and proxies to the EXL3 server. Its `translate()` whitelists request fields: a new server-side field must be added both there and in the Python Pydantic models. It also serves `/cors-proxy` (with `--mcp-proxy`) and `/tools` (with `--tools`).
   - `tools.mjs` implements llama-server's server tools, confined to `--tools-root`, except `exec_shell_command`, which must be named explicitly.

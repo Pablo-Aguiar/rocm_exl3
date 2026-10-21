@@ -95,7 +95,7 @@ and is readable with `git show 847eab47^:rocm_tools/ROCM_PORT_MAP.md`.
 ## Phase B2 (2026-10-08 to 10-12): reformat, backports, serving tune-up
 
 - **2026-10-08.** The machine was reformatted.
-  - The repo moved to `/path/to/rocm_exl3`; `fix/local-paths` (`2df73d0c`, L-015).
+  - The repo moved to a new local path; `fix/local-paths` (`2df73d0c`, L-015).
   - The first `develop` merge of that branch (`bdae0248`) was reset and redone as `b9d3bf1f`.
 - **2026-10-09.**
   - Comparison with turboderp v1.6.0, which now has native ROCm.
