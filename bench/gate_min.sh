@@ -57,12 +57,11 @@ ROCM_ENV=()
 [[ -n $SDK && -x $SDK/bin/hipcc ]] && ROCM_ENV=(PATH="$SDK/bin:$(dirname "$PY"):$PATH" ROCM_PATH="$SDK" ROCM_HOME="$SDK")
 
 # Known failures: each must also pass when rerun alone in a fresh process to count as a flake.
-# (TESTING.md "Known failures and flakes"; R-013 is the allocator bucket.)
+# (TESTING.md "Known failures and flakes". The R-013 allocator cases left this list when
+# expandable segments went off on ROCm, 2026-10-21: they must pass now.)
 KNOWN_FLAKES=(
   'test_dflash2.py::test_topk_cuda_matches_torch'
   'test_mla_dsa.py::test_dsa_selection[[]300[]]'
-  'test_ext_norm_.py::test_rms_norm_rows_times_dim_beyond_int32'
-  'test_triton_paged_overflow.py::*'
 )
 # Not runnable on one ROCm GPU: two-GPU test, upstream stub models, the uncommitted DSv4 HF
 # reference module, kernels the port rejects by design (RDNA_NOTES "Test status on RDNA").
