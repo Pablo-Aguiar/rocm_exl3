@@ -39,6 +39,13 @@ Fixed on 2026-10-17 (see [../changes/reviews.md](../changes/reviews.md) "Status"
 - silent patch failures (R-012);
 - the probe LDS budget (R-017).
 
+Fixed on 2026-10-20:
+
+- one job's sampling failure (filter, sampler, stop-string step) no longer stops the generator for every
+  request (R-003 generator side, L-020);
+- 11 latent upstream fixes (L-019), among them a GPU hang in the fractional trellis pack/unpack at
+  K >= 5.5 (conversion only), the penalty range off by one, and identical Gumbel noise across a batch.
+
 These need an extension built from `develop` at or after the 2026-10-17 merges. The extension
 installed earlier keeps the old kernels until it is rebuilt with `rocm_tools/build_rocm10.sh`.
 

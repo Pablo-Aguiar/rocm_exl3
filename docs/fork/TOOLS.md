@@ -12,6 +12,8 @@ CarouselAether's gfx1151 box.
 | `rocm_tools/build_rocm10.sh` | Supported build. Scrubs `/opt/rocm`, runs `rocm-sdk init` if needed, then `pip install --no-build-isolation .`. `-e` gives an editable install. |
 | `rocm_tools/cpu_moe_half_check.py` | CPU MoE kernel at K 1.5–4 (native and swizzled) against GPU reconstruct (L-012) |
 | `rocm_tools/qsa_select_check.py` | QSA sparse decode bounds (L-008). It is in the table, but it is the only model-level guard for that bug. |
+| `rocm_tools/check_exclude_sync.py` | setup.py `ROCM_EXCLUDE` vs `hipcc_probe.sh`'s exclusion regex on every upstream source (L-021); run by CI |
+| `rocm_tools/sampling_containment_check.py` | Per-job containment of sampling failures on a real model (L-020): sampler, filters, n-gram speculative, async, device error. `-m <model>`. |
 | `rocm_tools/exl3_server/test_{tool_calls,reasoning,messages,errors}.py` | Server unit tests. Plain scripts, not pytest. |
 | `rocm_tools/exl3_webui/tests/*.mjs` | Proxy and tools unit tests (`node --test`), Playwright browser suite, real-model smoke test |
 | `rocm_tools/exl3_webui/prepare.sh`, `run.sh` | Build and run the WebUI auxiliary |
@@ -31,7 +33,7 @@ Checked on 2026-10-17. These are facts about the scripts; none of them has been 
 | `bench/run_bench.py`, `rocm_tools/bench_mtp.py`, `dflash_census.py` | `~/models` defaults | Pass paths explicitly |
 | `rocm_tools/attn_8k_check.py` | `REPO="/home/carousel/Desktop/exlproject/rocm_exl3"` | Edit or pass a path |
 | `rocm_tools/gap_profile.py` | `EXL3_REPO` default `/home/carousel/.../rocm_exl3_714` | Set `EXL3_REPO` |
-| `rocm_tools/build_wmma_gate.sh` | default `GPU_ARCH=gfx1151`; `OUT_DIR` under `/tmp/claude-1000/-home-carousel-...` | Set `GPU_ARCH`/`OUT_DIR` |
+| `rocm_tools/build_wmma_gate.sh` | default `GPU_ARCH=gfx1151` (`OUT_DIR` defaults to `$TMPDIR/wmma_gate` since L-021) | Set `GPU_ARCH`; `gate_min.sh` does |
 | `rocm_tools/build_coop_check.sh`, `build_gemv_tiles_bench.sh` | default `GPU_ARCH=gfx1151`, output to `/tmp` | Set `GPU_ARCH` |
 | `rocm_tools/hipcc_probe.sh` | `ROCM_PATH` default `/opt/rocm`; falls back to gfx1151 without rocminfo; **90 KB LDS for gfx110x/gfx120x, while setup.py uses 64 KB** (R-017) | Use a full build as the compile check on gfx1100 |
 | `rocm_tools/exl3_webui/prepare.sh` | llama.cpp checkout at `~/Projetos/llama.cpp` | Set the path |

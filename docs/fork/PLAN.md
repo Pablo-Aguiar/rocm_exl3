@@ -36,12 +36,13 @@ Item kinds:
 | F0 | **Done** (2026-10-20). Baseline recorded (`baseline.txt` in the log folder). `develop` and the topic branches pushed to `origin`; the dropped hwlog commits kept as tags `archive/feat-hwlog` and `archive/feat-hwlog-docs`. Portable gate `bench/gate_min.sh` (L-017): on `develop` it reproduces the 2026-10-17 per-module counts. |
 | F1.1–F1.3 | **Done**, plus R-018 (`96838c94` + `Graph::disabled`), which F1.3 needed. Installed extension rebuilt from `develop` on 2026-10-20; QSA_TAIL **retired** (`72ea7666`) after `qsa_select_check.py` passed with it off and on. |
 | F1.4 | **Closed, not affected** (2026-10-20): on Triton 3.8 / gfx1100 the bare, div16 and div16 + `pointer_range_32` absorb compiles are all exact (R-014). The hint's LDS/spill reduction moved to F7.8. `6b3d0fe8` is not cherry-picked: it needs `f8807350` (turboderp's native ROCm backend). |
-| F1.5, F1.6 | Open |
+| F1.5 | **Done** (2026-10-20): 11 of the 13 commits picked (L-019), `0f685aa9` not applicable; three fork tests (50 cases). The second group of the triage table (`8962e94a` onward) is still open. |
+| F1.6 | **Closed, not applicable** (2026-10-20): the sibling GEMM/MGEMM grids never exceed one block per WGP. The MoE kernel's occupancy-sized grid (capped at 2 per WGP, `EXL3_ROCM_MOE_BPS=1` forces 1) is the remaining analogue on other parts. |
 | F2 | **Done** |
 | F3 | **Done**. A DRY + image request against a live `-vision` server is still to be run. |
 | F4 | **Done**, except the patch status in `/props` |
-| F5 | Open |
-| F6 | R-017 done. Allocator lead: `test_ext_norm_.py` reproduces R-013 in 2 s. The rest is open (WMMA golden on gfx1100, DSv4 state test, allocator, CI). |
+| F5 | **Done** (2026-10-20, L-020): sampling failures contained per job; `rocm_tools/sampling_containment_check.py`. |
+| F6 | **Done except the R-013 decision** (2026-10-20, branch `feat/f6-test-infra`): R-017; WMMA golden verified bit-identical on gfx1100 and run by `gate_min` tier 2 (F6.2); DSv4 compressor state test without the HF module (F6.3); R-013 cause proven, a stock PyTorch expandable-segments bug, default unchanged pending a VRAM fit check (F6.4); CI workflow for tier 1 and the static checks, not yet run on GitHub (F6.5). |
 | F7–F9 | Open |
 
 ## Order and dependencies

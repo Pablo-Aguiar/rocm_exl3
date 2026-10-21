@@ -68,6 +68,9 @@ Experimental, **?** = Unknown.
 | L-012 | Swift quant loops under `-mcl` | 3.5 bpw read as K=3 | Backport `c42ff710` | `b6b78b4e` `008885c0` | `cpu_moe_half_check.py` | A | V |
 | L-013 | Upstream fixes to replaced sources | — | Ported to siblings | `32540a30` `b4aef76f` `3616bc55` `6bd9637b` | `hipcc_probe`, `test_gemv_multirow_tail.py` | A | V |
 | L-014 | Upstream fixes after v1.5.3 | — | 41 verbatim cherry-picks | see BACKPORTS | upstream tests (in the suite) | A | U |
+| L-019 | Latent upstream fixes after v1.6.0 (PLAN F1.5) | — | 11 cherry-picks (2 with conflicts resolved); `0f685aa9` n/a; `cf15c604` n/a (F1.6) | `3d800ce9`…`da8a0a6d` `c1c7543e` | 3 fork tests, 50 cases; old frac kernel hangs the GPU at K = 5.5 | A | V |
+| L-021 | WMMA gate arch-locked; DSv4 state untested; no CI | golden recorded on gfx1151; test needs an uncommitted module | verified gfx1100 bits; stub-built compressor test; no-GPU CI | `cbce9484` `5d4f2ef0` `84908cd4` `9ffb28f3` | gate 27/27 on gfx1100; 13 cases + mutations; CI steps run locally | A | V |
+| L-020 | One job's sampling failure kills the generator | sampling outside `reap_failed_job` | Per-job containment in `iterate_gen` | `a8351ee5` | `sampling_containment_check.py` 6/6 (old: 5 fail, error latched, pages leaked) | A | V |
 | L-015 | Docs out of date after reformat | — | CLAUDE.md, paths, BACKPORTS docs | see record | — | A | — |
 | L-017 | No gate runs on this machine | `run_gates.sh` tied to exlproject/gfx1151 | `bench/gate_min.sh` | `8c9e7f52` `fb432890` | reproduces 2026-10-17 counts | A | V |
 | L-018 | WebUI browser test fails (Brave always, Chromium 1/4) | asserted before the request was logged | poll for it | `8f71428c` | 6/6 Brave runs | A | V |
@@ -79,7 +82,7 @@ Experimental, **?** = Unknown.
 |---|---|---|---|---|---|---|---|
 | R-001 | Hang after reload with CPU MoE | seq state survives shutdown | Reset state | `677a1bda` | reload cycles in a subprocess with timeout | Fixed `677a1bda` | V |
 | R-002 | IndexError / wrong sizes on reload | stale `cpu_host` | Clear on unload | `6584919d` | same | Fixed `6584919d` | V |
-| R-003 | Generator dies (DoS) with DRY + images | MM IDs as indices | Bound candidates; IDs as breakers | — | DRY + MM unit test; later request works | Fixed `d247dde1` | V |
+| R-003 | Generator dies (DoS) with DRY + images | MM IDs as indices; sampling outside per-job containment | Bound candidates; IDs as breakers; contain sampling failures per job (F5) | — | DRY + MM unit test; `sampling_containment_check.py` | Fixed `d247dde1` `a8351ee5` | V |
 | R-004 | Checkpoint RAM over budget | ring rows under-counted | Count real tensors | `b995f660` | meta-tensor unit test | Fixed `b995f660` | V |
 | R-005 | Stale scores in MLA/DSA single-job | full-width top-k | Narrow scan in C++ | `03d00429` `74d48b7a` `ef55f38b` | long→short contexts, pooled/unpooled, poisoned tail | Fixed `03d00429` `74d48b7a` `ef55f38b` `96838c94` `f2160633` | V |
 | R-006 | Confusing JIT on ROCm | ext.py ignores ROCm build | Error with guidance | — | import with ext absent / ABI mismatch | Fixed `d47bf7e7` | V |
@@ -89,7 +92,7 @@ Experimental, **?** = Unknown.
 | R-010 | `/health` ok on dead generator | unconditional | Report error | — | server test | Fixed `d247dde1` | V |
 | R-011 | Unbounded breaker cache | client-keyed cache | Cap + validate | — | unit test | Fixed `d247dde1` | V |
 | R-012 | Failed patches silent | list discarded | Warn; C fatal or strict mode | — | simulated failure | Fixed `508f3754` (/props pending) | V |
-| R-013 | `empty_cache` assert after long runs | unknown (expandable segments?) | Experiment first | — | long run, segments off | P (F6) | H |
+| R-013 | `empty_cache` assert after long runs | stock PyTorch (ROCm) expandable-segments bug: `.item()` on a since-freed block, then `empty_cache()` | Not fixed; default change or `free_mem()` guard is a maintainer decision | — | 4-line torch-only reproducer; `test_ext_norm_.py` 3/3 fail on, 3/3 pass off | P (cause proven) | P |
 | R-014 | MLA absorb may be finite-but-wrong | divisibility without pointer_range | Triage | `6b3d0fe8` | fp32 reference on gfx1100: all variants exact on Triton 3.8 | Closed, not affected (hint: F7.8) | V |
 | R-015 | Host affinity stays confined | per-process by design | Test, then decide | — | reload with different `-mct` | P (F1 tests) | P (code) |
 | R-016 | Gates not run on gfx1100 | non-portable scripts | Portable gate | `8c9e7f52` `fb432890` | `gate_min.sh` reproduces 2026-10-17 counts | Partly fixed (WMMA golden: F6) | V |

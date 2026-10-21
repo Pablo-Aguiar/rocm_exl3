@@ -40,6 +40,7 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
 |---|---|---|---|
 | R-001, R-002 | **Fixed** | `677a1bda`, `6584919d` (fix/turboderp-backports-v163) | **Validated**: `tests/test_cpu_moe_reload_state_.py` (fails 2 of 3 cases on the old code) |
 | R-003, R-009, R-010, R-011 | **Fixed** | `d247dde1` (fix/server-dry-robustness) | **Validated**: `rocm_tools/exl3_server/test_dry.py` (8 of 10 cases fail on the old code); server and WebUI suites green |
+| R-003, generator side (PLAN F5) | **Fixed** 2026-10-20 | `a8351ee5` (fix/generator-sampling-containment) | **Validated**: `rocm_tools/sampling_containment_check.py` on Qwen3.8-27B, 6 of 6 cases (sampler, background and sync filter, n-gram speculative, async, device error stays fatal); on the old code 5 of 6 fail, with `AsyncGenerator.error` latched and 3 pages and 3 recurrent slots leaked. `tests/test_sampling_error_class_.py`. |
 | R-004 | **Fixed** | `b995f660` | **Validated**: `tests/test_dsv4_checkpoint_size_.py` (fails 4 of 4 on the old code) |
 | R-005 | **Fixed**, after R-018 | `03d00429`, `74d48b7a`, `ef55f38b`, `96838c94` + `f2160633` | **Validated**: `tests/test_bc_sparse_selection_bounds_.py`, 19 cases incl. graphs off; **Proven** on Qwen3.8-Flash-Next with `EXL3_ROCM_QSA_TAIL=0`: 3468 sparse steps, all selections inside the context |
 | R-006 | **Fixed** | `d47bf7e7` (fix/rocm-import-guards) | **Validated**: `tests/test_rocm_import_guards_.py` (the old code reaches the JIT) |
@@ -107,6 +108,9 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
   - treat out-of-vocabulary and negative IDs as sequence breakers;
   - never use them as candidates;
   - keep text behaviour.
+- **Fixed:** the DRY side in `d247dde1` (2026-10-17). The generator side in `a8351ee5`
+  (2026-10-20, PLAN F5): any ordinary exception in one job's masks or sampling now reaches that
+  job only, through `reap_failed_job`; device errors stay fatal.
 - **Evidence:** **Proven.** The sequence `[10,20,1000000000,10,20]` with vocabulary 128 and
   `allowed_length=2` raises `RuntimeError: index 1000000000 is out of bounds` (review log
   `repro_cpu.log`).
@@ -297,6 +301,43 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
   failure in the same long run lost its error text when pytest crashed with `INTERNALERROR`.
   The pytest crash came from a test that patches `os.name` to `nt`. That failure belongs to the
   same unexplained bucket.
+- **Cause found (2026-10-20, PLAN F6.4): a stock PyTorch bug in expandable segments on ROCm.**
+  **Proven** with torch alone, no exllamav3 import (torch `2.15.0.dev20261002+rocm10.0`, HIP
+  7.15.26333, gfx1100):
+
+  ```python
+  import torch
+  torch.cuda.memory._set_allocator_settings("expandable_segments:True")
+  s = torch.ones((), device = "cuda"); s.item(); del s
+  torch.cuda.empty_cache()   # hipErrorInvalidValue ("CUDA error: invalid argument")
+  torch.cuda.empty_cache()   # maybe_handle.has_value() INTERNAL ASSERT FAILED, HIPCachingAllocator.cpp:1044
+  ```
+
+  - These are exactly the two signatures above. Any later `empty_cache()` asserts; kernels and
+    allocations keep working, but cached memory is no longer released.
+  - The trigger is `.item()` on a tensor whose block is then freed before `empty_cache()`.
+    `.cpu()`, `.tolist()`, a copy into pinned memory, or keeping the tensor alive do not trigger
+    it. Allocation size does not matter (one element to 4 GiB).
+  - It fails the same way whether the setting comes from the runtime setter (what exllamav3
+    uses), `torch._C._accelerator_setAllocatorSettings`, `PYTORCH_CUDA_ALLOC_CONF` or
+    `PYTORCH_HIP_ALLOC_CONF`, and never with expandable segments off.
+  - `test_ext_norm_.py` (whole module): 3 of 3 runs fail with segments on, 3 of 3 pass with
+    `EXL3_EXPANDABLE_SEGMENTS=0`. The minimal trigger there is any one 4096-wide case (whose
+    `assert_close` calls `.item()`) followed by the large case, which ends in `empty_cache()`.
+  - `test_triton_paged_overflow.py` alone passes in both modes, consistent with needing an
+    earlier `.item()` in the same process.
+  - Reproducers: `r013_min3.py`/`r013_min4.py`/`r013_env.py` in the work-log folder
+    (`r013_2026-10-20/`).
+- **Impact on exllamav3:** `util.memory.free_mem()` calls `torch.cuda.empty_cache()` at the end
+  of every `Model.load()`, at the start of a load when memory is already allocated (a reload in
+  the same process), on autosplit OOM fallback, and many times in conversion. After any `.item()`
+  on since-freed memory, those calls can raise. A single-model server load is not affected in
+  practice (it has run daily); a reload in the same process or a conversion run can be.
+- **Open decision (maintainer):** turning expandable segments off on ROCm by default removes the
+  failure but changes VRAM fragmentation behaviour, so it needs a fit check on the served
+  configurations first (for example Qwen3.8-Flash-Next with `-mcl 40`). A narrower option is a
+  `rocm_py` patch that makes `free_mem()` tolerate the failure. The upstream report (PyTorch) is
+  drafted here and has not been filed.
 
 ### R-018 The upstream eager top-k bound was inert with the fork's graphs-off passthrough (High; found 2026-10-17)
 - **Problem:** after cherry-picking `03d00429` / `74d48b7a` / `ef55f38b`, the new selection-bounds test
