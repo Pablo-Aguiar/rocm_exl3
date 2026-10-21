@@ -45,7 +45,7 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
 | R-005 | **Fixed**, after R-018 | `03d00429`, `74d48b7a`, `ef55f38b`, `96838c94` + `f2160633` | **Validated**: `tests/test_bc_sparse_selection_bounds_.py`, 19 cases incl. graphs off; **Proven** on Qwen3.8-Flash-Next with `EXL3_ROCM_QSA_TAIL=0`: 3468 sparse steps, all selections inside the context |
 | R-006 | **Fixed** | `d47bf7e7` (fix/rocm-import-guards) | **Validated**: `tests/test_rocm_import_guards_.py` (the old code reaches the JIT) |
 | R-008 | **Fixed** | `e6871da4` (+ `rope_rdna.hip` regenerated) | **Validated**: `tests/test_rope_long_positions_.py`, 38 cases up to 1M positions; PPL on 34 local 8K-token rows, Qwen3.8-27B: 5.406462 → 5.406321 |
-| R-012 | **Fixed**, except `/props` exposure | `508f3754` | **Validated**: `tests/test_rocm_import_guards_.py` |
+| R-012 | **Fixed** (`/props` since 2026-10-21) | `508f3754`, `5794757f` (`rocm_py.status()`), `c63868dd` (`/props` `rocm_patches`) | **Validated**: `tests/test_rocm_import_guards_.py`, `rocm_tools/exl3_server/test_props.py` |
 | R-017 | **Fixed** | `4bee744c` (fix/hipcc-probe-lds) | script check |
 | R-018 | **Fixed** | `f2160633` | see R-018 |
 | R-014 | **Closed, not affected** (2026-10-20) | — (hint as optimization: PLAN F7.8) | **Validated**: absorb variants against fp32 on gfx1100 / Triton 3.8 (see R-014) |
@@ -270,7 +270,7 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
   - Making every enabled patch fatal is rejected: it would turn a failed perf patch after an
     upstream sync into a startup failure.
 
-### R-013 Cumulative allocator failure in long test runs (Unknown cause)
+### R-013 Cumulative allocator failure in long test runs (cause: PyTorch expandable segments on ROCm)
 
 - **Problem:** after a long sequence of tests, two `torch.cuda.empty_cache()` calls failed:
   - `hipErrorInvalidValue`;

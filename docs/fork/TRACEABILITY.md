@@ -91,7 +91,7 @@ Experimental, **?** = Unknown.
 | R-009 | Server DRY penalizes breakers | candidate filter missing | Align with library | — | breaker-follower unit test | Fixed `d247dde1` | V |
 | R-010 | `/health` ok on dead generator | unconditional | Report error | — | server test | Fixed `d247dde1` | V |
 | R-011 | Unbounded breaker cache | client-keyed cache | Cap + validate | — | unit test | Fixed `d247dde1` | V |
-| R-012 | Failed patches silent | list discarded | Warn; C fatal or strict mode | — | simulated failure | Fixed `508f3754` (/props pending) | V |
+| R-012 | Failed patches silent | list discarded | Warn; C fatal or strict mode | — | simulated failure | Fixed `508f3754` `5794757f` `c63868dd` | V |
 | R-013 | `empty_cache` assert after long runs | stock PyTorch (ROCm) expandable-segments bug: `.item()` on a since-freed block, then `empty_cache()` | Not fixed; default change or `free_mem()` guard is a maintainer decision | — | 4-line torch-only reproducer; `test_ext_norm_.py` 3/3 fail on, 3/3 pass off | P (cause proven) | P |
 | R-014 | MLA absorb may be finite-but-wrong | divisibility without pointer_range | Triage | `6b3d0fe8` | fp32 reference on gfx1100: all variants exact on Triton 3.8 | Closed, not affected (hint: F7.8) | V |
 | R-015 | Host affinity stays confined | per-process by design | Test, then decide | — | reload with different `-mct` | P (F1 tests) | P (code) |
