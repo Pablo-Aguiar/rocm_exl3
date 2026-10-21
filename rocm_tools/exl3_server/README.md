@@ -204,7 +204,9 @@ Two ways to connect:
 - After warmup the server prints the VRAM left free on each GPU. Below 256 MiB it
   warns: kernels first used later load their device code into VRAM and can fail.
   With PyTorch expandable segments on (`PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`;
-  exllamav3 leaves them off on ROCm) it refuses to start instead, because a server
-  that full answered every request with garbage and no error (R-019). Free some
+  exllamav3 leaves them off on ROCm) it refuses to start instead: a server that was
+  this full answered every request with garbage and no error (R-019). Free some
   VRAM (a larger `-mcl`, a smaller `-cs`, `-ambs 1`) or set
-  `EXL3_SERVER_MIN_FREE_VRAM_MB` (0 disables the check).
+  `EXL3_SERVER_MIN_FREE_VRAM_MB` (0 disables the check). It checks only at startup
+  (with `-no_warmup` the reading is optimistic and says so), and free VRAM can drop
+  once requests run.
