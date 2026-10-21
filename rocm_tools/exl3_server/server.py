@@ -1505,6 +1505,43 @@ def warmup(args):
     print(f" -- Warmup done in {time.time() - t0:.1f}s", flush = True)
 
 
+# Driver-free VRAM a loaded server should keep (R-019). Kernels and libraries load their device code
+# into VRAM on first launch and the HIP runtime allocates outside torch's pool, so what torch has
+# cached does not count. With PyTorch's expandable segments on (ROCm opt-in), a server left with
+# 14-30 MiB free answered every request with garbage and no error; 70 MiB and up was correct, and
+# so was 50 MiB with them off. EXL3_SERVER_MIN_FREE_VRAM_MB overrides the floor, 0 disables it.
+MIN_FREE_VRAM_MB = 256
+
+
+def vram_headroom_verdict(free_mb: dict[int, int], expandable: bool, hip: bool,
+                          floor: int = MIN_FREE_VRAM_MB) -> tuple[str, str]:
+    """("ok" | "warn" | "fatal", message) for the driver-free VRAM per device after warmup. Below the
+    floor it is fatal only with expandable segments on ROCm, where the failure is silent."""
+    low = {d: f for d, f in sorted(free_mb.items()) if f < floor}
+    if floor <= 0 or not low:
+        return "ok", "VRAM free after warmup: " + ", ".join(f"cuda:{d} {f} MiB" for d, f in sorted(free_mb.items()))
+    where = ", ".join(f"cuda:{d} {f} MiB" for d, f in low.items())
+    advice = ("Free some: a larger -mcl, a smaller -cs or -cq, -ambs 1, or close other GPU programs. "
+              "EXL3_SERVER_MIN_FREE_VRAM_MB=0 skips this check.")
+    if expandable and hip:
+        return "fatal", (f"only {where} of VRAM free after warmup, below {floor} MiB, with PyTorch expandable "
+                         f"segments on: on ROCm a server this full returned garbage with no error (R-019). "
+                         + advice)
+    return "warn", (f"only {where} of VRAM free after warmup, below {floor} MiB: kernels first used later "
+                    f"(new shapes, images, sampling paths) load their code into VRAM and can fail. " + advice)
+
+
+def check_vram_headroom():
+    """Print the driver-free VRAM after warmup; exit when it is unsafe (vram_headroom_verdict)."""
+    floor = int(os.environ.get("EXL3_SERVER_MIN_FREE_VRAM_MB", MIN_FREE_VRAM_MB))
+    free_mb = {i: torch.cuda.mem_get_info(i)[0] >> 20 for i in range(torch.cuda.device_count())}
+    expandable = any(s.get("is_expandable") for s in torch.cuda.memory_snapshot())
+    level, msg = vram_headroom_verdict(free_mb, expandable, bool(torch.version.hip), floor)
+    print(f" {'--' if level == 'ok' else '!!'} {msg}", flush = True)
+    if level == "fatal":
+        os._exit(2)          # skip interpreter teardown after a model load (RDNA_NOTES)
+
+
 def load_vision(args):
     """-vision: load the model's image encoder on the first GPU, capping the image size the
     preprocessor resizes to (a phone photo at the checkpoint's own limit would be thousands of
@@ -1616,6 +1653,7 @@ def main(args):
     state.context_length = state.cache.max_num_tokens
     if not args.no_warmup:
         warmup(args)
+    check_vram_headroom()
 
     # Stop tokens: model EOS list plus tokenizer EOS
     stop_ids = set()

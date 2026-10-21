@@ -245,3 +245,10 @@ Two ways to connect:
   Qwen3.8-Flash-Next at `-mcl 40 -mtp` did 465 t/s on a 2048-token prompt with 17 workers and
   531 with 18, at the same decode speed. `-mct`, `EXL3_MOE_CPU_THREADS` or `EXL3_MOE_HOST_CORES`
   turn this off, as do `EXL3_MOE_CPU_PIN=0` and CPUs without SMT.
+- After warmup the server prints the VRAM left free on each GPU. Below 256 MiB it
+  warns: kernels first used later load their device code into VRAM and can fail.
+  With PyTorch expandable segments on (`PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`;
+  exllamav3 leaves them off on ROCm) it refuses to start instead, because a server
+  that full answered every request with garbage and no error (R-019). Free some
+  VRAM (a larger `-mcl`, a smaller `-cs`, `-ambs 1`) or set
+  `EXL3_SERVER_MIN_FREE_VRAM_MB` (0 disables the check).
