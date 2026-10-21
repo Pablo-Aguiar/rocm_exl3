@@ -201,3 +201,10 @@ Two ways to connect:
   died with `Memory access fault ... on address 0x1000` after a few hundred thousand
   decode tokens; with them off the same load ran twice as long without a fault, at
   the same speed (graphs buy nothing in decode on ROCm, see RDNA_NOTES).
+- After warmup the server prints the VRAM left free on each GPU. Below 256 MiB it
+  warns: kernels first used later load their device code into VRAM and can fail.
+  With PyTorch expandable segments on (`PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`;
+  exllamav3 leaves them off on ROCm) it refuses to start instead, because a server
+  that full answered every request with garbage and no error (R-019). Free some
+  VRAM (a larger `-mcl`, a smaller `-cs`, `-ambs 1`) or set
+  `EXL3_SERVER_MIN_FREE_VRAM_MB` (0 disables the check).
