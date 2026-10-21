@@ -330,7 +330,19 @@ notes).
   exllamav3 does not enable them. `PYTORCH_HIP_ALLOC_CONF=expandable_segments:True` opts in.
 - **Cost:** about 530 MB of VRAM on the served Qwen3.8-Flash-Next config, no measurable speed
   change (reviews.md R-013 has the A/B).
-- **Commits:** `4665cfab` on `fix/rocm-expandable-segments-off` (based on `main`); `def48aed` on
+- **Commits:** `4665cfab` and `f8ca3f9e` (review fixes to the test and tool) on
+  `fix/rocm-expandable-segments-off` (based on `main`); `def48aed` on
   `fix/server-allocator-note` (based on `feat/exl3-server-webui`), the `load_vision` note.
 - **Validation:** **Validated**: `tests/test_rocm_allocator_default_.py` (4 cases; the default and
   the inert switch fail on the old code); `rocm_tools/expandable_oom_check.py` 3/4 bad on, 0/4 off.
+
+### L-023 Server VRAM headroom check (R-019)
+- **Problem:** with expandable segments on, a server whose autosplit left 14–30 MiB free after
+  warmup answered every request with garbage and no error, and `/health` said `ok`.
+- **Solution:** after warmup the server prints the driver-free VRAM per GPU, warns below 256 MiB
+  (`EXL3_SERVER_MIN_FREE_VRAM_MB`, 0 disables), and refuses to start when expandable segments are
+  on under ROCm.
+- **Commits:** `4d15640d` on `fix/server-vram-headroom` (based on `feat/exl3-server-webui`).
+- **Validation:** **Validated**: `rocm_tools/exl3_server/test_headroom.py` (8 cases; the old code
+  lacks the check); the garbage config is refused at startup (135 MiB free), the served config
+  starts with 1187 MiB free.
