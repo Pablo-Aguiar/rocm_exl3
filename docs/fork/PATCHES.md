@@ -68,5 +68,7 @@ Other `rocm_py` modules:
    switch that skips it. Since 2026-10-17 (`508f3754`):
    - every failure is printed at import;
    - a C failure raises;
-   - `EXL3_ROCM_STRICT=1` makes every failure fatal.
+   - `EXL3_ROCM_STRICT=1` makes every failure fatal;
+   - `rocm_py.status()` returns the state as data, and the server's `GET /props` reports it as
+     `rocm_patches` (2026-10-21).
 4. Record the measurement or reproducer that justifies it in RDNA_NOTES or a change record.

@@ -329,7 +329,8 @@ Every flag has a short and a long form; the short form is shown. Run `server.py 
 
 The lock goes onto the tensor the loader already holds, so there is no second copy. The server log prints
 `n-gram table locked in RAM: 36.4 GiB ...; VmLck ...`, and `GET /props` reports `ngram_table`
-(`disk` / `ram` / `ram_locked`) and `ngram_locked_bytes`. To verify from outside, check `VmLck` in
+(`disk` / `ram` / `ram_locked`) and `ngram_locked_bytes`; it also reports `rocm_patches` (the ROCm patches in
+effect and any that failed, from `exllamav3.rocm_py.status()`). To verify from outside, check `VmLck` in
 `/proc/<server pid>/status`. Locking does not change speed: the table is read the same way in both RAM modes.
 Implementation: `exllamav3/rocm_py/ngram_lock.py`.
 

@@ -40,7 +40,7 @@ Item kinds:
 | F1.6 | **Closed, not applicable** (2026-10-20): the sibling GEMM/MGEMM grids never exceed one block per WGP. The MoE kernel's occupancy-sized grid (capped at 2 per WGP, `EXL3_ROCM_MOE_BPS=1` forces 1) is the remaining analogue on other parts. |
 | F2 | **Done** |
 | F3 | **Done**. A DRY + image request against a live `-vision` server is still to be run. |
-| F4 | **Done**, except the patch status in `/props` |
+| F4 | **Done** (the `/props` patch status since 2026-10-21: `rocm_py.status()`, server field `rocm_patches`) |
 | F5 | **Done** (2026-10-20, L-020): sampling failures contained per job; `rocm_tools/sampling_containment_check.py`. |
 | F6 | **Done except the R-013 decision** (2026-10-20, branch `feat/f6-test-infra`): R-017; WMMA golden verified bit-identical on gfx1100 and run by `gate_min` tier 2 (F6.2); DSv4 compressor state test without the HF module (F6.3); R-013 cause proven, a stock PyTorch expandable-segments bug, default unchanged pending a VRAM fit check (F6.4); CI workflow for tier 1 and the static checks, not yet run on GitHub (F6.5). |
 | F7–F9 | Open |
