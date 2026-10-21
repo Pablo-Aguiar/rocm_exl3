@@ -348,7 +348,10 @@ repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
     sampling to its own job (`_is_job_local_error`, PLAN F5), and the server keeps serving after
     a failed request (fix/server-generation-errors). After an inference-time OOM, later requests
     could compute on that memory with no error. A sized server config should not OOM, but nothing
-    in the stack prevents it (several concurrent jobs above the `-ambs` budget, a large image).
+    in the stack prevents it: the server's `AsyncGenerator` keeps the default `max_batch_size`
+    (256), so on an attention-only model concurrent jobs can exceed the `-ambs` budget the
+    autosplit measured (hybrid models are held to `-ambs` by their recurrent-state slots), and an
+    image adds an encoder pass.
 - **VRAM and speed cost of turning them off (2026-10-21)**, Swift-Qwen3.8-Flash-Next 3.25 bpw,
   `-vision -cs 128000 -pcs 1024 -cq 6 -ambs 1 -mcl 41 -mtp -ndt 2 -dds`, two server loads per mode,
   three requests per size:
