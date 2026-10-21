@@ -183,7 +183,18 @@ Status 2026-10-17: everything in this table is applied except `6b3d0fe8` (see "A
 ### Triage, then apply: latent fixes in code compiled as-is (PLAN F1.5)
 
 Status 2026-10-20: the first 13 rows are done; see "Applied on 2026-10-20". The rows from
-`8962e94a` on are still open.
+`8962e94a` on were triaged the same day, not applied:
+
+- `a70e8d9c`, `b30145cf`, `8b0a7b50`: not applicable. `modules/row_table.py` came with
+  `a4ef8836` (token-embedding quantization and disk streaming), which this tree does not have.
+- `25402630`: a behaviour change (one device sync on each job's first token and an exception on
+  non-finite logits by default) whose message names toggles this tree does not have
+  (`EXL3_BC_*`, `EXL3_GRAPHS`). Evaluate with F8.4; with F5 the exception would reach only the
+  job.
+- `c8680a7b`: adds a binding with no caller here; evaluate with its users and L-003.
+- Clean, low-risk candidates (Python only): `8962e94a`, `716533ae`, `a6183fc7`, `313ae53a`,
+  `ba2feb28`, `9b1afa63`. `a6183fc7`'s upstream message carries a `Co-Authored-By` trailer for an
+  AI assistant, which this fork's commit policy excludes; picking it needs the message edited.
 
 | upstream | change |
 |---|---|

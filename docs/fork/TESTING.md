@@ -209,6 +209,38 @@ when rebuilt again at `badb6d34`). Logs are in `rocm_exl3-work-2026-10-17/` (unt
   compiles all within 1.2e-4 of fp32 at GLM-5.3 shapes and 6.1e-5 at Mistral-Small-4 shapes, no
   non-finite value in 20 launches each.
 
+## Results of 2026-10-20/21 (PLAN F1.5, F5, F6)
+
+Logs in the work-log folder (`rocm_exl3-work-2026-10-17/`).
+
+- **Isolated build of `fix/turboderp-backports-f15`** (`build/iso-f15`): the three new test files,
+  50 cases, pass (`f15_newtests_iso.log`). The old kernels: see L-019 (the K = 5.5 frac round
+  trip hung the GPU, GFX 100% / memory 1%, cleared by killing the process, no reset).
+- **Integration** `integration/2026-10-20` (`develop` + F1.5 + F5), isolated build
+  `build/iso-integ`, `gate_min.sh` (`gate_min_integ_2026-10-20/`): tiers 2–4 match the
+  2026-10-20 counts except `test_gated_delta_rule.py`, where the two OOM cases ran because
+  `TMPDIR` pointed inside the worktree (pytest took the worktree as rootdir and the
+  `--deselect` ids missed); tier 1's WebUI tests failed for the same reason and for the missing
+  `.cache/ui`. Fixed in the gate (`d50fab12`), reproduced and checked.
+- **Coherence**, Qwen3.8-27B, chat-formatted prompt, `DefaultSampler` (seed 1234) and argmax, 160
+  tokens: installed `develop` build and the integration build give identical, coherent text
+  (`chat_smoke_*.log`). `gen_smoke.py`'s raw completion prompt makes this chat model repeat `A:`
+  on both builds; it is not a useful smoke prompt for it.
+- **F5**: `sampling_containment_check.py` on Qwen3.8-27B, 6 of 6 (`f5_containment_new*.log`);
+  5 of 6 fail on the old code (`f5_containment_old.log`).
+- **WMMA gate on gfx1100**: 27/27 math, bit-identical to the gfx1151 golden
+  (`wmma_gate_gfx1100_vs_gfx1151golden.log`).
+- **R-013**: `r013_2026-10-20/` (logs and reproducers).
+- **`develop` `77d20d93`, installed rebuild** (sha256 `ec74a119…`; before: `ba4be63f…`),
+  `gate_min.sh --browser -m Qwen3.8-27B` (`gate_min_develop_77d20d93/`): **PASS**.
+  - Tier 1: server 10 + 6 + 13 + 8 + 17, WebUI 25, browser 16 checks.
+  - Tier 2: `hipcc_probe` 134/134, `gen_det_siblings` ok, WMMA gate 27/27.
+  - Tier 3: every module as on 2026-10-20, plus `test_dsv4_compressor_state_` 13,
+    `test_ext_latent_fixes_v163_` 21, `test_recurrent_checkpoint_budget_` 4,
+    `test_recurrent_state_allocation_` 25 and `test_sampling_error_class_` 14. The only failure is
+    `test_ext_norm_`'s R-013 case, which passes alone.
+  - Tier 4: both scripts ALL PASS; smoke rc 0.
+
 ## Gates that exist but cannot run here unmodified
 
 - `bench/run_gates.sh` sources `/home/carousel/Desktop/exlproject/benv.sh`. Its WMMA gate step
