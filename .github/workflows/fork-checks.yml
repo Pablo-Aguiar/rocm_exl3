@@ -1,0 +1,61 @@
+# Fork checks that need no GPU (docs/fork/PLAN.md F6.5, TESTING.md tiers 1-2 subset).
+#
+# There is no hosted AMD runner, so the GPU tiers (kernels, pytest, WMMA gate, models) stay local:
+# bench/gate_min.sh. This runs what does not need the extension or torch:
+#   - static: gen_det_siblings.py --check (generated siblings match their upstream sources) and
+#     check_exclude_sync.py (setup.py ROCM_EXCLUDE and hipcc_probe.sh agree);
+#   - server: the plain-script server tests that import no torch (test_dry.py and test_errors.py
+#     need the extension and run in gate_min tier 1);
+#   - webui: the node unit tests (the Playwright browser test needs the built UI).
+# The server and WebUI live on develop, so this runs on develop and on pull requests into it.
+
+name: Fork checks (no GPU)
+
+on:
+  push:
+    branches: [develop]
+  pull_request:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Generated det siblings match upstream
+        run: python rocm_tools/gen_det_siblings.py --check
+      - name: ROCM_EXCLUDE and hipcc_probe agree
+        run: python rocm_tools/check_exclude_sync.py
+
+  server:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Install FastAPI
+        run: pip install fastapi
+      - name: Server tests (no torch)
+        working-directory: rocm_tools/exl3_server
+        run: |
+          python test_tool_calls.py
+          python test_reasoning.py
+          python test_messages.py
+
+  webui:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: WebUI proxy and tools tests
+        run: node --test rocm_tools/exl3_webui/tests/server.test.mjs rocm_tools/exl3_webui/tests/tools.test.mjs
