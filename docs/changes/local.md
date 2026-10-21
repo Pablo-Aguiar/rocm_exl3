@@ -345,7 +345,7 @@ notes).
 - **Commits:** `4d15640d` and `f64715b3` (review fixes: only the GPUs in use, the allocator
   setting read directly, the variable validated before the load, the `-no_warmup` label) on
   `fix/server-vram-headroom` (based on `feat/exl3-server-webui`).
-- **Validation:** **Validated**: `rocm_tools/exl3_server/test_headroom.py` (8 cases; the old code
+- **Validation:** **Validated**: `rocm_tools/exl3_server/test_headroom.py` (10 cases; the old code
   lacks the check); the garbage config is refused at startup (135 MiB free), the served config
   starts with 1187 MiB free.
 
@@ -356,18 +356,23 @@ notes).
 - **Solution:**
   - placeholders in the examples (`/path/to/models`, `/caminho/do/projeto`, the repository root);
     `prepare.sh` takes the llama.cpp checkout from its argument, `LLAMA_CPP_DIR` or `~/llama.cpp`
-    and says so when there is none;
+    and says so when that is not the top of a checkout holding the pinned revision;
+  - the docs name the review and work-log folders only as "outside the repository";
   - machine notes move to a gitignored `CLAUDE.local.md` (Claude Code's documented place for
     personal project instructions); `CLAUDE.md` stays tracked, as the project's shared
     instructions;
   - `rocm_tools/check_private_info.py`, run by CI, rejects home and mount paths outside upstream's
     public conventions (`/home/carousel/`, `/mnt/str/`, `/mnt/models/`, `/mnt/temp/`) and e-mail
     addresses at personal providers outside the upstream calibration data;
-  - commits use the GitHub noreply address (`71328281+Pablo-Aguiar@users.noreply.github.com`),
-    and the fork's history was rewritten to it (only author and committer e-mail; trees are
-    unchanged and verified). Commit hashes cited in these records were remapped at the same time.
+  - new commits use the GitHub noreply address (`71328281+Pablo-Aguiar@users.noreply.github.com`,
+    repo-local git config). The fork's existing commits still carry the personal address: the
+    history rewrite that replaces it (author and committer e-mail only) is prepared in a separate
+    clone and waits for the maintainer, because adopting it replaces every fork branch and needs
+    a force-push. Commit hashes cited in these records change with it and are remapped then.
 - **Justified entries that stay:** `/home/carousel/...` in CarouselAether's `bench/` scripts and
   `bench/regress_ref/ref.json` (upstream-owned, already public; TOOLS.md lists them); turboderp's
   `/mnt/str/...` example paths; e-mail-like strings inside the upstream calibration text; the
   maintainer's GitHub identity (`Pablo-Aguiar`) as the owner of `origin`.
-- **Validation:** **Validated**: `rocm_tools/check_private_info.py` clean on `develop`.
+- **Not covered by the check:** home-relative paths (`~/...`; most are generic), commit metadata.
+- **Validation:** **Validated**: `rocm_tools/check_private_info.py` clean on `develop` and its
+  `--self-test` (13 cases).

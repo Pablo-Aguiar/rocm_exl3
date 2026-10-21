@@ -13,8 +13,8 @@ recorded here so the plan ([../fork/PLAN.md](../fork/PLAN.md)) can cite it:
 What each review did, what evidence it left and how far that evidence goes is in
 [../history/reviews.md](../history/reviews.md).
 
-The reviews' original artefacts are kept outside the repository, in
-`~/Documents/rocm_exl3-review-2026-10-16/` on the maintainer's machine:
+The reviews' original artefacts are kept outside the repository, in the maintainer's review folder
+(`rocm_exl3-review-2026-10-16/`):
 
 - `RELATORIO.md`;
 - `PLANO_IMPLEMENTACAO.md`;
@@ -35,7 +35,7 @@ Each heading carries the severity agreed after the re-review.
 ## Status (2026-10-17)
 
 Fixed on branches merged into `develop` on 2026-10-17. Validation logs are outside the
-repository, in `~/Documents/rocm_exl3-work-2026-10-17/`.
+repository, in the maintainer's work-log folder (`rocm_exl3-work-2026-10-17/`).
 
 | ID | State | Fix | Validation |
 |---|---|---|---|
