@@ -71,7 +71,7 @@ Things that must **not** be deleted:
 - the maintainer's `dsh` serving logs (the only gfx1100 serving numbers; outside the repo);
 - the private `exllamav3` validation artefacts (outside the repo).
 
-The opposite risk: `feat/hwlog` (`32f79e90`) and `fda912d1` exist only in the reflog and will be
+The opposite risk: `feat/hwlog` (`192e2a4c`) and `b1565631` exist only in the reflog and will be
 garbage-collected eventually. Tag them if they should survive (PLAN F0).
 
 ## 4. Documentation gaps that remain

@@ -59,7 +59,7 @@ Exception (verbatim backports): a fix taken from turboderp is applied with `git 
     - `fix/server-dry-robustness`, based on `fix/server-generation-errors`.
     - `docs/2026-10-17-fixes`.
   - 2026-10-20:
-    - `fix/retire-qsa-tail`, based on `fix/rocm-qsa-stale-scores`: removes the `EXL3_ROCM_QSA_TAIL` patch (plus `ee13bbea` on `fix/rocm-import-guards`, its correctness-table entry).
+    - `fix/retire-qsa-tail`, based on `fix/rocm-qsa-stale-scores`: removes the `EXL3_ROCM_QSA_TAIL` patch (plus `20e310ec` on `fix/rocm-import-guards`, its correctness-table entry).
     - `feat/gate-min`: `bench/gate_min.sh`, the portable minimum gate (PLAN F0.4).
     - `fix/webui-browser-auth-race`, based on `feat/exl3-server-webui`: `browser.mjs` waits for the authenticated request.
     - `docs/2026-10-20-qsa-gate`, based on `docs/2026-10-17-fixes`.

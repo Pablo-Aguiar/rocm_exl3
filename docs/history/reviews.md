@@ -1,6 +1,6 @@
 # Reviews of October 2026
 
-This is a summary of the two reviews of `develop` at `485be61a` and of how far their evidence
+This is a summary of the two reviews of `develop` at `9b296a6c` and of how far their evidence
 goes. The findings themselves are change records R-001…R-017 in
 [../changes/reviews.md](../changes/reviews.md). The consolidated plan is
 [../fork/PLAN.md](../fork/PLAN.md).

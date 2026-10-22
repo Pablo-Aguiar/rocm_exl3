@@ -46,7 +46,7 @@ Status values:
   - A CUDA build stays on upstream's path untouched.
 
 ### ADR-004 HIP graphs off by default on every runtime
-- **Date / status:** 2026-10-05 (`28718839`) / Accepted.
+- **Date / status:** 2026-10-05 (`270bd6c2`) / Accepted.
 - **Supersedes:** layer A's gating, which ran graphs from HIP 7.14 (`6879e412`).
 - **Why:**
   - NULL-read memory faults appeared in long serving with graphs on: faults after 222k decode
@@ -59,7 +59,7 @@ Status values:
   `graph == nullptr` (R-018).
 
 ### ADR-005 Machine-tuned CPU MoE defaults live in the server, not the library
-- **Date / status:** 2026-10-10/12 (`9d2c4540`, `d3f86169`) / Accepted.
+- **Date / status:** 2026-10-10/12 (`893babe7`, `66cd66a7`) / Accepted.
 - **Decision:**
   - The library keeps upstream's CPU MoE defaults.
   - `exl3_server` pins workers (`EXL3_MOE_CPU_PIN=1`) and, without `-mct`, runs one worker per
@@ -71,7 +71,7 @@ Status values:
 - **Revisit:** when backporting turboderp `b28e19da`, which restores pinning on Linux.
 
 ### ADR-006 No HIP JIT; fail with guidance when the ROCm extension is missing
-- **Date / status:** 2026-10-17 / Accepted, implemented in `d47bf7e7`.
+- **Date / status:** 2026-10-17 / Accepted, implemented in `d0398fb8`.
 - **Decision:**
   - On ROCm, `exllamav3/ext.py` must not start `torch.utils.cpp_extension.load` when no compiled
     extension is importable.
@@ -160,7 +160,7 @@ Status values:
   - Replaced sources need the fix in the sibling too.
 
 ### ADR-015 Patch failures: always visible, fatal only for correctness patches
-- **Date / status:** 2026-10-17 / Accepted, implemented in `508f3754`; `/props` exposure pending.
+- **Date / status:** 2026-10-17 / Accepted, implemented in `99b11a15`; `/props` exposure pending.
 - **Decision:**
   - `rocm_py` always warns on `!! FAILED`.
   - A failure is fatal at import only for patches of kind **C** ([PATCHES.md](PATCHES.md)), or for
