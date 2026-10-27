@@ -155,6 +155,58 @@ these fixes need its model registry and `tests/<subsystem>/` layout.
 | `b8273e27` | job: the response is capped at the room the cache leaves past the prompt and the draft window, and the last requeue segment is cut to the cache | conflict: this tree names the window `num_draft_tokens` (upstream `max_draft_tokens`, from its hybrid draft). Before it a chunked job asked for pages past the end of the cache, and a long prompt with a draft window could be refused. `exl3_server` already capped its own budget the same way (`token_budget`, L-006) and sets no `max_rq_tokens`, so this matters to library callers. |
 | `1407bceb` | `list_tensors()` accepts a prefix with a trailing separator | conflict: the `lfm2_vl.py` hunk is dropped (no LFM2-VL here). This tree's `dflash2.py` passed `"candidate_selector."`, which matched nothing, so a DFlash2 compile left those tensors out silently. |
 
+## Applied on 2026-10-27 (PLAN F7.4, F7.5, F7.9), with A/B measurements
+
+Measured per ADR-011: one process per run, five alternated runs per arm, warmup, the served flags
+(Qwen3.8-27B `-cs 128000 -cq 4 -mtp -ndt 3`; Swift-Qwen3.8-Flash-Next `-cs 128000 -cq 6 -ambs 1 -mcl 41
+-mct 18 -mtp -ndt 2`, `EXL3_MOE_CPU_PIN=1`), prefill on 4096 natural-text tokens, plain decode of 256 tokens
+after 512, MTP decode on three chat prompts. Medians; the bracket is the range of the five runs. Logs and
+the bench scripts in the work-log folder (`rocm_exl3-work-2026-10-27/ab/`).
+
+**`perf/gdn-ba-gemv-rows`** (based on `main`):
+
+| upstream | change | notes |
+|---|---|---|
+| `d33d1869` | GDN b/a GEMV for up to 16 token rows in one pass over the weights | `gdn.cu` is compiled as-is, but calls `exl3_fdot2` under `USE_ROCM`, a helper of turboderp's own ROCm backend; the fork adds it to `rocm/hip_compat.hip.h` (commit `a54dcf03`), lowering to `v_dot2acc_f32_f16` on gfx1100 and `v_dot2` on gfx1030/gfx1201 (checked in the ISA), so the upstream file is picked verbatim. Test: `tests/test_gdn_ba_gemv_rows_.py` (30 cases, upstream's float64 bound, guards, bit-reproducibility). |
+
+Qwen3.8-27B: decode 42.14 → 43.72 t/s (**+3.75%**, ranges 42.08–42.16 and 43.70–43.79), MTP +1.6% to
++3.7% per prompt, prefill −0.35% (noise), acceptance unchanged. Below ADR-011's 5% bar, adopted anyway:
+the bar stands for a 5% noise level, the measured spread here is 0.2% and the runs do not overlap; the
+change is upstream's verbatim (ADR-001), and the numerics stay inside the fp32 summation bound.
+
+**`perf/cpu-moe-paired-avx`** (based on `develop`; F7.4): the CPU-kernel half of the CPU MoE series, in
+order `cc2ebee1`, `145b2cac`, `77ddae2b`, `b28e19da`, `f50a86df`, `21cfd60f`, `d4117b7b`, `abdb6331`.
+Every file involved is compiled or run as-is (`cpu/moe_mul1.cpp`, `moe_unswizzle.cu`, `moe_cpu_host.py`,
+`moe_cpu_affinity.py`); after the picks `moe_mul1.cpp` is upstream's at `abdb6331` plus this tree's input
+checks.
+
+| upstream | change | notes |
+|---|---|---|
+| `cc2ebee1` | planar AVX2 expert layouts | conflict in `moe_unswizzle.cu` resolved to upstream's version at that commit; upstream's `tests/moe_cpu/`, `tests/kernels/moe/` and `testlib` are not carried |
+| `145b2cac`, `77ddae2b` | AVX2 K3 two-row specialisation, generalised to m = 2 and 3 | clean |
+| `b28e19da` | pinning on by default on Linux, no topology subprocess (PLAN F7.5) | test conflict: applied to the fork's `test_moe_cpu_host_affinity_.py`. The server's `EXL3_MOE_CPU_PIN=1` (L-010) is now the library default too; kept, it is harmless and documents the choice. |
+| `f50a86df` | round-robin core order across L3 domains, two pool dispatches per token, atomic counters between phases, pool cleanup on unload | `tests/moe_cpu/test_core_order.py` carried as `tests/test_moe_cpu_core_order_.py`; the fork's pool stress test kept as it is |
+| `21cfd60f` | split-K GEMV with work stealing | clean; the split itself runs only on the VBMI tier (`split_k_ok`), the two-dispatch decode it brings runs on every SIMD tier |
+| `d4117b7b` + `abdb6331` | paired AVX2 and AVX512-BW kernels; clang preprocessor fix | clean. Upstream measured them unhelpful on VNNI/VBMI; this machine (i9-9980XE, Skylake-X) is AVX512-BW without VNNI, exactly the tier they target |
+
+Swift-Qwen3.8-Flash-Next (41 layers of experts on the CPU, 18 pinned workers, avx512-bw), both arms
+with `d33d1869`: prefill 2639 → 3423 t/s (**+29.7%**), decode 26.83 → 29.16 t/s (**+8.7%**), MTP 35.7 →
+42.9 t/s (**+20.3%**, every prompt +20–21%), acceptance unchanged (0.891). Correctness: the fork's tier
+test puts `bw` bit-identical to `avx2` on 352 cases (176 swizzled) and the scalar fp32 reference within
+1.6%; `cpu_moe_half_check.py` passes at K 1.5–4, native and swizzled, with the same 1.49–1.81% row error
+as before the series; a ten-turn conversation is word-for-word the baseline's.
+
+Still not applied from F7.4: `2e375998` (a wider version of `cc2ebee1` that also changes the replaced
+`exl3_moe.cu` and `reconstruct.cu`), `5aaf6579` (fused handoff, in the replaced `cpu/moe_handoff.cu`),
+the expert-placement series (`e4a928f9`, `82cebdf1`, `752ad63f`, `72534307`, `345eca1c`, `f35b51cc`,
+`a98ece6f`), `10617057` (load bottlenecks, needs that series) and `c1214ed5` (quantizer, F7.6).
+
+## Tried on 2026-10-27, not adopted
+
+| upstream | change | result |
+|---|---|---|
+| `288d0434` + `afd64978` | batched speculative-window token readback (one pinned stage and one synchronize per window instead of one per position) | Ported onto this tree's accept loop (branch `perf/batched-readback`, kept, not merged), with `EXL3_NO_BATCH_READBACK` as an A/B switch. Equivalent: `tests/test_batch_readback_equivalence_.py` gives the serial loop's sequences for greedy and seeded sampling with n-gram and MTP drafts, including windows cut by rejections. No gain here: Qwen3.8-27B MTP −0.05% to −0.5%, plain decode −0.02% (upstream measured +4–5% on an RTX 4090). On this ROCm stack the per-position readback costs nothing measurable. |
+
 ## Applied on 2026-10-21 (PLAN F8.6)
 
 On branch `fix/turboderp-image-token-id`, based on `fix/turboderp-backports-f15`.

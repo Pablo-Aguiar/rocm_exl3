@@ -52,7 +52,8 @@ repository, in the maintainer's work-log folder (`rocm_exl3-work-2026-10-17/`).
 | R-014 | **Closed, not affected** (2026-10-20) | — (hint as optimization: PLAN F7.8) | **Validated**: absorb variants against fp32 on gfx1100 / Triton 3.8 (see R-014) |
 | R-016 | **Partly fixed** (2026-10-20) | `bench/gate_min.sh` (L-017); WMMA golden on gfx1100 (L-021) | **Validated**: reproduces the 2026-10-17 counts; WMMA golden bit-identical on gfx1100 and run by tier 2 since 2026-10-20 (F6.2). Only `mgemv_check` remains (needs the DS4 model) |
 | R-019 | **Mitigated** 2026-10-21: expandable segments off on ROCm (R-013) removes the trigger; the server checks the VRAM left after warmup | `886794a9`, `09a6b9c6` + `85cbbe14` (fix/server-vram-headroom) | **Validated**: the garbage config is refused at startup with segments on (135 MiB free) and the served config starts (1187 MiB free); `rocm_tools/exl3_server/test_headroom.py` (10 cases) |
-| R-007, R-015 | Open | PLAN F7.2, F1.1 tests | — |
+| R-007 | Open | PLAN F7.2 | — |
+| R-015 | **Fixed** 2026-10-27 | `f85f33d1` (fix/cpu-moe-host-affinity-restore, L-028) | **Validated**: 4 cases in `tests/test_moe_cpu_host_affinity_.py` |
 | R-013 | **Fixed** 2026-10-21 (expandable segments off on ROCm, upstream `da7983bc`) | `886794a9` (fix/rocm-expandable-segments-off), `5bf0f16f` (server note) | **Validated**: `tests/test_rocm_allocator_default_.py` (2 of 4 cases fail on the old code); `rocm_tools/expandable_oom_check.py` 3/4 trials corrupt on, 0/4 off; served config fits off (A/B below) |
 
 ## Findings
@@ -496,6 +497,9 @@ repository, in the maintainer's work-log folder (`rocm_exl3-work-2026-10-17/`).
 - **Test gap:** reload tests for R-001/R-002 should cover:
   - changing `-mct` between loads;
   - unloading the offload model completely.
+- **Status (2026-10-27): fixed** (L-028). The last live host's `shutdown()` restores the pre-pin
+  mask and forgets the placement, so a reload with another `-mct` plans afresh; the cases are in
+  `tests/test_moe_cpu_host_affinity_.py`.
 
 ### R-016 Gates and suites that the reviews did not run (coverage gap)
 
