@@ -310,6 +310,15 @@ Build: `integration/2026-10-27b` (`develop` plus `perf/gdn-ba-gemv-rows`, `perf/
 `test_batch_readback_equivalence_.py` (on `perf/batched-readback` only): eight cases equal to the
 serial loop, including seeded streams cut by rejections.
 
+Sampling conventions (L-029), isolated build of `integration/2026-10-27c`: `gate_min` tier 3 for
+`test_sampler.py` (157), `test_fused_sampler_.py` (247 passed, 30 empty-input cases skipped),
+`test_ext_sampling_edges_.py` and `test_ext_latent_fixes_v163_.py`: PASS. Run outside the gate's scratch
+copy, `test_sampler.py` fails 149 cases on any build: it hardcodes `cuda:1` / `cuda:2`.
+
+R-007 ceiling: `r007_flagbench.hip` (work-log folder), 5.25 µs per flag write + satisfied wait, 10.8–11.2 µs
+for the four flag kernels after a layer. `rocprofv3 --kernel-trace` passed its canary but died with SIGSEGV
+in LLVM's `DenseMap` before a CPU-offload model loaded; no device wedge followed.
+
 ## Recording results
 
 Every validation claimed in a change record or PR should come with:

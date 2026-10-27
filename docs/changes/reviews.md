@@ -52,7 +52,7 @@ repository, in the maintainer's work-log folder (`rocm_exl3-work-2026-10-17/`).
 | R-014 | **Closed, not affected** (2026-10-20) | — (hint as optimization: PLAN F7.8) | **Validated**: absorb variants against fp32 on gfx1100 / Triton 3.8 (see R-014) |
 | R-016 | **Partly fixed** (2026-10-20) | `bench/gate_min.sh` (L-017); WMMA golden on gfx1100 (L-021) | **Validated**: reproduces the 2026-10-17 counts; WMMA golden bit-identical on gfx1100 and run by tier 2 since 2026-10-20 (F6.2). Only `mgemv_check` remains (needs the DS4 model) |
 | R-019 | **Mitigated** 2026-10-21: expandable segments off on ROCm (R-013) removes the trigger; the server checks the VRAM left after warmup | `886794a9`, `09a6b9c6` + `85cbbe14` (fix/server-vram-headroom) | **Validated**: the garbage config is refused at startup with segments on (135 MiB free) and the served config starts (1187 MiB free); `rocm_tools/exl3_server/test_headroom.py` (10 cases) |
-| R-007 | Open | PLAN F7.2 | — |
+| R-007 | **Closed, not worth porting** 2026-10-27 | — (PLAN F7.2) | **Measured**: the 1-thread flag kernels cost about 11 µs of GPU time per offloaded layer (up to four per layer), 0.45 ms per token at `-mcl 41`, 1.3% of a Flash-Next decode token; that is the ceiling of what stream memops could save |
 | R-015 | **Fixed** 2026-10-27 | `f85f33d1` (fix/cpu-moe-host-affinity-restore, L-028) | **Validated**: 4 cases in `tests/test_moe_cpu_host_affinity_.py` |
 | R-013 | **Fixed** 2026-10-21 (expandable segments off on ROCm, upstream `da7983bc`) | `886794a9` (fix/rocm-expandable-segments-off), `5bf0f16f` (server note) | **Validated**: `tests/test_rocm_allocator_default_.py` (2 of 4 cases fail on the old code); `rocm_tools/expandable_oom_check.py` 3/4 trials corrupt on, 0/4 off; served config fits off (A/B below) |
 
@@ -197,6 +197,14 @@ repository, in the maintainer's work-log folder (`rocm_exl3-work-2026-10-17/`).
   - turboderp's port of HIP memops needed `fefe485d`/`6681a7e5` (64-bit flags) to avoid exactly
     that.
 - **Status:** the current fallback is correct; enabling memops is the risky part.
+- **Closed 2026-10-27, not worth porting.** Ceiling measured with a HIP microbenchmark
+  (`r007_flagbench.hip` in the 2026-10-27 work-log folder; `rocprofv3` died in LLVM before the
+  model loaded): a write plus a satisfied wait is 5.25 µs of GPU time, and the four flag kernels
+  after a layer's work add 10.8–11.2 µs. `moe_cpu_host.py` launches up to four per offloaded layer
+  per forward (wait consumed, write data_ready, wait done, write consumed), so `-mcl 41` spends
+  about 0.45 ms per token there, 1.3% of a 34 ms Flash-Next decode token, before subtracting what
+  the memops themselves would cost and what overlaps the CPU experts. Below ADR-011's 5% bar,
+  with the 32-bit wrap trap above as the risk.
 - **Planned approach:**
   - Before porting, measure the time spent in `moe_flag_wait`/`write` with rocprof. The expected
     gain is likely below the 5% bar.
