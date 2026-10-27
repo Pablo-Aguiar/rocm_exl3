@@ -60,7 +60,6 @@ ROCM_ENV=()
 # (TESTING.md "Known failures and flakes". The R-013 allocator cases left this list when
 # expandable segments went off on ROCm, 2026-10-21: they must pass now.)
 KNOWN_FLAKES=(
-  'test_dflash2.py::test_topk_cuda_matches_torch'
   'test_mla_dsa.py::test_dsa_selection[[]300[]]'
 )
 # Not runnable on one ROCm GPU: two-GPU test, upstream stub models, the uncommitted DSv4 HF
@@ -72,9 +71,13 @@ IGNORE=" $(echo $IGNORE) "   # one line, so " name " matching works
 SCRIPTS="test_reconstruct_had.py test_dsa_kernels.py"
 # 20 GB cards run out of memory inside torch.testing.assert_close (not in the kernel) on these;
 # a 64-position chunked comparison with the same tolerances passes (TESTING.md item 6).
+# test_topk_cuda_matches_torch compares index sets, but its fp16 inputs hold an exact tie at the k-th
+# score (seed 6, k = 16), which the kernel may resolve either way: it failed about half the time, alone
+# too. test_dflash2_topk_ties_.py runs the same cases accepting either side of a tie (TESTING.md).
 DESELECT=(
   'test_gated_delta_rule.py::test_cuda_recurrent_gated_delta_rule_matches_torch[1-2047-2-8-128-128-True]'
   'test_gated_delta_rule.py::test_cuda_recurrent_gated_delta_rule_matches_torch[1-2049-2-8-128-128-True]'
+  'test_dflash2.py::test_topk_cuda_matches_torch'
 )
 
 fail=0
@@ -248,7 +251,7 @@ if tier 3; then
       124) verdict="FAIL: timeout"; fail=1 ;;
       *) verdict="FAIL: rc $rc"; fail=1 ;;
     esac
-    (( ${#desel[@]} )) && verdict="$verdict; deselected $(( ${#desel[@]} / 2 )) (OOM in assert_close)"
+    (( ${#desel[@]} )) && verdict="$verdict; deselected $(( ${#desel[@]} / 2 )) (DESELECT list)"
     note "$(printf '  rc=%-3s %-40s %s  [%s]' "$rc" "$f" "$res" "$verdict")"
   done
 fi
