@@ -11,9 +11,10 @@ were left out. It was triaged on 2026-10-10 against CarouselAether `main` at `52
 | Range | Triaged | Section |
 |---|---|---|
 | `v1.5.3..151539c` (v1.6.0) | 2026-10-10 | Applied / Not applied below |
-| `151539c..a3bfbfd0` (v1.6.3) | 2026-10-17 | "After v1.6.0" at the end of this file |
+| `151539c..a3bfbfd0` (v1.6.3) | 2026-10-17 | "After v1.6.0" near the end of this file |
+| `a3bfbfd0..cdc785db` (v1.6.5) | 2026-10-27 | "After v1.6.3" at the end of this file |
 
-The next triage starts at `a3bfbfd0`. Its procedure is in `docs/fork/DEVELOPMENT.md`.
+The next triage starts at `cdc785db`. Its procedure is in `docs/fork/DEVELOPMENT.md`.
 
 The upstream remote is fetch-only:
 
@@ -116,6 +117,43 @@ Not applied:
 | upstream | why |
 |---|---|
 | `0f685aa9` | Both halves target code this tree does not have. The `v_split` fix is in `batched_scan_replay` (#506), which came with `3a8e2fb8`; this tree's Mamba2 launch already uses `blocks(bsz, num_v_heads, 1)`. The register-resident state slice fixes the per-token pool round trip `3a8e2fb8` introduced (#505); this tree's `scan_body` predates it. Revisit with F7 if `3a8e2fb8` is ever taken. |
+
+## Applied on 2026-10-27 (PLAN F1.5, second group)
+
+On branch `fix/turboderp-backports-f15b`, based on `fix/turboderp-backports-f15`. The six clean,
+Python-only candidates from the second group of the F1.5 triage table, each a `git cherry-pick -x`
+without conflicts. They are conversion, FP8-source loading and tooling fixes: none of them runs
+when a model already in EXL3 format is served, so no fork test was added; upstream's own test for
+`716533ae` (`tests/mla_query_lifetime_cpu/`, CPU only) came with it and passes.
+
+| upstream | change | notes |
+|---|---|---|
+| `8962e94a` | conversion: config update during compile wrote an unused, misleading value | clean |
+| `716533ae` | sparse MLA: release the unused NoPE query storage before attention | clean, with its CPU test |
+| `a6183fc7` | Linear: FP8 block scales applied per part when a weight is loaded from several keys (q/k/v) | clean. Its message carried an AI co-author trailer and a session link, dropped per this fork's commit policy; the message says so. |
+| `313ae53a` | Linear: FP8 source weights whose dims are not divisible by 128 | clean |
+| `ba2feb28` | `sc_measure`: pass each row's input ids to every forward (#518) | clean |
+| `9b1afa63` | qbench: streaming FP8 dequant for odd tensor dims | clean |
+
+Still not applied from that group: `a70e8d9c`, `b30145cf`, `8b0a7b50` (need `a4ef8836`),
+`25402630` (with F8.4) and `c8680a7b` (with L-003), for the reasons given in the table below.
+
+## Applied on 2026-10-27 (v1.6.4 and v1.6.5)
+
+On branch `fix/turboderp-backports-v165`, based on `fix/turboderp-backports-f15b`. The fork tests
+are `tests/test_job_cache_edge_.py` and `tests/test_latent_fixes_v165_.py`; upstream's tests for
+these fixes need its model registry and `tests/<subsystem>/` layout.
+
+| upstream | change | notes |
+|---|---|---|
+| `c72d9ad1` | `cuda_sync_active()` syncs the devices holding a primary context instead of reading allocator statistics per device | clean |
+| `7b336ce7` + `b470a67d` + `33435f22` | tokenizer: no backend thread pool for long inputs, chunking only when a probe shows it is exact, DSv4 short-prompt padding; special-token mode kept across the probe (#545); chunk boundaries around double-CRLF tokens (#564) | clean in sequence; `b470a67d`'s test lands in `tests/tokenizer/` (16 cases, no GPU) |
+| `c9a57ae8` | n-gram embedding and block-sparse MLP: reject a bias table or hash-routing table that does not match the config; clamp the expert id in `routing_sel_norm_kernel` (#525, #526) | conflict: this tree's `ngram_dequant_kernel` predates the aux/rotate rewrite the `ngram.cu` hunk bounds, so that hunk is dropped and the loader assert covers the bias rows. `routing.cu` is replaced on ROCm, so its clamp also goes to `rocm/routing_rdna.hip`. |
+| `350debfa` | the routing-GEMM and DSA top-k static workspaces are never destroyed, so no tensor is freed from a static destructor after the allocator is gone | clean. `routing_gemm.cu` is replaced by the generated `rocm/routing_gemm_rdna.hip`; it was regenerated with `gen_det_siblings.py` in the same commit. Upstream saw the crash under `cudaMallocAsync` with TP; whether it is one cause of the native teardown SIGSEGV here (F8.3) is not established. |
+| `0ed2aed3`, `58abfb28` | `-hq` promotion (`select_hq_bits`) for the QSA indexer input and for Laguna's attention | clean. Conversion only: `select_hq_bits` raises a module's `q_priority` in the bit allocation; models already converted load and run unchanged. |
+| `dc832daf` | sampler: the past-ids and torch-seed flags are taken from the simplified steps, so an identity step no longer uploads the whole context every token (#557) | clean. Its message carried an AI co-author trailer (`opencode`), dropped per this fork's commit policy. |
+| `b8273e27` | job: the response is capped at the room the cache leaves past the prompt and the draft window, and the last requeue segment is cut to the cache | conflict: this tree names the window `num_draft_tokens` (upstream `max_draft_tokens`, from its hybrid draft). Before it a chunked job asked for pages past the end of the cache, and a long prompt with a draft window could be refused. `exl3_server` already capped its own budget the same way (`token_budget`, L-006) and sets no `max_rq_tokens`, so this matters to library callers. |
+| `1407bceb` | `list_tensors()` accepts a prefix with a trailing separator | conflict: the `lfm2_vl.py` hunk is dropped (no LFM2-VL here). This tree's `dflash2.py` passed `"candidate_selector."`, which matched nothing, so a DFlash2 compile left those tensors out silently. |
 
 ## Applied on 2026-10-21 (PLAN F8.6)
 
@@ -281,3 +319,51 @@ Status 2026-10-20: the first 13 rows are done; see "Applied on 2026-10-20". The 
 | Tests only (upstream reorganised `tests/` into subsystem directories; adapt individual tests when picking the fix they cover) | `09a15b54`, `b6494d6e`, `bb448151`, `c49cbebc`, `61237631`, `ede394eb` |
 | Docs and bumps | `c106d3fc`, `ef3bbd2f` (DRY docstring), `f45b8451`, `4c842731`, `448f5ea7` |
 | Windows host lock | `64908769` |
+
+## After v1.6.3: `a3bfbfd0..cdc785db` (v1.6.4 and v1.6.5), triaged 2026-10-27
+
+The range holds 58 non-merge commits (`5705f07b` is dated 2026-08-21 but reached `master` in this
+range). Applied ones are listed in "Applied on 2026-10-27 (v1.6.4 and v1.6.5)". "Clean" or
+"conflicts" is `git cherry-pick --no-commit` onto `develop` `b9b50313`.
+
+### Not applied: follow-ups of commits not taken
+
+| upstream | follows |
+|---|---|
+| `abdb6331` | `d4117b7b` (clang preprocessor fix in the new AVX2 paired kernels) |
+| `70d6662e`, `9299fd7f` | `51d1e799` (device-side attention staging) |
+| `afd64978`, `087f035e`, `81bd3a52` | `288d0434` / `85cae3e7` (batched speculative readback, draft row ceiling) |
+| `2d51dd4b` | `b0d0d368` / `2ece09d1` (`prefill_cooldown`) |
+| `a6bcdc76` | `47d42fea` (sparse draft head) |
+
+### Not applied: multi-device only
+
+| upstream | change | why |
+|---|---|---|
+| `ab0e8743` | Linear: set the current device when pinning (vision offload to `cuda:1+`) | conflicts with earlier upstream changes to `linear.py`; no effect on one GPU |
+| `537a1548` | pinned arena: sync only active devices on unregister | conflicts; no effect on one GPU |
+| `f157fc0b`, `6faa0493` | TP shared-memory arena overflow (#530) | tensor parallelism is not available on ROCm |
+
+### Features and performance: evaluate separately (PLAN F7.9)
+
+| area | upstream commits |
+|---|---|
+| Drafting | `5705f07b` (Qwen MTP hot vocabulary: the served Qwen3.8 models use `-mtp`), `47d42fea` + `a6bcdc76` (sparse draft head, on-device MTP loop, new `sparse_head.cu`), `f0dd8f6b` (DFlash budget; touches `libtorch/attention.cpp` and `mlp.cpp`, compiled as-is) |
+| Generator | `51d1e799` + `70d6662e` + `9299fd7f` (staging, new `generator/staging.cpp`), `288d0434` + `afd64978` + `087f035e` (batched readback), `85cae3e7` + `81bd3a52` (draft row ceiling) |
+| Attention | `ab3e7b91` / `56ffdaea` (the same change: the quantized-cache prefill staging scratch capped at `EXL3_QC_STAGING_PAGES`, sliced prefill; the Triton half runs on ROCm, `turing/fa75.cu` is CUDA-only). Relevant with `-cq`; consider with `fde1b37c` + `3a513ac9` from the v1.6.3 table. |
+| Kernels compiled as-is | `d33d1869` + `ac2702b7` (GDN b/a GEMV for up to 16 rows in one pass, `gdn.cu`), `ca518f52` (final residual add folded into the next RMSNorm) |
+| CPU MoE (F7.4) | `d4117b7b` + `abdb6331` (AVX2 / AVX512-BW paired kernels; the i9-9980XE has AVX512-BW), `10617057` (load bottlenecks; conflicts in `moe_cpu_host.py`), `a98ece6f` (deferred load with a saved expert profile; needs the split-statistics series), `7cfc36f8` (per-expert path threshold) |
+| Conversion | `c60b33be` (MoE capture split by VRAM, packed Hessians) |
+
+### Behaviour changes: decide before applying (PLAN F8.7)
+
+| upstream | change |
+|---|---|
+| `b0d0d368`, `2ece09d1` (+ `2d51dd4b`) | fair scheduling between prompt ingestion and generation: changes latency for concurrent requests in the server |
+
+### Not applicable
+
+| reason | upstream commits |
+|---|---|
+| Architectures not in this tree | `a25723e3`, `92a96eb9` (LFM2.5-VL); `bab54533`, `d66b363f`, `56663604`, `7b92e459`, `b00efcd6`, `f8166e1d`, `dfc0802e` (Nemotron 3.5 Bolt, Omni, Super-VL); `e7af3420` (Gemma4 assistant, new shared-KV kernels) |
+| CI, tests only, eval, docs and bumps | `d902b61d`, `71207219`, `1a94d7a7`, `4b1af9d4`, `935d4e99`, `da68d57d`, `cdc785db` |

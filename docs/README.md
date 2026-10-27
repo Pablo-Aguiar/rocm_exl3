@@ -22,6 +22,7 @@ left as upstream ships it.
 | [changes/](changes/README.md) | One record per significant change: layer A (`C-`), this fork (`L-`), open review findings (`R-`) |
 | [fork/TRACEABILITY.md](fork/TRACEABILITY.md) | Problem → cause → solution → commit → test → state, plus the gaps in the record |
 | [fork/DIVERGENCES.md](fork/DIVERGENCES.md) | Every upstream-owned file that differs from v1.5.3, by origin and kind, and its state against turboderp `master` |
+| [fork/RELEASE_NOTES.md](fork/RELEASE_NOTES.md) | What `develop` adds to CarouselAether's `main`, one line per change record |
 | [fork/HISTORY.md](fork/HISTORY.md) | Chronology from the legacy fork to today |
 | [fork/DECISIONS.md](fork/DECISIONS.md) | Architecture and process decisions (ADR-001…) |
 | [fork/TOOLS.md](fork/TOOLS.md) | Tools missing from RDNA_NOTES' table; non-portable assumptions |

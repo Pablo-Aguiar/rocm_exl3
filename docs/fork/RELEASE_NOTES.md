@@ -1,0 +1,115 @@
+# Release notes: `develop` against CarouselAether `main`
+
+What this fork (layer B) adds on top of CarouselAether's ROCm port (layer A, `main` at
+`5226de53`, itself on turboderp v1.5.3). Written from the change records on 2026-10-27; each line
+names its record, where the cause, the commits and the evidence are. Nothing here has been
+released or published yet (PLAN F9).
+
+Reference machine for every measurement: RX 7900 XT (gfx1100, 20 GB), i9-9980XE, ROCm 10 pip
+SDK, torch `2.15.0.dev+rocm10.0`. Other parts are untested unless a record says otherwise.
+
+## Library fixes
+
+- **Block-reduce race** (`reduction.cuh`): Qwen-Next style MoE models drifted into incoherence;
+  only lane 0 stores the block sum now. [L-001]
+- **HIP graphs off by default**: long serving sessions on ROCm 10 died with memory access faults
+  in graph replay. [L-002], [R-018]
+- **Host-to-device copies** stage through pinned memory, and CPU-offload prefill writes the down
+  projection in fp32, which removed a `torch.bincount` crash on long prompts. [L-003]
+- **Draft confidence**: a NaN MTP draft score cuts the draft window and is logged. [L-004]
+- **QSA sparse decode**: stale top-k scores past the context caused GPU faults within a minute
+  of serving. The local patch was later replaced by turboderp's fix. [L-008], [R-005]
+- **Half-integer CPU MoE** (1.5 / 2.5 / 3.5 bpw experts) decoded to garbage. [L-012]
+- **Sampling failures are contained per job**: one job's failing filter or sampler no longer
+  latches the generator error for every client, and its pages are freed. [L-020], [R-003]
+- **Expandable segments off on ROCm**: stock PyTorch fails `empty_cache()` and hands out
+  unbacked memory after an out-of-memory with them on. [L-022], [R-013]
+- **Import guards**: a missing or broken ROCm extension raises with the build command instead of
+  starting a CUDA JIT build; a `rocm_py` patch that fails to apply is reported, and
+  `rocm_py.status()` returns the state. [R-006], [R-012]
+- **RoPE** angle reduction is accurate to 1M positions. [R-008]
+
+## turboderp backports
+
+turboderp's fixes after v1.5.3 that apply to this tree, picked with `cherry-pick -x` and ported to
+the ROCm siblings where the upstream file is replaced. The full list, with every commit that was
+not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/UPSTREAM_BACKPORTS.md).
+
+- v1.5.4 to v1.6.0: 41 verbatim picks (generator, sampler, cache, loader, CPU MoE) and 4 ported
+  to siblings. [L-013], [L-014]
+- v1.6.1 to v1.6.3: CPU MoE reload state, DSv4 checkpoint size, QSA/MLA top-k bound, RoPE
+  accuracy, and 17 latent fixes (penalty range, Gumbel batch noise, DSA top-k order, fractional
+  trellis packing, recurrent state rollback, FP8 source weights, ...). [R-001], [R-002], [R-004],
+  [L-019], [L-025]
+- v1.6.4 and v1.6.5: cache edge for drafting jobs, tokenizer chunking (#545, #564), routing and
+  n-gram table validation (#525, #526), static workspaces never destroyed, `-hq` promotion for
+  the QSA indexer and Laguna, sampler past-ids flag (#557), `list_tensors()` prefix. [L-025]
+
+## Server and WebUI (`rocm_tools/`)
+
+- **OpenAI-compatible server** (`exl3_server`): chat and completion endpoints, reasoning split,
+  incremental tool-call parsing (streamed too), vision, n-gram and MTP drafting, DRY sampling.
+  [L-006]
+- **Errors reach the client** as an error event or HTTP 500; `/health` reports a dead generator;
+  DRY and XTC parameters are validated. [L-009], [R-003], [R-009], [R-010], [R-011]
+- **CPU MoE workers** are pinned, one per physical core, by default (measured faster here).
+  [L-010], [L-011]
+- **VRAM headroom check** after warmup refuses a configuration that leaves the GPU nearly full.
+  [L-023], [R-019]
+- **`/props`** reports the `rocm_py` patch state. [R-012]
+- **llama.cpp WebUI** front end, built from a pinned llama.cpp revision, started with the server
+  (`-no_webui` turns it off), with server tools confined to a root folder. [L-007], [L-018]
+
+## Tooling and process
+
+- Portable minimum gate `bench/gate_min.sh` (tiers 1-4), WMMA golden verified on gfx1100, and a
+  no-GPU CI workflow. [L-017], [L-021]
+- No personal data or workstation paths in tracked files, checked in CI. [L-024]
+- Documentation under [`docs/`](../README.md): layers, decisions, divergences, testing (including
+  the GPU-reset risk on a desktop GPU) and the plan.
+
+## Known limitations
+
+- No tensor parallelism on ROCm.
+- The native teardown SIGSEGV after a model load is still there; tools exit with `os._exit`.
+  (PLAN F8.3)
+- Conversion is untested on RDNA.
+- CPU MoE stream memops (R-007) and host affinity restore (R-015) are open.
+- Only gfx1100 is validated by this fork; layer A's numbers are from gfx1151.
+
+[L-001]: ../changes/local.md
+[L-002]: ../changes/local.md
+[L-003]: ../changes/local.md
+[L-004]: ../changes/local.md
+[L-006]: ../changes/local.md
+[L-007]: ../changes/local.md
+[L-008]: ../changes/local.md
+[L-009]: ../changes/local.md
+[L-010]: ../changes/local.md
+[L-011]: ../changes/local.md
+[L-012]: ../changes/local.md
+[L-013]: ../changes/local.md
+[L-014]: ../changes/local.md
+[L-017]: ../changes/local.md
+[L-018]: ../changes/local.md
+[L-019]: ../changes/local.md
+[L-020]: ../changes/local.md
+[L-021]: ../changes/local.md
+[L-022]: ../changes/local.md
+[L-023]: ../changes/local.md
+[L-024]: ../changes/local.md
+[L-025]: ../changes/local.md
+[R-001]: ../changes/reviews.md
+[R-002]: ../changes/reviews.md
+[R-003]: ../changes/reviews.md
+[R-004]: ../changes/reviews.md
+[R-005]: ../changes/reviews.md
+[R-006]: ../changes/reviews.md
+[R-008]: ../changes/reviews.md
+[R-009]: ../changes/reviews.md
+[R-010]: ../changes/reviews.md
+[R-011]: ../changes/reviews.md
+[R-012]: ../changes/reviews.md
+[R-013]: ../changes/reviews.md
+[R-018]: ../changes/reviews.md
+[R-019]: ../changes/reviews.md

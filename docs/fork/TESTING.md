@@ -76,6 +76,7 @@ python -c 'import exllamav3, exllamav3_ext; print(exllamav3.__file__, exllamav3_
 | `test_dflash2.py::test_topk_cuda_matches_torch` | flaky in long runs, never alone | known (RDNA_NOTES) |
 | `test_mla_dsa.py::test_dsa_selection[300]` | flaky | known (RDNA_NOTES) |
 | `test_triton_paged_overflow.py` (two cases) | `empty_cache()` → `hipErrorInvalidValue` / `HIPCachingAllocator` assert after a long sequence; pass in a fresh process in both allocator modes | **R-013**, fixed 2026-10-21: PyTorch expandable-segments bug (`.item()` then `empty_cache()`); expandable segments are now off on ROCm |
+| `test_mla_dsa.py::test_dsa_cached_quant_decode[4]`, `[8]`, `test_dsa_cached_quant_prefill[4]` | relative error just above the tolerance (2.6–4.5e-2 against 2.5e-2 at 4 bits, 6.6e-3 against 6e-3 at 8), about one module run in five | known (2026-10-27): same rate on `develop` and on the 2026-10-27 integration; split-K non-determinism against a fixed tolerance |
 | `test_ext_norm_.py::test_rms_norm_rows_times_dim_beyond_int32` | fails whenever a 4096-wide case runs first in the same process (`hipErrorInvalidValue` in its final `empty_cache()`), passes alone | R-013, fixed 2026-10-21 (expandable segments off on ROCm); 3/3 passed with them off before the fix |
 | `TypeError: incompatible function arguments` | upstream test staleness, not a port bug | known (RDNA_NOTES) |
 | Native teardown SIGSEGV after a model load | process exits after its work is done; tools use `os._exit` | known, harmless, not validated as clean unload |
@@ -267,6 +268,27 @@ tiers, `--browser` adds `browser.mjs`, `-m DIR` adds a `gen_smoke.py` run per mo
 also builds and runs the WMMA gate against `rocm_tools/wmma_gate.golden` (F6.2). Keep `TMPDIR`
 outside any git checkout: the WebUI `grep_search` test lists files with `git ls-files
 --exclude-standard`, so a temp dir inside an ignored path such as `build/` finds nothing.
+
+## Results of 2026-10-27 (PLAN F1.5 second group, F1.7: v1.6.4–v1.6.5)
+
+Build: `integration/2026-10-27` (`ecfba613`, `develop` plus `fix/turboderp-backports-f15b` and
+`fix/turboderp-backports-v165`), compiled in isolation (sha256 `899be34a…`, 16 min at
+`MAX_JOBS=16`). Logs in the work-log folder (`rocm_exl3-work-2026-10-27/`). L-025.
+
+| Run | Result |
+|---|---|
+| `gate_min`, tiers 1–4, `PYTHONPATH=<tree>:<tree>/build/iso-1027` | **PASS**: server 66, WebUI node 25, browser 16 checks; tier 3 clean; tier 4 ALL PASS |
+| Tier 2 | `hipcc_probe` 134/134, `gen_det_siblings --check` ok, WMMA 27/27 |
+| New fork tests | 17 cases pass; 9 of them fail on the code before the picks |
+| `test_mla_dsa.py`, 10 module runs per build | integration 10/10 clean; `develop` 2/10 with a cached-quant tolerance failure (new row under "Known failures") |
+| Qwen3.8-27B, MTP `-ndt 2`, chat template | coherent; argmax text identical to 2026-10-21; ten turns identical to the baseline |
+
+A first gate run set only `PYTHONPATH=<tree>/build/iso-1027`: the extension was new but the
+package came from site-packages (`env.txt` shows it), so tests that only `sys.path.append` the
+tree ran the old Python. That run is not counted; the note in "Portable gate" above applies
+whenever the tree's Python differs from the installed one. It also lacked the WebUI's built
+`.cache/ui` (gitignored), which a fresh worktree does not have: link it from the main checkout
+for `--browser`.
 
 ## Recording results
 

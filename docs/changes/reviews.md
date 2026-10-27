@@ -50,7 +50,7 @@ repository, in the maintainer's work-log folder (`rocm_exl3-work-2026-10-17/`).
 | R-017 | **Fixed** | `cd3fa172` (fix/hipcc-probe-lds) | script check |
 | R-018 | **Fixed** | `435850ee` | see R-018 |
 | R-014 | **Closed, not affected** (2026-10-20) | — (hint as optimization: PLAN F7.8) | **Validated**: absorb variants against fp32 on gfx1100 / Triton 3.8 (see R-014) |
-| R-016 | **Partly fixed** (2026-10-20) | `bench/gate_min.sh` (L-017) | **Validated**: reproduces the 2026-10-17 counts; WMMA golden still open (F6.2) |
+| R-016 | **Partly fixed** (2026-10-20) | `bench/gate_min.sh` (L-017); WMMA golden on gfx1100 (L-021) | **Validated**: reproduces the 2026-10-17 counts; WMMA golden bit-identical on gfx1100 and run by tier 2 since 2026-10-20 (F6.2). Only `mgemv_check` remains (needs the DS4 model) |
 | R-019 | **Mitigated** 2026-10-21: expandable segments off on ROCm (R-013) removes the trigger; the server checks the VRAM left after warmup | `886794a9`, `09a6b9c6` + `85cbbe14` (fix/server-vram-headroom) | **Validated**: the garbage config is refused at startup with segments on (135 MiB free) and the served config starts (1187 MiB free); `rocm_tools/exl3_server/test_headroom.py` (10 cases) |
 | R-007, R-015 | Open | PLAN F7.2, F1.1 tests | — |
 | R-013 | **Fixed** 2026-10-21 (expandable segments off on ROCm, upstream `da7983bc`) | `886794a9` (fix/rocm-expandable-segments-off), `5bf0f16f` (server note) | **Validated**: `tests/test_rocm_allocator_default_.py` (2 of 4 cases fail on the old code); `rocm_tools/expandable_oom_check.py` 3/4 trials corrupt on, 0/4 off; served config fits off (A/B below) |
@@ -510,8 +510,9 @@ The `wmma_gate` build is hard-coded to `gfx1151` and to CarouselAether's SDK pat
 golden comparison has never been run on gfx1100.
 
 **Status (2026-10-20): partly fixed.** `bench/gate_min.sh` (L-017) runs tiers 1–4, including the two
-scripts and the Windows-simulation module in its own process. `mgemv_check` (needs DS4) and the
-WMMA golden comparison (F6.2) remain.
+scripts and the Windows-simulation module in its own process. The WMMA golden comparison was
+verified on gfx1100 the same day and runs in tier 2 (F6.2, L-021). `mgemv_check` (needs DS4)
+remains.
 
 ### R-017 `hipcc_probe.sh` does not mirror the build's LDS budget (Low; tooling)
 - **Problem:** the probe says it "mirrors setup.py's GPU_ARCH_SMEM table". That is no longer true:
