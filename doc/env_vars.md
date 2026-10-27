@@ -399,17 +399,20 @@ testing. Read once per process (parent and worker independently).
 
 ### `EXL3_MOE_CPU_SWIZZLE` (default: `1`)
 
-Repack the CPU worker's expert trellis copies into a band-contiguous ("swizzled") layout at
-load, so each GEMV band streams sequentially from DRAM instead of in short strided runs
-(+45-75% cold decode GEMV throughput measured on a 7960X, reaching the sequential-read
-roofline). Takes effect on every AVX-512 kernel tier: `vbmi`, whose byte-gather extraction
-leaves the register headroom for the wide bands the swizzled layout wants at m > 1, `bw`
-(+2-29% on Skylake-SP, where the sequential per-band k-stream beats 96-128 B strided reads)
-and `vnni` (the dword kernel with the same band structure; +40% cold-expert decode measured
-with the tier forced on a 7960X). The `avx2` and `scalar` tiers read the native layout. K8
-tensors always stay in the native layout (they route to the dword kernel). The GPU-streaming
-prefill path un-swizzles during staging, so staged bytes reaching the GPU dequant are
-unaffected. Set to `0` to keep the native layout.
+Repack the CPU worker's expert trellis copies into a packed layout at load, so each GEMV band
+streams sequentially from DRAM instead of in short strided runs. The layout is per kernel tier
+(rule: `exl3_moe_cpu_swizzle_group`): the AVX-512 tiers (`vbmi`, `bw`, `vnni`) band output tiles
+in groups of 8, except K8 tensors, which route to the dword kernel and stay native (+45-75%
+cold decode GEMV throughput on a 7960X, reaching the sequential-read roofline). The `avx2` tier
+bands integer rates in groups of 2 and additionally repacks each tile's 32-bit words into the
+"planar" order (dword `w` moves to `8 * (w % bits) + w / bits`): under the tensor-core tile
+permutation a half-row's 8 source words then live in one AVX2 register, so every weight gather
+collapses to a single `vpermd` instead of walking the tile's registers, which removes the
+rate-proportional extraction cost of the native layout. Half-integer rates stay native on this
+tier. The `scalar` tier reads the native layout. The GPU-streaming prefill path restores the native
+tile and word order after each DMA, into a second VRAM ring allocated only when a layer's
+experts arrive packed, so staged bytes reaching the GPU dequant are unaffected. Set to `0` to
+keep the native layout.
 
 ### `EXL3_MOE_MEMOPS` (default: `1`)
 
@@ -647,28 +650,43 @@ Seconds the parent waits for the CPU worker to signal ready after every offloade
 been handed over. Startup is the shared-memory attach, layer registration and thread spawn,
 so the default is only a safety net against a wedged worker; raise it on very slow hosts.
 
-### `EXL3_MOE_CPU_PIN` (default: `1` on Windows, `0` on Linux)
+### `EXL3_MOE_CPU_PIN` (default: `1`)
 
 Pin each worker thread (and the worker's own main thread) to a distinct physical CPU core,
-SMT siblings last, instead of leaving placement to the OS scheduler, and reserve cores for the
-host process (`EXL3_MOE_HOST_CORES`). Two workers sharing a physical core, or a worker sharing
-one with the host's spin-waiting threads, becomes the straggler at every per-phase barrier of a
-job. Which side of that trade-off wins depends on the scheduler. On Windows the pinned layout
-with a reserved host core is faster and far steadier than floating threads. On Linux the
-opposite was measured end to end: CFS keeps the workers and the host's spin-waits on distinct
-cores by itself, while a pinned layout cannot adapt to whatever else lands on its cores and so
-settles on a different throughput level each run; unpinned runs are faster and repeatable.
-Hence the per-platform default; set it explicitly to test the other layout. Falls back to no
-pinning if the CPU topology can't be read.
+SMT siblings last, instead of leaving placement to the OS scheduler. Two workers sharing a
+physical core, or a worker sharing one with the host's threads, becomes the straggler at every
+per-phase barrier of a job. A floating pool depends on the scheduler keeping that layout apart
+on its own; that works on some hosts and loses a large share of decode throughput on others
+(hosts with small L3 domains, VM guests), while the pinned layout can only lose to whatever
+else lands on its cores, so pinning is the default on every platform. `0` lets the workers
+float, which can be worth testing on a host that also runs other work; the reserved host core
+(`EXL3_MOE_HOST_CORES`) stays in effect either way. Falls back to no pinning if the CPU
+topology can't be read.
+
+### `EXL3_MOE_CPU_SPREAD` (default: `0`)
+
+Linux only. Set to `1` to order physical worker cores round-robin across L3 cache domains
+before assigning SMT siblings. With fewer workers than physical cores, this avoids placing
+the whole pool on the first one or two CCDs. It works with `-mct` / `EXL3_MOE_CPU_THREADS`
+and the existing worker pinning; the reserved host cores follow the same ordering. The
+default retains CPU-ID order. Unreadable L3 topology falls back to that default order.
+
+On a 24-core Threadripper 7960X, LFM2.5-8B split decode (`-mcs 16 -mcpa`) measured about
+240 tok/s with `EXL3_MOE_CPU_SPREAD=1 -mct 12`, versus 222–225 tok/s with the default 23
+workers and 232 tok/s with 12 workers in the default order. Full offload was approximately
+unchanged with the spread 12-worker pool. These are workload-specific measurements, not an
+automatic thread-count recommendation. This changes CPU affinity only, not NUMA memory
+placement; benchmark it with the actual model and allocation policy on multi-socket hosts.
 
 ### `EXL3_MOE_HOST_CORES` (default: `1`)
 
-Physical cores kept free of worker threads and reserved for the host process. Only in effect with
-`EXL3_MOE_CPU_PIN` on (the Windows default): the pool then pins one compute thread per physical core; the parent process (the thread driving the
-forward, CUDA's driver threads, an API server's executor threads) is otherwise free to land on a
-worker's logical processor, and a pinned worker cannot move away, so it becomes the straggler at
-every per-phase barrier. The default worker count leaves this many cores free, and once the worker
-has started the host process is confined to them (both SMT siblings). If an explicit thread count
+Physical cores kept free of worker threads and reserved for the host process. The pool runs one
+compute thread per physical core; the parent process (the thread driving the forward, CUDA's
+driver threads, an API server's executor threads) is otherwise free to land on a worker's logical
+processor, where a pinned worker cannot move away and a floating one is only moved after the
+damage, so it becomes the straggler at every per-phase barrier. The default worker count leaves
+this many cores free, and once the worker has started the host process is confined to them (both
+SMT siblings), whether or not the workers are pinned. If an explicit thread count
 covers every core, the host is confined to the SMT siblings no worker uses instead, so it never
 shares a logical processor with a worker. Measured on a 12-core Ryzen 9 7900X with an RTX 4090
 (Qwen3.8-Flash-Next, 408 of 512 experts per layer on the CPU): decode 11–32 tok/s with the host
