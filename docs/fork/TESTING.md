@@ -73,7 +73,7 @@ python -c 'import exllamav3, exllamav3_ext; print(exllamav3.__file__, exllamav3_
 
 | Test | Behaviour | Status |
 |---|---|---|
-| `test_dflash2.py::test_topk_cuda_matches_torch` | flaky in long runs, never alone | known (RDNA_NOTES) |
+| `test_dflash2.py::test_topk_cuda_matches_torch` | about one run in two, alone too (2026-10-27) | **cause proven**: its seeded fp16 inputs hold an exact tie at the k-th score (row (1, 4), k = 16, columns 1941 and 2022), which the kernel may resolve either way; the test compares index sets. `gate_min` deselects it and runs `tests/test_dflash2_topk_ties_.py` (same cases, ties allowed either way) |
 | `test_mla_dsa.py::test_dsa_selection[300]` | flaky | known (RDNA_NOTES) |
 | `test_triton_paged_overflow.py` (two cases) | `empty_cache()` → `hipErrorInvalidValue` / `HIPCachingAllocator` assert after a long sequence; pass in a fresh process in both allocator modes | **R-013**, fixed 2026-10-21: PyTorch expandable-segments bug (`.item()` then `empty_cache()`); expandable segments are now off on ROCm |
 | `test_mla_dsa.py::test_dsa_cached_quant_decode[4]`, `[8]`, `test_dsa_cached_quant_prefill[4]` | relative error just above the tolerance (2.6–4.5e-2 against 2.5e-2 at 4 bits, 6.6e-3 against 6e-3 at 8), about one module run in five | known (2026-10-27): same rate on `develop` and on the 2026-10-27 integration; split-K non-determinism against a fixed tolerance |
@@ -289,6 +289,26 @@ tree ran the old Python. That run is not counted; the note in "Portable gate" ab
 whenever the tree's Python differs from the installed one. It also lacked the WebUI's built
 `.cache/ui` (gitignored), which a fresh worktree does not have: link it from the main checkout
 for `--browser`.
+
+## Results of 2026-10-27, second round (PLAN F7.4, F7.5, F7.9, R-015, F8.3)
+
+Build: `integration/2026-10-27b` (`develop` plus `perf/gdn-ba-gemv-rows`, `perf/cpu-moe-paired-avx`,
+`fix/cpu-moe-host-affinity-restore` and `fix/gate-dflash2-topk-ties`), extension built in isolation
+(sha256 `bbe1dc3a…`; the same C++ as `perf-int/B`). The installed extension is `develop` `a67fb116`
+(sha256 `73c1aa54…`), rebuilt the same day. Logs and bench scripts in `rocm_exl3-work-2026-10-27/`.
+
+| Run | Result |
+|---|---|
+| `gate_min`, tiers 1–4, tree first on `PYTHONPATH` | every module green except `test_dflash2.py::test_topk_cuda_matches_torch` (a boundary tie in its inputs, see "Known failures"); with that case deselected and `test_dflash2_topk_ties_.py` in its place, PASS |
+| Tier 2 | `hipcc_probe` 134/134, `gen_det_siblings --check` ok, WMMA 27/27 |
+| New tests | `test_gdn_ba_gemv_rows_.py` 30, `test_moe_cpu_core_order_.py` 2, 4 new cases in `test_moe_cpu_host_affinity_.py`, `test_dflash2_topk_ties_.py` 2 |
+| CPU MoE | tier test: `bw` bit-identical to `avx2` on 352 cases; `cpu_moe_half_check.py` PASS (1.49–1.81%) |
+| A/B (ADR-011, five alternated runs per arm) | Qwen3.8-27B: `d33d1869` decode +3.75%, MTP +1.6–3.7%; batched readback −0.05% to −0.5% (not adopted). Flash-Next `-mcl 41`: CPU MoE series prefill +29.7%, decode +8.7%, MTP +20.3% |
+| Chat smoke, Flash-Next `-mcl 41 -mtp` | coherent; ten turns word-for-word the baseline's |
+| Teardown (F8.3) | twelve normal exits, rc 0 |
+
+`test_batch_readback_equivalence_.py` (on `perf/batched-readback` only): eight cases equal to the
+serial loop, including seeded streams cut by rejections.
 
 ## Recording results
 

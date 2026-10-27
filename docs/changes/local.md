@@ -177,7 +177,8 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
   default.
 - **Commits:** `893babe7` (`fix/server-moe-cpu-pin`), measurement in UPSTREAM_BACKPORTS (`3b686838`).
 - **Upstream difference:** turboderp `b28e19da` (2026-10-10) restored pinning by default on Linux
-  ("Addresses #471"), so the override may become redundant after that backport (PLAN F7).
+  ("Addresses #471"). Backported on 2026-10-27 (L-027): the library now pins by default too, and
+  the server's override is kept as an explicit statement of the measured choice.
 - **Validation:** **Proven** (A/B above, maintainer notes).
 - **Status:** active.
 
@@ -302,6 +303,50 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
     first use and waits for queued work.
   - Not covered: the routing clamp and the n-gram/hash-table checks need a malformed checkpoint;
     `350debfa`'s exit-time behaviour (F8.3) was not measured.
+
+### L-026 GDN b/a GEMV in one pass for up to 16 rows (turboderp `d33d1869`, PLAN F7.9)
+- **Problem:** the GatedDeltaNet b/a projection re-read its weights once per token row, so an MTP
+  verify step (`-ndt 3`: four rows) paid four passes over them.
+- **Solution:** `d33d1869` verbatim (`gdn.cu`, compiled as-is). It calls `exl3_fdot2` under
+  `USE_ROCM`, a helper of turboderp's own ROCm backend that this tree lacks; the fork adds it to
+  `rocm/hip_compat.hip.h`, on the hardware dot2 where the target has it (`v_dot2acc_f32_f16` on
+  gfx1100) and two fmas otherwise.
+- **Commits:** `a54dcf03` (helper), `752bb673` (pick), `05b06b65` (test); branch
+  `perf/gdn-ba-gemv-rows`.
+- **Validation:** **Validated**: `tests/test_gdn_ba_gemv_rows_.py` (30 cases against float64
+  within upstream's bound). Qwen3.8-27B decode +3.75%, MTP +1.6–3.7%, prefill unchanged, five
+  alternated runs per arm with non-overlapping ranges (UPSTREAM_BACKPORTS "Applied on 2026-10-27
+  (PLAN F7.4, F7.5, F7.9)", which also says why a gain under ADR-011's 5% bar is adopted).
+
+### L-027 CPU MoE kernel series: paired AVX512-BW kernels and two-dispatch decode (PLAN F7.4, F7.5)
+- **Problem:** CPU expert offload is the decode and prefill bottleneck of Qwen3.8-Flash-Next at
+  `-mcl 41`. turboderp's v1.6.1–v1.6.5 CPU kernel work (planar AVX2 layouts, split-K, two pool
+  dispatches per token, L3-aware core order, paired AVX2/AVX512-BW kernels) was not in this tree.
+- **Solution:** eight picks on `perf/cpu-moe-paired-avx` (based on `develop`): `cc2ebee1`,
+  `145b2cac`, `77ddae2b`, `b28e19da`, `f50a86df`, `21cfd60f`, `d4117b7b`, `abdb6331`. Conflicts only
+  in `moe_unswizzle.cu` (taken as upstream's) and in tests (upstream's `tests/moe_cpu/` layout and
+  `testlib` are not carried; the fork's tests cover the kernel). `b28e19da` makes pinning the
+  library's Linux default, which the server already forced (L-010).
+- **Commits:** `84600cbb`…`38ecdcca`.
+- **Validation:** **Validated**: `bw` bit-identical to `avx2` on 352 tier-test cases,
+  `cpu_moe_half_check.py` at K 1.5–4 with the pre-series error, every `test_moe_cpu*` /
+  `test_cpu_moe*` module green, a ten-turn conversation identical to the baseline. Flash-Next
+  (`-mcl 41 -mct 18 -mtp -ndt 2`, 18 pinned workers, avx512-bw): prefill +29.7%, decode +8.7%,
+  MTP +20.3%, acceptance unchanged.
+- **Not covered:** the AVX2 planar layout runs only on CPUs without AVX-512, which this machine
+  cannot exercise beyond the tier test's capped `avx2` runs.
+
+### L-028 Host CPU mask restored after the last offload host stops (R-015)
+- **Problem:** `_apply_host_affinity` confined the host process once per process; after the
+  offload model was unloaded it stayed confined, and a reload with another `-mct` kept the first
+  placement.
+- **Solution:** live hosts are counted; the last `shutdown()` restores the pre-pin mask and
+  forgets the plan. Hosts started alongside (MTP head, draft model) still share the placement.
+- **Commits:** `f85f33d1` (`fix/cpu-moe-host-affinity-restore`, based on
+  `fix/turboderp-backports-v165`).
+- **Validation:** **Validated**: four cases in `tests/test_moe_cpu_host_affinity_.py` (last
+  shutdown restores, reload replans, an unstarted host is not counted, a restore failure is
+  reported).
 
 ## Documentation and process
 

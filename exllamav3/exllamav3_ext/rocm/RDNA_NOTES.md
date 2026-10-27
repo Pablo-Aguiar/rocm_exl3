@@ -942,8 +942,10 @@ to 4.2e-4), `test_kv_quant` and `test_dsv4_compress_kernel.py` (arity), `test_ds
 `arena=` kwarg). `test_routing_gemm_det.py`, `test_gr_mix_tiled.py` are CUDA-only.
 **A `TypeError: incompatible function arguments` from `tests/` is an upstream staleness
 signal**; check the declaration before suspecting the port. Known flakes:
-`test_dflash2.py::test_topk_cuda_matches_torch` (never fails alone),
-`test_mla_dsa.py::test_dsa_selection[300]`.
+`test_mla_dsa.py::test_dsa_selection[300]`. `test_dflash2.py::test_topk_cuda_matches_torch` is
+not a flake but a test of index sets on inputs with a top-k boundary tie (gfx1100, 2026-10-27:
+fails about half the time, alone too; `tests/test_dflash2_topk_ties_.py` replaces it in
+`gate_min`).
 
 ### End-to-end generation
 
@@ -959,7 +961,9 @@ under `PYTHONFAULTHANDLER=1`: native teardown (static destructor ordering agains
 already-torn-down HIP runtime). `os._exit()` after the work avoids it — why the bench
 tools and the server exit that way, except under rocprofv3 (needs the normal exit to
 write its CSV; the segfault comes after the flush). Harmless to generation; not known
-whether it predates v1.4.1.
+whether it predates v1.4.1. On gfx1100 with the ROCm 10 pip SDK (HIP 7.15) it does not
+reproduce: twelve normal exits after loads with and without MTP, quantized cache and CPU
+expert offload returned 0 (2026-10-27, `docs/fork/KNOWN_ISSUES.md`).
 
 ## Verification tools
 

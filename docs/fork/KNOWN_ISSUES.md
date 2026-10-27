@@ -53,7 +53,7 @@ Fixed on 2026-10-20:
 These need an extension built from `develop` at or after the 2026-10-17 merges. The extension
 installed earlier keeps the old kernels until it is rebuilt with `rocm_tools/build_rocm10.sh`.
 
-| — | Native SIGSEGV at process exit after a model load | Harmless. Tools and the server exit with `os._exit`. Exit code is not a test signal. |
+| — | Native SIGSEGV at process exit after a model load | **Not reproduced on ROCm 10** (2026-10-27): twelve normal exits (Qwen3.8-27B with and without MTP and `-cq 4`, Qwen3.8-Flash-Next with `-mcl 41 -mtp`, with and without an explicit unload) all returned 0. Recorded on layer A's gfx1151; the README attributes an exit segfault to ROCm 7.2.x's `libhsa-runtime64` (issue #2). Tools and the server still exit with `os._exit`, which costs nothing. |
 
 ## Troubleshooting
 

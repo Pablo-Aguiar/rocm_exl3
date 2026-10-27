@@ -80,7 +80,7 @@ of guards, **not** environment variables.
 | Variable | Upstream default | This fork | Where |
 |---|---|---|---|
 | `EXL3_ROCM_HIP_GRAPHS` (fork variable) | — | library: off on every runtime. The server also sets `0` unless set. | `graph_rdna.hip`, `server.py` (L-002) |
-| `EXL3_MOE_CPU_PIN` | Linux 0 at v1.6.0 (`63a1957f`); turboderp restored 1 in `b28e19da` | library: upstream v1.6.0 behaviour (backported). Server: `1` unless set. | `server.py` (L-010) |
+| `EXL3_MOE_CPU_PIN` | Linux 0 at v1.6.0 (`63a1957f`); turboderp restored 1 in `b28e19da` | library: 1 (`b28e19da` backported 2026-10-27, L-027). Server: `1` unless set (L-010, kept). | `moe_mul1.cpp`, `server.py` |
 | `EXL3_MOE_CPU_THREADS` / `EXL3_MOE_HOST_CORES` | physical cores − 1 | Server without `-mct`: one worker per physical core, host on SMT siblings | `server.py` (L-011) |
 | `ROCPROFILER_REGISTER_ENABLED` | unset | `0` unless set (backport `95de0ad0`) | `exllamav3/__init__.py` |
 

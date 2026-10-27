@@ -28,6 +28,17 @@ SDK, torch `2.15.0.dev+rocm10.0`. Other parts are untested unless a record says 
   starting a CUDA JIT build; a `rocm_py` patch that fails to apply is reported, and
   `rocm_py.status()` returns the state. [R-006], [R-012]
 - **RoPE** angle reduction is accurate to 1M positions. [R-008]
+- **CPU MoE host affinity** is given back when the last offload model is unloaded, so a reload with
+  another `-mct` is placed for its own worker count. [L-028], [R-015]
+
+## Performance
+
+Measured on the reference machine with the served configurations (five alternated runs per arm):
+
+- **CPU expert offload** (Qwen3.8-Flash-Next, `-mcl 41`, i9-9980XE AVX512-BW): turboderp's CPU MoE
+  kernel series, prefill +29.7%, decode +8.7%, MTP decode +20.3%. Worker pinning is the default. [L-027]
+- **GatedDeltaNet** b/a projection in one pass for up to 16 rows (Qwen3.8-27B): decode +3.75%, MTP
+  +1.6–3.7%. [L-026]
 
 ## turboderp backports
 
@@ -71,10 +82,10 @@ not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/
 ## Known limitations
 
 - No tensor parallelism on ROCm.
-- The native teardown SIGSEGV after a model load is still there; tools exit with `os._exit`.
-  (PLAN F8.3)
+- The native teardown SIGSEGV after a model load recorded on layer A does not reproduce on ROCm 10;
+  tools still exit with `os._exit`. (PLAN F8.3)
 - Conversion is untested on RDNA.
-- CPU MoE stream memops (R-007) and host affinity restore (R-015) are open.
+- CPU MoE stream memops (R-007) are open.
 - Only gfx1100 is validated by this fork; layer A's numbers are from gfx1151.
 
 [L-001]: ../changes/local.md
@@ -99,6 +110,10 @@ not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/
 [L-023]: ../changes/local.md
 [L-024]: ../changes/local.md
 [L-025]: ../changes/local.md
+[L-026]: ../changes/local.md
+[L-027]: ../changes/local.md
+[L-028]: ../changes/local.md
+[R-015]: ../changes/reviews.md
 [R-001]: ../changes/reviews.md
 [R-002]: ../changes/reviews.md
 [R-003]: ../changes/reviews.md
