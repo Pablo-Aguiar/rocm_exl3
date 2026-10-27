@@ -75,6 +75,7 @@ Experimental, **?** = Unknown.
 | L-026 | GDN b/a GEMV re-read weights per row (MTP verify) | one pass per row | `d33d1869` verbatim + `exl3_fdot2` in the compat layer | `a54dcf03` `752bb673` `05b06b65` | 30-case float64 test; 27B decode +3.75% (A/B) | A | V |
 | L-027 | CPU MoE decode/prefill bound by the CPU kernels | no paired AVX512-BW kernels, five-phase decode | 8 turboderp picks (planar AVX2, split-K, two dispatches, L3 order, paired kernels, pinning default) | `84600cbb`…`38ecdcca` | tier test bit-identical; half check; Flash-Next prefill +29.7%, decode +8.7%, MTP +20.3% | A | V |
 | L-028 | Host stayed confined after the offload model was unloaded (R-015) | placement once per process | last host's shutdown restores the mask | `f85f33d1` | 4 cases | A | V |
+| L-029 | Top-P dropped the token crossing P | `cumsum <= p` convention | upstream convention (crossing token kept) + top-K tail | `8c05abfb` `0b2190ca` `0250fb04` | fused sampler 247 (63 fail on old), sampler 157 | A | V |
 | L-015 | Docs out of date after reformat | — | CLAUDE.md, paths, BACKPORTS docs | see record | — | A | — |
 | L-017 | No gate runs on this machine | `run_gates.sh` tied to exlproject/gfx1151 | `bench/gate_min.sh` | `2396b5c8` `42e53df3` | reproduces 2026-10-17 counts | A | V |
 | L-018 | WebUI browser test fails (Brave always, Chromium 1/4) | asserted before the request was logged | poll for it | `2a2e1fec` | 6/6 Brave runs | A | V |

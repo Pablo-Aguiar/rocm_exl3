@@ -201,6 +201,18 @@ Still not applied from F7.4: `2e375998` (a wider version of `cc2ebee1` that also
 the expert-placement series (`e4a928f9`, `82cebdf1`, `752ad63f`, `72534307`, `345eca1c`, `f35b51cc`,
 `a98ece6f`), `10617057` (load bottlenecks, needs that series) and `c1214ed5` (quantizer, F7.6).
 
+## Applied on 2026-10-27 (PLAN F8.7, sampling conventions)
+
+On branch `fix/turboderp-sampling-conventions`, based on `fix/turboderp-backports-v165` (L-029).
+
+| upstream | change | notes |
+|---|---|---|
+| `8048567a` | top-K: tokens 32 nats or more below the max are not ordered; docstring on top-P ties | test-file conflict only (upstream's `tests/kernels/` layout) |
+| `7b3e6898` | top-P includes the token that crosses P; ties at the cutoff kept and down-weighted together | same; its `test_sampler.py` change applies here, and `tests/kernels/sampling/test_fused_sampler.py` is carried as `tests/test_fused_sampler_.py` |
+
+`3ef546ea` (YaRN) and the fair scheduling commits stay in the F8.7 table: the served models do not use
+YaRN, and the scheduling change trades concurrent latency.
+
 ## Tried on 2026-10-27, not adopted
 
 | upstream | change | result |

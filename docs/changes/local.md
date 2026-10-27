@@ -348,6 +348,26 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   shutdown restores, reload replans, an unstarted host is not counted, a restore failure is
   reported).
 
+### L-029 Top-P includes the token that crosses P (turboderp `8048567a`, `7b3e6898`; PLAN F8.7)
+- **Problem:** this tree's top-P kept tokens while the cumulative mass stayed at or below P, so the
+  token whose probability crosses P was dropped (with every token tied with it); the convention of
+  transformers and llama.cpp is the smallest set whose mass reaches P, the crossing token included.
+- **Solution:** `8048567a` (top-K: tokens 32 nats or more below the max are not ordered; docstring
+  on ties) then `7b3e6898` (the crossing token kept, ties at the cutoff kept and down-weighted
+  together), on `fix/turboderp-sampling-conventions` (based on `fix/turboderp-backports-v165`).
+  `sampling_fused.cu` is compiled as-is. Upstream's change to `test_sampler.py` applies to this
+  tree's copy; its `tests/kernels/sampling/test_fused_sampler.py` is carried as
+  `tests/test_fused_sampler_.py` with its helper module, the 30 empty-input cases skipped (they
+  need `347e80c7`, whose policy this tree lacks: a zero-row launch ends the process here).
+- **Commits:** `8c05abfb`, `0b2190ca`, `0250fb04`, plus the skip.
+- **Validation:** **Validated** on an isolated build: `test_fused_sampler_.py` 247 passed (63 of
+  them fail on the old kernel), `test_sampler.py` 157, the fork's sampling tests green; Qwen3.8-27B
+  chat with the default sampler coherent, ten turns identical to the baseline. Behaviour change:
+  with top-P set, one more token (the crossing one) stays eligible.
+- **Not taken (F8.7):** `3ef546ea` (YaRN scale): the served Qwen3.8 models use `rope_type:
+  default`. `b0d0d368` / `2ece09d1` (fair prefill/decode scheduling): changes concurrent latency,
+  left for a server that serves several users.
+
 ## Documentation and process
 
 ### L-015 Contributor documentation and local paths

@@ -45,7 +45,7 @@ Item kinds:
 | F5 | **Done** (2026-10-20, L-020): sampling failures contained per job; `rocm_tools/sampling_containment_check.py`. |
 | F6 | **Done** (2026-10-20, branch `feat/f6-test-infra`; R-013 fixed 2026-10-21, `fix/rocm-expandable-segments-off`): R-017; WMMA golden verified bit-identical on gfx1100 and run by `gate_min` tier 2 (F6.2); DSv4 compressor state test without the HF module (F6.3); R-013 cause proven, a stock PyTorch expandable-segments bug; on 2026-10-21 a second failure (unbacked memory after an out-of-memory) decided it, and expandable segments are off on ROCm, +530 MB on the served config (F6.4); CI workflow for tier 1 and the static checks, first GitHub run green on 2026-10-21 (F6.5). |
 | F7 | F7.4 and F7.5 **done** (2026-10-27, L-027): the CPU-kernel half of the CPU MoE series, Flash-Next prefill +29.7%, decode +8.7%, MTP +20.3%; pinning is the library default. F7.9: `d33d1869` **adopted** (L-026, Qwen3.8-27B decode +3.75%), `288d0434` + `afd64978` **tried, no gain** (UPSTREAM_BACKPORTS). Open: F7.1, F7.2, F7.3, F7.6, F7.7, F7.8, the rest of F7.4 (expert placement, fused handoff) and F7.9 (MTP hot vocabulary, QC staging). |
-| F8 | F8.3 **closed, not reproduced** on ROCm 10 (2026-10-27); F8.6 done. Open: F8.1, F8.2, F8.4, F8.5, F8.7. |
+| F8 | F8.3 **closed, not reproduced** on ROCm 10 (2026-10-27); F8.6 done; F8.7 **partly done** (2026-10-27, L-029): the top-P convention and the top-K tail adopted, `3ef546ea` (YaRN) not needed by the served models, fair scheduling left out. Open: F8.1, F8.2 (needs RDNA4 hardware), F8.4, F8.5. |
 | F9 | **Done except publishing** (2026-10-21 and 2026-10-27, L-024): personal and machine paths gone from tracked files except the justified upstream ones, `CLAUDE.local.md` for machine notes, a CI check (`rocm_tools/check_private_info.py`), the fork's commits rewritten to the GitHub noreply address. Licenses, README identity and clone URL, release notes done on 2026-10-27 ([RELEASE_NOTES.md](RELEASE_NOTES.md); README "License"). Left: publishing itself, which needs the maintainer's decision. |
 
 ## Order and dependencies
@@ -236,7 +236,7 @@ If an item fails these, record it as tried, with the numbers, and keep the basel
 | # | Item | Notes |
 |---|---|---|
 | F7.1 | DRY on the GPU (library `SS_DRY`) | After F3. Map the semantics first: `dry_range` 0 = whole context vs the server's 0 = off; match cap 2048 vs 64; base < 1 disables. Penalty parity against the corrected CPU step. |
-| F7.2 | HIP stream memops for the CPU MoE handoff | Measure the ceiling first (rocprof time in flag kernels) and check `hipDeviceAttributeCanUseStreamWaitValue`. Port the **64-bit** flag protocol of `fefe485d`/`6681a7e5` to every consumer (Python layout, sibling, worker, watchdog) with a rebuild; keep the kernel fallback and `EXL3_MOE_MEMOPS=0`; test wrap at 2^32. |
+| F7.2 | **Closed 2026-10-27, not worth it (R-007): ceiling 1.3% of a decode token.** HIP stream memops for the CPU MoE handoff | Measure the ceiling first (rocprof time in flag kernels) and check `hipDeviceAttributeCanUseStreamWaitValue`. Port the **64-bit** flag protocol of `fefe485d`/`6681a7e5` to every consumer (Python layout, sibling, worker, watchdog) with a rebuild; keep the kernel fallback and `EXL3_MOE_MEMOPS=0`; test wrap at 2^32. |
 | F7.3 | turboderp `dd39a01`, `656b3f7`, `9434365`/`3861ca0` | Left for evaluation in the v1.6.0 triage |
 | F7.4 | **Kernel half done 2026-10-27 (L-027).** turboderp CPU MoE series after v1.6.1 (`5aaf6579`, `21cfd60f`, `f50a86df`, `e4a928f9`, `82cebdf1`, `752ad63f`, `72534307`, `345eca1c`, `f35b51cc`, `2e375998`/`cc2ebee1`/`145b2cac`/`77ddae2b`/`c1214ed5`) | Several touch `cpu/moe_handoff.cu`, which is replaced here, so the sibling needs work. Benchmark on the i9-9980XE. |
 | F7.5 | **Done 2026-10-27 (L-027): applied; the server override stays as an explicit statement.** `b28e19da` (pinning on by default on Linux) | Then decide whether the server override (L-010) is still needed |
@@ -255,7 +255,7 @@ If an item fails these, record it as tried, with the numbers, and keep the basel
 | F8.4 | NaN in the MTP drafter (L-004) | Use `EXL3_NAN_CHECK` (turboderp `25402630`, backport candidate) to catch the first occurrence |
 | F8.5 | The ROCm 10 graph-replay faults (L-002) | Only if graphs are ever wanted again |
 | F8.6 | `cc29deed` vs the server's `image_token_id` fallback (`7b8b95aa`) | **Done** 2026-10-21: `cc29deed` applied; the fallback is redundant on `develop` but kept (UPSTREAM_BACKPORTS) |
-| F8.7 | Behaviour-changing upstream sampling commits (`7b3e6898` top-P convention, `8048567a` top-K tail, `3ef546ea` YaRN scale), and since v1.6.4 the fair prefill/decode scheduling (`b0d0d368`, `2ece09d1`) | Adopt or not; this changes outputs or the latency of concurrent requests |
+| F8.7 | **Partly done 2026-10-27 (L-029).** Behaviour-changing upstream sampling commits (`7b3e6898` top-P convention, `8048567a` top-K tail, `3ef546ea` YaRN scale), and since v1.6.4 the fair prefill/decode scheduling (`b0d0d368`, `2ece09d1`) | Adopt or not; this changes outputs or the latency of concurrent requests |
 
 ## F9 Publication preparation (ARCH), no publishing
 
