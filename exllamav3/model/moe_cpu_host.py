@@ -156,11 +156,14 @@ class MoeCpuTuning:
 TUNING = MoeCpuTuning()
 ext.exl3_moe_cpu_set_memops(TUNING.memops)
 
-# Host placement is per process: planned for the first started host's worker count and kept
-# for later hosts (MTP head, draft model, reload). Workers spawned after it restore the
-# pre-pin mask (_HOST_ORIG_CPUS) so their pool can pin outside the host's LPs
+# Host placement is planned for the first started host's worker count and kept for later hosts
+# started while it is live (MTP head, draft model). Workers spawned after it restore the pre-pin
+# mask (_HOST_ORIG_CPUS) so their pool can pin outside the host's LPs. When the last live host
+# shuts down (the offload model is unloaded), the process gets that mask back and the next host
+# plans afresh, so a reload with another -mct is placed for its own worker count
 _HOST_AFFINITY_THREADS: int | None = None
 _HOST_ORIG_CPUS: list[int] | None = None
+_LIVE_HOSTS: set[int] = set()
 
 
 def _apply_host_affinity(threads: int, host_cores: int):
@@ -191,6 +194,22 @@ def _apply_host_affinity(threads: int, host_cores: int):
         return
     _HOST_ORIG_CPUS = orig
     print(f" -- CPU MoE host affinity: host on LPs {[enc & 0xFFFF for enc in cpus]}")
+
+
+def _release_host_affinity():
+    """Give the process back the mask it had before _apply_host_affinity confined it, and forget
+    the placement. Never raises: an OS failure leaves the host confined with a notice."""
+    global _HOST_AFFINITY_THREADS, _HOST_ORIG_CPUS
+    orig = _HOST_ORIG_CPUS
+    _HOST_AFFINITY_THREADS = None
+    _HOST_ORIG_CPUS = None
+    if orig is None:
+        return
+    err = apply_process_affinity(orig)
+    if err is not None:
+        print(f" !! CPU MoE host affinity: {err}; host threads left on the worker-free LPs")
+        return
+    print(" -- CPU MoE host affinity: released")
 
 
 # memfd_create only ships in CPython when the interpreter was built against glibc >= 2.27; conda
@@ -1111,6 +1130,7 @@ class MoeCpuHost:
         print(f" -- CPU MoE worker started: {len(self.specs)} layers, {kern}, {self.threads} threads")
         # The worker was spawned before this and pins its own threads; keep the host off them
         _apply_host_affinity(self.threads, TUNING.host_cores)
+        _LIVE_HOSTS.add(id(self))
 
     def _start_watchdog(self):
         """
@@ -1925,6 +1945,10 @@ class MoeCpuHost:
             except Exception:
                 pass
             self.proc = None
+        if id(self) in _LIVE_HOSTS:
+            _LIVE_HOSTS.discard(id(self))
+            if not _LIVE_HOSTS:
+                _release_host_affinity()
         # Full reset: a later re-registration must not resolve stale indices against a child
         # that no longer exists
         self.specs = []

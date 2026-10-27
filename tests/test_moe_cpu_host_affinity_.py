@@ -222,3 +222,66 @@ def test_spawn_hands_pre_pin_mask_to_worker(monkeypatch):
     host._spawn()
     assert captured["target"] is mch._moe_cpu_child_main
     assert captured["args"][-1] == [0, 1, 2, 3]
+
+
+# R-015: the host's confinement lasts while an offload host is live. When the last one shuts down (model
+# unload) the process gets its pre-pin mask back and the next host plans for its own worker count (-mct)
+
+def _stand_in_host():
+    # Just the state shutdown() touches when no worker was spawned
+    h = mch.MoeCpuHost.__new__(mch.MoeCpuHost)
+    h.proc = h.conn = h.shm = None
+    h.started = False
+    h.arena_views, h.arena_maps, h.layer_blocks = [], [], []
+    return h
+
+
+@pytest.fixture
+def live_hosts(fresh_host_affinity, monkeypatch):
+    monkeypatch.setattr(mch, "_LIVE_HOSTS", set())
+    return fresh_host_affinity
+
+
+def _start(h, threads):
+    mch._apply_host_affinity(threads, host_cores = 1)
+    mch._LIVE_HOSTS.add(id(h))
+
+
+def test_last_shutdown_restores_affinity(live_hosts, capsys):
+    main, mtp = _stand_in_host(), _stand_in_host()
+    _start(main, 3)
+    _start(mtp, 3)
+    mtp.shutdown()                                  # another host still live: stays confined
+    assert live_hosts == [[6, 7]]
+    assert mch._HOST_ORIG_CPUS == list(range(8))
+    main.shutdown()
+    assert live_hosts == [[6, 7], list(range(8))]
+    assert mch._HOST_ORIG_CPUS is None and mch._HOST_AFFINITY_THREADS is None
+    assert "host affinity: released" in capsys.readouterr().out
+
+
+def test_reload_with_other_thread_count_replans(live_hosts):
+    first = _stand_in_host()
+    _start(first, 3)
+    first.shutdown()
+    second = _stand_in_host()
+    _start(second, 2)                               # -mct 2 after -mct 3: planned for 2 workers
+    assert mch._HOST_AFFINITY_THREADS == 2
+    assert live_hosts == [[6, 7], list(range(8)), [6, 7]]       # applied again, not skipped
+
+
+def test_shutdown_of_unstarted_host_leaves_placement(live_hosts):
+    live = _stand_in_host()
+    _start(live, 3)
+    _stand_in_host().shutdown()                     # never started (failed load): not counted
+    assert mch._HOST_ORIG_CPUS == list(range(8))
+    assert live_hosts == [[6, 7]]
+
+
+def test_release_failure_is_reported(live_hosts, monkeypatch, capsys):
+    h = _stand_in_host()
+    _start(h, 3)
+    monkeypatch.setattr(mch, "apply_process_affinity", lambda cpus: "denied")
+    h.shutdown()
+    assert mch._HOST_ORIG_CPUS is None
+    assert "!! CPU MoE host affinity: denied; host threads left on the worker-free LPs" in capsys.readouterr().out
