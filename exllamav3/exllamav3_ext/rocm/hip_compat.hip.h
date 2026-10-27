@@ -381,6 +381,28 @@ __device__ __forceinline__ unsigned int __dp4a(unsigned int a, unsigned int b, u
 }
 
 // ---------------------------------------------------------------------------
+// fp16 pair dot product with fp32 accumulation
+// ---------------------------------------------------------------------------
+// turboderp's own ROCm backend (v1.6.0+, rocm/compat.h) defines exl3_fdot2 and
+// upstream sources compiled as-is here call it under #if defined(USE_ROCM) (gdn.cu's
+// b/a GEMV since d33d1869). Same contract: c + a.x * b.x + a.y * b.y, on
+// v_dot2_f32_f16 when the target has it and two fmas otherwise. The builtin's
+// availability is per target (dot10-insts on gfx11/gfx12), hence the invocable test
+// rather than __has_builtin, which is true for every target.
+template <typename T>
+__device__ __forceinline__ float exl3_fdot2(T a, T b, float c)
+{
+    typedef _Float16 exl3_h2v __attribute__((ext_vector_type(2)));
+    const exl3_h2v av = __builtin_bit_cast(exl3_h2v, a);
+    const exl3_h2v bv = __builtin_bit_cast(exl3_h2v, b);
+#if __has_builtin(__builtin_amdgcn_is_invocable)
+    if (__builtin_amdgcn_is_invocable(__builtin_amdgcn_fdot2))
+        return __builtin_amdgcn_fdot2(av, bv, c, false);
+#endif
+    return fmaf((float) av.x, (float) bv.x, fmaf((float) av.y, (float) bv.y, c));
+}
+
+// ---------------------------------------------------------------------------
 // Host-side rsqrtf
 // ---------------------------------------------------------------------------
 // HIP declares rsqrtf as __device__ only (__clang_hip_math.h:671). attention.cu
