@@ -261,6 +261,48 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   the old code 5 of 6 fail, with the error latched and 3 of 32 pages and 3 of 4 state slots
   leaked. `tests/test_sampling_error_class_.py` (14 cases, no GPU).
 
+### L-025 turboderp fixes picked on 2026-10-27 (PLAN F1.5 second group, F1.7)
+- **Problem:** the second F1.5 group was triaged but not applied, and turboderp released v1.6.4
+  and v1.6.5 (58 commits after `a3bfbfd0`). The fixes that apply here include a drafting job
+  that could ask for pages past the end of the cache (or be refused with a long prompt), a
+  sampler stack that uploaded the whole context every token for an identity penalty, tokenizer
+  chunking that changed token ids around double-CRLF and special tokens, unchecked expert ids
+  from a hash-routing table, and static device workspaces freed after the allocator at exit.
+- **Solution:**
+  - `fix/turboderp-backports-f15b` (based on `fix/turboderp-backports-f15`): six clean
+    Python-only picks (`8962e94a`, `716533ae`, `a6183fc7`, `313ae53a`, `ba2feb28`,
+    `9b1afa63`); conversion, FP8-source loading and tooling.
+  - `fix/turboderp-backports-v165` (based on `fix/turboderp-backports-f15b`): `c72d9ad1`,
+    the tokenizer series `7b336ce7` + `b470a67d` + `33435f22`, `c9a57ae8`, `350debfa`,
+    `0ed2aed3`, `58abfb28`, `dc832daf`, `b8273e27`, `1407bceb`. Conflicts resolved in
+    `c9a57ae8` (the `ngram.cu` hunk targets a kernel rewrite this tree does not have; the
+    routing clamp also goes to `rocm/routing_rdna.hip`), `b8273e27` (`num_draft_tokens` for
+    upstream's `max_draft_tokens`) and `1407bceb` (no LFM2-VL). `350debfa`'s `routing_gemm.cu`
+    change is carried into the generated `rocm/routing_gemm_rdna.hip` by `gen_det_siblings.py`.
+  - Two upstream messages carried AI co-author trailers (`a6183fc7`, `dc832daf`); they were
+    dropped and each message says so.
+  - The other 47 commits are classified in
+    [UPSTREAM_BACKPORTS.md](../../rocm_patches/UPSTREAM_BACKPORTS.md) "After v1.6.3": feature and
+    performance work for F7.9, a scheduling behaviour change for F8.7, multi-device fixes,
+    architectures this tree does not have, CI and bumps.
+- **Commits:** `4658ab54`…`732fa1fb` (F1.5 second group); `ead3eafe`…`1cc11b4a` (picks),
+  `2b623239` (tests).
+- **Validation:** **Validated** on `integration/2026-10-27` (`ecfba613`: `develop` + both branches),
+  extension built in isolation (sha256 `899be34a…`):
+  - fork tests: `test_job_cache_edge_.py` 10 cases (5 fail on the old code) and
+    `test_latent_fixes_v165_.py` 7 cases (4 fail on the old code); upstream's
+    `tests/tokenizer/` 16 and `tests/mla_query_lifetime_cpu/` pass;
+  - `gate_min` tiers 1–4 PASS with the tree's package first on `PYTHONPATH` (tier 2:
+    `hipcc_probe` 134/134, `gen_det_siblings --check`, WMMA 27/27);
+  - Qwen3.8-27B with MTP (`-ndt 2`): chat-template answers coherent, the argmax answer
+    word-for-word the 2026-10-21 one, a ten-turn conversation identical to the same script on
+    the baseline; the real tokenizer's chunked encode of a 34K-character CRLF/special-token text
+    equals the one-shot encode in both special-token modes;
+  - `cuda_sync_active()` on ROCm: `_cuda_hasPrimaryContext` exists, reports no context before
+    first use and waits for queued work.
+  - Not covered: the routing clamp and the n-gram/hash-table checks need a malformed checkpoint;
+    `350debfa`'s exit-time behaviour (F8.3) was not measured.
+
 ## Documentation and process
 
 ### L-015 Contributor documentation and local paths

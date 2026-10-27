@@ -31,20 +31,21 @@ Item kinds:
 
 ## Progress
 
-| Phase | State (2026-10-20) |
+| Phase | State (2026-10-27) |
 |---|---|
 | F0 | **Done** (2026-10-20). Baseline recorded (`baseline.txt` in the log folder). `develop` and the topic branches pushed to `origin`; the dropped hwlog commits kept as tags `archive/feat-hwlog` and `archive/feat-hwlog-docs`. Portable gate `bench/gate_min.sh` (L-017): on `develop` it reproduces the 2026-10-17 per-module counts. |
 | F1.1–F1.3 | **Done**, plus R-018 (`96838c94` + `Graph::disabled`), which F1.3 needed. Installed extension rebuilt from `develop` on 2026-10-20; QSA_TAIL **retired** (`17d6d7d4`) after `qsa_select_check.py` passed with it off and on. |
 | F1.4 | **Closed, not affected** (2026-10-20): on Triton 3.8 / gfx1100 the bare, div16 and div16 + `pointer_range_32` absorb compiles are all exact (R-014). The hint's LDS/spill reduction moved to F7.8. `6b3d0fe8` is not cherry-picked: it needs `f8807350` (turboderp's native ROCm backend). |
-| F1.5 | **Done** (2026-10-20): 11 of the 13 commits picked (L-019), `0f685aa9` not applicable; three fork tests (50 cases). The second group of the triage table (`8962e94a` onward) is still open. |
+| F1.5 | **Done** (2026-10-20): 11 of the 13 commits picked (L-019), `0f685aa9` not applicable; three fork tests (50 cases). Second group (2026-10-27, L-025): the six clean Python-only candidates picked; `a70e8d9c`/`b30145cf`/`8b0a7b50` not applicable, `25402630` waits for F8.4 and `c8680a7b` for L-003. |
+| F1.7 | **Done** (2026-10-27, L-025): turboderp v1.6.4 and v1.6.5 (`a3bfbfd0..cdc785db`, 58 commits) triaged; 11 fixes picked (3 with conflicts resolved, one ported to a sibling, one generated sibling regenerated), the rest classified in `UPSTREAM_BACKPORTS.md` "After v1.6.3". New performance candidates are F7.9. |
 | F1.6 | **Closed, not applicable** (2026-10-20): the sibling GEMM/MGEMM grids never exceed one block per WGP. The MoE kernel's occupancy-sized grid (capped at 2 per WGP, `EXL3_ROCM_MOE_BPS=1` forces 1) is the remaining analogue on other parts. |
 | F2 | **Done** |
 | F3 | **Done**, including the live check (2026-10-21): DRY + image requests against a `-vision` server, and R-003's forcing case, leave it healthy. |
 | F4 | **Done** (the `/props` patch status since 2026-10-21: `rocm_py.status()`, server field `rocm_patches`) |
 | F5 | **Done** (2026-10-20, L-020): sampling failures contained per job; `rocm_tools/sampling_containment_check.py`. |
 | F6 | **Done** (2026-10-20, branch `feat/f6-test-infra`; R-013 fixed 2026-10-21, `fix/rocm-expandable-segments-off`): R-017; WMMA golden verified bit-identical on gfx1100 and run by `gate_min` tier 2 (F6.2); DSv4 compressor state test without the HF module (F6.3); R-013 cause proven, a stock PyTorch expandable-segments bug; on 2026-10-21 a second failure (unbacked memory after an out-of-memory) decided it, and expandable segments are off on ROCm, +530 MB on the served config (F6.4); CI workflow for tier 1 and the static checks, first GitHub run green on 2026-10-21 (F6.5). |
-| F7, F8 | Open |
-| F9 | **In progress** (2026-10-21, L-024): personal and machine paths gone from tracked files except the justified upstream ones, `CLAUDE.local.md` for machine notes, a CI check (`rocm_tools/check_private_info.py`), the fork's commits rewritten to the GitHub noreply address. Open: licenses, README identity and clone URL, release notes. |
+| F7, F8 | Open (F8.6 done) |
+| F9 | **Done except publishing** (2026-10-21 and 2026-10-27, L-024): personal and machine paths gone from tracked files except the justified upstream ones, `CLAUDE.local.md` for machine notes, a CI check (`rocm_tools/check_private_info.py`), the fork's commits rewritten to the GitHub noreply address. Licenses, README identity and clone URL, release notes done on 2026-10-27 ([RELEASE_NOTES.md](RELEASE_NOTES.md); README "License"). Left: publishing itself, which needs the maintainer's decision. |
 
 ## Order and dependencies
 
@@ -240,6 +241,7 @@ If an item fails these, record it as tried, with the numbers, and keep the basel
 | F7.5 | `b28e19da` (pinning on by default on Linux) | Then decide whether the server override (L-010) is still needed |
 | F7.6 | `0f8cf2c3` (K=2 dense quantizer in 64 KB) | Quantization speed only; dense specialisations are disabled in `quantize_rdna.hip` |
 | F7.8 | `_mla_absorb_kernel` pointer hint on Triton ≥ 3.8 | R-014 triage: the unhinted compile (what runs on Triton 3.8, C-028 inert) uses 64 KB LDS and 204–321 spills at GLM-5.3 shapes; div16 gives 32 KB and 41–81, same error. Extend C-028 to all Triton versions if an MLA A/B (GLM-5.3, Mistral-Small-4) shows a gain. |
+| F7.9 | turboderp v1.6.4–v1.6.5 performance and drafting work | Triage 2026-10-27 (`UPSTREAM_BACKPORTS.md` "After v1.6.3", features and performance). The likeliest gains on the served models: `5705f07b` (Qwen MTP hot vocabulary), `ab3e7b91`/`56ffdaea` (quantized-cache prefill staging, with `-cq`), `d33d1869` (GDN b/a GEMV), `d4117b7b` (AVX512-BW CPU MoE kernels). |
 | F7.7 | Leads inherited from layer A | Not re-measured on gfx1100: DS4 `dsv4_attn.cpp` launch count; QC-pool spills in the DSA kernels; K2 decode VALU; hc_apply fold into GatedResidual; GDN launch fusion; fla `recompute_w_u_fwd_kernel` spills; `_mla_decode_split_kernel` scratch. See RDNA_NOTES. |
 
 ## F8 Investigations (INV), may run in parallel once F0 is done
@@ -252,7 +254,7 @@ If an item fails these, record it as tried, with the numbers, and keep the basel
 | F8.4 | NaN in the MTP drafter (L-004) | Use `EXL3_NAN_CHECK` (turboderp `25402630`, backport candidate) to catch the first occurrence |
 | F8.5 | The ROCm 10 graph-replay faults (L-002) | Only if graphs are ever wanted again |
 | F8.6 | `cc29deed` vs the server's `image_token_id` fallback (`7b8b95aa`) | **Done** 2026-10-21: `cc29deed` applied; the fallback is redundant on `develop` but kept (UPSTREAM_BACKPORTS) |
-| F8.7 | Behaviour-changing upstream sampling commits (`7b3e6898` top-P convention, `8048567a` top-K tail, `3ef546ea` YaRN scale) | Adopt or not; this changes outputs |
+| F8.7 | Behaviour-changing upstream sampling commits (`7b3e6898` top-P convention, `8048567a` top-K tail, `3ef546ea` YaRN scale), and since v1.6.4 the fair prefill/decode scheduling (`b0d0d368`, `2ece09d1`) | Adopt or not; this changes outputs or the latency of concurrent requests |
 
 ## F9 Publication preparation (ARCH), no publishing
 

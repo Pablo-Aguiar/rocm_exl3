@@ -1,9 +1,13 @@
 
 # <img src="doc/cat.png" width="40"> ExLlamaV3 — ROCm / RDNA fork
 
-This is a **ROCm fork of [ExLlamaV3](https://github.com/turboderp-org/exllamav3)** by turboderp, tracking
-upstream **v1.5.3**. If you are on NVIDIA, you want [the upstream repo](https://github.com/turboderp-org/exllamav3):
-this one builds for CUDA too, but adds nothing there.
+This is a **ROCm fork of [ExLlamaV3](https://github.com/turboderp-org/exllamav3)** by turboderp, built on
+[CarouselAether's ROCm port](https://github.com/CarouselAether/rocm_exl3) and tracking upstream **v1.5.3**, with
+fixes backported from turboderp's later releases (up to v1.6.5; see
+[`rocm_patches/UPSTREAM_BACKPORTS.md`](rocm_patches/UPSTREAM_BACKPORTS.md)). Its repository is
+[`Pablo-Aguiar/rocm_exl3`](https://github.com/Pablo-Aguiar/rocm_exl3), branch `develop`. If you are on NVIDIA, you
+want [the upstream repo](https://github.com/turboderp-org/exllamav3): this one builds for CUDA too, but adds
+nothing there.
 
 The Python package is still named `exllamav3`, so it is a drop-in replacement for code that imports it. For a
 server, use the bundled one (see [Server](#server)).
@@ -137,7 +141,7 @@ earlier ROCm forks required is gone.
 one venv:
 
 ```sh
-git clone https://github.com/CarouselAether/rocm_exl3
+git clone -b develop https://github.com/Pablo-Aguiar/rocm_exl3
 cd rocm_exl3
 python -m venv .venv && . .venv/bin/activate
 
@@ -702,12 +706,30 @@ people:
 - [isogen](https://huggingface.co/isogen/models)
 
 
+## License
+
+MIT, as upstream ExLlamaV3 ([`LICENSE`](LICENSE), copyright turboderp). Third-party code in the tree keeps its
+own license, all MIT:
+
+| Component | Where | License |
+|---|---|---|
+| rocm_wmma_gemm (Adel Johar), vendored | `exllamav3/exllamav3_ext/rocm/vendor/rocm_wmma_gemm/` | [MIT](exllamav3/exllamav3_ext/rocm/vendor/rocm_wmma_gemm/LICENSE) |
+| Flash Linear Attention, vendored | `exllamav3/vendor/fla/` | [MIT](exllamav3/vendor/fla/LICENSE) |
+| llama.cpp WebUI (the ggml authors), built from a pinned revision by `prepare.sh`, not vendored | `rocm_tools/exl3_webui/` | [MIT](rocm_tools/exl3_webui/LICENSE.llama.cpp) |
+
+The ROCm port (the `exllamav3_ext/rocm/` siblings, the compat shim, `rocm_py`, `bench/`) is CarouselAether's work
+on [`CarouselAether/rocm_exl3`](https://github.com/CarouselAether/rocm_exl3); this fork's own changes are listed in
+[`docs/changes/`](docs/changes/README.md) and summarised in [`docs/fork/RELEASE_NOTES.md`](docs/fork/RELEASE_NOTES.md).
+
 ## Acknowledgements
 
 This project owes its existence to a wonderful community of FOSS developers and some very generous
 supporters (🐈❤️!) The following projects in particular deserve a special mention:
 
 - [ExLlamaV3](https://github.com/turboderp-org/exllamav3)
+- [CarouselAether/rocm_exl3](https://github.com/CarouselAether/rocm_exl3) (the ROCm / RDNA port this fork builds on)
+- rocm_wmma_gemm by Adel Johar (WMMA GEMM, vendored under `exllamav3_ext/rocm/vendor`)
+- [llama.cpp](https://github.com/ggml-org/llama.cpp) (the WebUI front end of `rocm_tools/exl3_webui`)
 - [PyTorch](https://github.com/pytorch/pytorch)
 - [FlashAttention](https://github.com/Dao-AILab/flash-attention)
 - [QTIP](https://github.com/Cornell-RelaxML/qtip)
