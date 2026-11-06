@@ -131,7 +131,7 @@ when a model already in EXL3 format is served, so no fork test was added; upstre
 |---|---|---|
 | `8962e94a` | conversion: config update during compile wrote an unused, misleading value | clean |
 | `716533ae` | sparse MLA: release the unused NoPE query storage before attention | clean, with its CPU test |
-| `a6183fc7` | Linear: FP8 block scales applied per part when a weight is loaded from several keys (q/k/v) | clean. Its message carried an AI co-author trailer and a session link, dropped per this fork's commit policy; the message says so. |
+| `a6183fc7` | Linear: FP8 block scales applied per part when a weight is loaded from several keys (q/k/v) | clean. Its message carried an AI co-author trailer and a session link, dropped per the commit rule of the time (reversed 2026-11-06); the message says so. |
 | `313ae53a` | Linear: FP8 source weights whose dims are not divisible by 128 | clean |
 | `ba2feb28` | `sc_measure`: pass each row's input ids to every forward (#518) | clean |
 | `9b1afa63` | qbench: streaming FP8 dequant for odd tensor dims | clean |
@@ -152,7 +152,7 @@ these fixes need its model registry and `tests/<subsystem>/` layout.
 | `c9a57ae8` | n-gram embedding and block-sparse MLP: reject a bias table or hash-routing table that does not match the config; clamp the expert id in `routing_sel_norm_kernel` (#525, #526) | conflict: this tree's `ngram_dequant_kernel` predates the aux/rotate rewrite the `ngram.cu` hunk bounds, so that hunk is dropped and the loader assert covers the bias rows. `routing.cu` is replaced on ROCm, so its clamp also goes to `rocm/routing_rdna.hip`. |
 | `350debfa` | the routing-GEMM and DSA top-k static workspaces are never destroyed, so no tensor is freed from a static destructor after the allocator is gone | clean. `routing_gemm.cu` is replaced by the generated `rocm/routing_gemm_rdna.hip`; it was regenerated with `gen_det_siblings.py` in the same commit. Upstream saw the crash under `cudaMallocAsync` with TP; whether it is one cause of the native teardown SIGSEGV here (F8.3) is not established. |
 | `0ed2aed3`, `58abfb28` | `-hq` promotion (`select_hq_bits`) for the QSA indexer input and for Laguna's attention | clean. Conversion only: `select_hq_bits` raises a module's `q_priority` in the bit allocation; models already converted load and run unchanged. |
-| `dc832daf` | sampler: the past-ids and torch-seed flags are taken from the simplified steps, so an identity step no longer uploads the whole context every token (#557) | clean. Its message carried an AI co-author trailer (`opencode`), dropped per this fork's commit policy. |
+| `dc832daf` | sampler: the past-ids and torch-seed flags are taken from the simplified steps, so an identity step no longer uploads the whole context every token (#557) | clean. Its message carried an AI co-author trailer (`opencode`), dropped per the commit rule of the time (reversed 2026-11-06). |
 | `b8273e27` | job: the response is capped at the room the cache leaves past the prompt and the draft window, and the last requeue segment is cut to the cache | conflict: this tree names the window `num_draft_tokens` (upstream `max_draft_tokens`, from its hybrid draft). Before it a chunked job asked for pages past the end of the cache, and a long prompt with a draft window could be refused. `exl3_server` already capped its own budget the same way (`token_budget`, L-006) and sets no `max_rq_tokens`, so this matters to library callers. |
 | `1407bceb` | `list_tensors()` accepts a prefix with a trailing separator | conflict: the `lfm2_vl.py` hunk is dropped (no LFM2-VL here). This tree's `dflash2.py` passed `"candidate_selector."`, which matched nothing, so a DFlash2 compile left those tensors out silently. |
 
@@ -340,7 +340,8 @@ Status 2026-10-20: the first 13 rows are done; see "Applied on 2026-10-20". The 
 - `c8680a7b`: adds a binding with no caller here; evaluate with its users and L-003.
 - Clean, low-risk candidates (Python only): `8962e94a`, `716533ae`, `a6183fc7`, `313ae53a`,
   `ba2feb28`, `9b1afa63`. `a6183fc7`'s upstream message carries a `Co-Authored-By` trailer for an
-  AI assistant, which this fork's commit policy excludes; picking it needs the message edited.
+  AI assistant, which the commit rule of the time dropped when it was picked (the rule changed on
+  2026-11-06: picks now keep upstream's trailers).
 
 | upstream | change |
 |---|---|
