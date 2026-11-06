@@ -66,6 +66,7 @@ except ImportError:
 
 import argparse
 import asyncio
+import gc
 import hashlib
 import io
 import json
@@ -1580,6 +1581,17 @@ def load_chunk_size(chunk_size: int | None, prefill_chunk_size: int) -> int:
     return max(chunk_size, prefill_chunk_size)
 
 
+def release_cached_vram():
+    """Return the caching allocator's empty segments to the driver once loading and warmup are done:
+    the load (model, MTP head, cache) and the warmup passes leave whole segments reserved that
+    nothing holds. Measured after the load with the served flags (-chunk_size following -pcs):
+    0.33 GiB on Qwen3.8-Flash-Next and 0.34 GiB on Qwen3.8-27B. Skipped with expandable segments
+    on, where empty_cache() fails on ROCm once a model is resident (R-013)."""
+    if torch.cuda.is_available() and not expandable_segments_on():
+        gc.collect()
+        torch.cuda.empty_cache()
+
+
 def load_vision(args):
     """-vision: load the model's image encoder on the first GPU, capping the image size the
     preprocessor resizes to (a phone photo at the checkpoint's own limit would be thousands of
@@ -1693,6 +1705,7 @@ def main(args):
     state.context_length = state.cache.max_num_tokens
     if not args.no_warmup:
         warmup(args)
+    release_cached_vram()
     check_vram_headroom(vram_floor, warmed = not args.no_warmup)
 
     # Stop tokens: model EOS list plus tokenizer EOS
