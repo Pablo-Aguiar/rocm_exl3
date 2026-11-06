@@ -399,6 +399,22 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   change: the detector fires much later than a 300-token window (1024 tokens of exact repetition,
   8192 tokens and 8 copies of near repetition).
 
+### L-032 Paged prefill tile pick ignored the kv split (turboderp `89c35cea`, from `dev`)
+- **Problem:** `paged_attn_triton_prefill` caches its tile pick per launch constant, and the kv split
+  was not one: the split kernel (`IS_SPLIT`) is compiled separately and can need more shared memory,
+  so a pick made on an unsplit chunk (short kv range) could be reused for a later split chunk of the
+  same prompt and fail to launch.
+- **Solution:** upstream's fix, picked early from `turboderp/dev` with the conflict resolved
+  (`fix/turboderp-paged-split-pick`): `kv_splits(block_m)` out of `prepare()`, and the pick key
+  gains the split flag of each candidate q tile.
+- **Commits:** `7ca0e884`.
+- **Validation:** **Validated**, latent here: on gfx1100 the split and unsplit footprints are equal
+  at the served head dims (EXL3_TRITON_SMEM_DEBUG: 32768 B for hd 256 with `-cq 6`, 65536 B for
+  hd 256 fp16 at 128x32), and a 12k-token prefill in 1024-token chunks on Qwen3.8-27B `-cq 6`
+  launched every chunk with and without the fix. `tests/test_paged_prefill_split_pick_.py` (2
+  cases, GPU) fails on the old key; `test_triton_paged_hdpad.py` and `test_triton_paged_overflow.py`
+  61 passed.
+
 ## Documentation and process
 
 ### L-015 Contributor documentation and local paths
