@@ -523,6 +523,18 @@ and the registry half of `394e4d8b` (below).
 | Disk cache tier (`generator/disk_cache.py`) not in this tree | `38a12522`, `2d3b72cd` |
 | Eval and bumps | `775ca254` (qbench; conflicts), `bd1f5191` |
 
-Seen on `turboderp/dev` past `bd1f5191`, for the next triage: `89c35cea` (Triton paged attention:
-shared-memory overrun on chunked prompts) touches `attention_fn/triton_paged.py`, which this tree
-runs.
+## On `turboderp/dev` past v1.6.6: `bd1f5191..0c325eff`, looked at 2026-11-06
+
+Not on `master` yet (`master` is still `bd1f5191`), so the next triage still starts at `bd1f5191`;
+it re-checks these when they land. Only the correctness fix that this tree runs was taken early.
+"Clean" or "conflicts" is `git cherry-pick --no-commit` onto `develop` `3f4ab648`.
+
+| upstream | change | verdict |
+|---|---|---|
+| `89c35cea` | Triton paged prefill: the tile pick's cache key gains the kv split (`IS_SPLIT` is another kernel with its own footprint), so a pick made on an unsplit chunk is not reused for a split one | **applied** on `fix/turboderp-paged-split-pick` (based on `fix/turboderp-backports-v166`), conflict resolved: this tree predates the staging slices of `56ffdaea`. Latent on gfx1100 at the served head dims, where both kernels need the same shared memory (L-032). |
+| `85c27f0a`, `1806631c`, `346d4c0a` | generator: pipelined prefill (all models, multimodal embeddings except `exact_spans`) | feature; conflicts in `generator.py`, `job.py`, `model_ls.py`, `gated_delta_net.py`, `recurrent.py`. Evaluate with F7 when on `master`. |
+| `2f663dab` | generator: rolling checkpoints for recurrent models | feature; matters for prompt-cache reuse on the served Qwen3.8 models (GDN layers). Conflicts as above; evaluate with the pipelined prefill. |
+| `2770ae98` | `convert.py`: multi-device tensor copies and scale search on one stream | multi-device conversion; conflicts in `quant/fp16.py` (needs `b658e643`) |
+| `56aac68f` | `convert.py`: scaled Hessians by default | conversion behaviour; conflicts (needs the v1.6.6 conversion series) |
+| `d5d7a924` | qbench API arguments, noise injection fix | eval; conflicts (needs `775ca254`) |
+| `0c325eff` | `chat.py`: aggregate t/s with `/n` | clean; `examples/` only, take with the next triage |

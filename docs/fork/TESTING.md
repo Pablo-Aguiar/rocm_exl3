@@ -337,6 +337,11 @@ kernel can reset the session.
 | `tests/generator/test_loop_detect.py` (upstream) | 8 passed |
 | Loop detector live, Qwen3.8-27B, `-cs 8192` | greedy raw-completion loop: `loop_detected` at 1030 new tokens with the detector on, the 2000-token cap with it off. Chat prompts with it on (a 60-line numbered list, a 480-token story, a request to repeat a sentence forever that the model answered once): ended on their stop token |
 
+`89c35cea` (L-032), from `turboderp/dev`, on `fix/turboderp-paged-split-pick`: the new
+`tests/test_paged_prefill_split_pick_.py` 2 passed (2 failed before the fix, on the key assertion),
+`test_triton_paged_hdpad.py` + `test_triton_paged_overflow.py` 61 passed, and Qwen3.8-27B `-cs 16384
+-cq 6` prefilled 12288 tokens in 1024-token chunks with every chunk launched, before and after.
+
 `9f888055` was not timed: the dispatch in `BlockSparseMLP.forward` sends batches of up to `MAX_BSZN`
 (8) rows to `run_bszN`, so the path it changes is not reached by single-user decode or the MTP
 verify (C-007); see UPSTREAM_BACKPORTS "After v1.6.5".
