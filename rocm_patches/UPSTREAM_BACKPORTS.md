@@ -250,6 +250,37 @@ Both measured against the served configurations before any port, per ADR-011/012
 | `fde1b37c` + `3a513ac9`, then `ab3e7b91` / `56ffdaea` (quantized-cache prefill staging) | A fixed staging scratch capped at `EXL3_QC_STAGING_PAGES` (256 pages = 64k tokens), sliced beyond that. This tree already sizes the scratch per call to the referenced window (power-of-two pages, never past the pool) and does not keep a pool-sized static. At `-cs 128000 -cq 6` the peak goes from 250 to 128 MiB on Qwen3.8-Flash-Next (2 kv heads x 256) and from 500 to 256 MiB on Qwen3.8-27B (4 x 256); below 64k tokens nothing changes. `56ffdaea`'s 8-warp tiles are `not ROCM`, and `turing/fa75.cu` is sm_75 only, so no speed change is expected. | 122 MiB at the served context is well below one Flash-Next MoE layer (~1.6 GB), and the port is 12 conflict hunks in the attention path of every `-cq` prefill plus `bindings.cpp` (a rebuild). Revisit if VRAM at long context becomes the limit, or if a later `triton_paged.py` fix needs the slices to apply. |
 | `5705f07b` (Qwen MTP hot vocabulary) | A reduced draft `lm_head` over selected 128-token groups and GPU copies of their input embeddings, for the Qwen3.5-family MTP (`qwen3_5_mtp.py`). Measured on Qwen3.8-27B `-mtp -ndt 2` (`-cs 16384`, greedy, 400 tokens x 3): the full head costs 0.925 ms per draft row, 2.00 drafts per 30.1 ms verify step (89.6 t/s, acceptance 0.851), so the head is 6.1% of the step; a 65,536-token head saves at most ~4.6%, plus at most ~1% for the draft step's embedding round trip (embeddings prefer the CPU here), minus any acceptance lost to tokens outside the map. | Ceiling about 5%, the ADR-011 bar, for ~0.5-0.8 GB of VRAM and a block map built per workload. It does not cover Qwen3.8-Flash-Next, whose MTP is `qwen4_exp_mtp.py`, and its full head there is ~1.8% of the step. Conflicts in `qwen3_5_mtp.py` (the TP-aware `lm_head_argmax`), `generator.py` (draft-stats recording) and `__init__.py`. |
 
+## Evaluated on 2026-11-06, not ported (PLAN F7.4)
+
+`5aaf6579` (fused split handoff) changes `submit_issue_fused` / `submit_collect_fused` only, which
+run for `-mcs` (per-layer split). Whole-layer offload (`-mcl`, the served Qwen3.8-Flash-Next
+configuration) takes `submit_issue`, which it does not touch. So two questions were measured
+before any port: is `-mcs` a better operating point than `-mcl 41`, and how much of a `-mcs`
+decode token is the host-side handoff. Qwen3.8-Flash-Next 3.05 bpw, `-cs 128000 -cq 6 -mct 18
+-mtp -ndt 2`, 18 pinned workers, one run per arm (maintainer notes, `rocm_exl3-work-2026-11-06/f74`):
+
+| arm | VRAM after load | prefill t/s | decode t/s | MTP t/s | MTP acceptance |
+|---|---|---|---|---|---|
+| `-mcl 41` | 15.33 GiB | 3276 | 28.98 | 41.4 | 0.833 |
+| `-mcs 437` (MTP head split too) | 14.60 GiB | 2990 | 26.67 | 34.1 | 0.793 |
+| `-mcs 437`, MTP head kept on the GPU (scratch patch) | 15.35 GiB | 3014 (-8%) | 30.25 (+4.4%) | 39.7 (-4.2%) | 0.793 |
+
+`-mcs 437` keeps 75 of 512 experts per layer on the GPU, the same VRAM as `-mcl 41` once the MTP
+head is excluded. With `-mtp`, `-mcs` also splits the MTP head (it shares the config) and starts a
+second 18-thread worker on the same cores. There is no flag to keep the head whole (`-dmcl` covers
+`-mcl` only).
+
+Host side of `-mcs 437` plain decode (`host_share.py`, 3 x 256 tokens): 33.8 ms per token, of which
+`Model.forward` returns after 30.4 ms; the Python handoff is 45 us per issue and 27 us per collect,
+48 of each, 3.46 ms per token. Busy-waiting an extra 30 us in every issue (+1.45 ms of host time
+per token) made the token 0.27 ms slower (33.80 to 34.07 ms): the host mostly waits on the GPU
+queue, so about a fifth of host time saved reaches the token.
+
+| upstream | what it would bring here | why not now |
+|---|---|---|
+| `5aaf6579` | one extension call per half of the split handoff (job descriptor, consumed wait, issue kernel, data-ready flag; done wait, collect, consumed flag), with the job ring check in C++ | Reaches `-mcs` only, which loses to `-mcl 41` with MTP at the same VRAM. Even under `-mcs` it removes at most ~1.5 ms of host time per token, of which ~0.3 ms (~1%) reaches the token. The port needs `moe_handoff.cu` adapted to this tree's 32-bit flags (no `seq_hi`, no `moe_flag_t`), the same pair in `moe_handoff_rdna.hip`, and a rebuild. |
+| expert placement (`e4a928f9`, `82cebdf1`, `752ad63f`, `72534307`, `345eca1c`, `f35b51cc`, `a98ece6f`, then `10617057`) | better hot/cold placement for `-mcs` | Same reach: `-mcs` only. Worth it only if it closes the 8% prefill and 4% MTP gap to `-mcl 41`; revisit together with `5aaf6579` and an option to keep the MTP head whole under `-mcs`. |
+
 ## Tried on 2026-10-27, not adopted
 
 | upstream | change | result |
