@@ -346,6 +346,19 @@ kernel can reset the session.
 (8) rows to `run_bszN`, so the path it changes is not reached by single-user decode or the MTP
 verify (C-007); see UPSTREAM_BACKPORTS "After v1.6.5".
 
+## VRAM and cache-quality measurements of 2026-11-06 (L-033, L-034)
+
+On `develop` with the installed extension (no build). Scripts and logs: maintainer notes,
+`rocm_exl3-work-2026-11-06/{vram,cq,f74}`.
+
+| Run | Result |
+|---|---|
+| VRAM census, served flags, 100k-token prompt (`census.py`) | Qwen3.8-27B: vision 0.25 GiB, weights with MTP head ~10.3 GiB, `-cq 6` cache at 128k 3.37 GiB, prefill transient peak 0.71 GiB (2 x 250 MiB of paged K/V staging). Qwen3.8-Flash-Next `-mcl 41`: vision 0.375 GiB, weights ~13.5 GiB, cache 1.79 GiB, transient 0.30 GiB (no paged staging: QSA). Both: 1.25-1.31 GiB reserved but unallocated after the load |
+| Server, free after warmup / request peak (`server_vram.sh`, 69k tokens) | 27B: 1894 MiB / 19.19 GiB before L-033, 2768 / 18.59 with it, 3044 / 18.50 with L-034, 5280 / 16.05 with L-033 and `-ambs 1`. Flash-Next: 2465 / 18.28, 3205 / 17.55, 3551 / 17.46 |
+| `-ambs 1` concurrency, 27B | three simultaneous requests, all HTTP 200, served one after the other (3.6, 6.4, 8.5 s) |
+| Flash-Next `-mcl 41/40/39`, 3 alternated runs | 15.32 / 16.20 / 17.07 GiB after load; prefill 3356 / 3406 / 3441, decode 29.73 / 30.03 / 30.32, MTP 42.9 / 42.4 / 43.6 t/s: ~1% per layer for ~0.88 GiB |
+| Quantized cache vs fp16 cache, 27B (`cq_quality.py`, 8 windows ending at 58-64k tokens of `pride_prejudice_mod.txt`, 32 greedy tokens each) | KL(fp16 ‖ cq) over the common-context steps, mean / max: `-cq 8` 0.00008 / 0.0007, top-1 0.996, 7 of 8 windows identical to the end; `-cq 6` 0.00046 / 0.0035, 0.992, 6 of 8; `-cq 4` 0.0063 / 0.165, 0.971, 3 of 8 (four diverge within 8-14 tokens) |
+
 ## Recording results
 
 Every validation claimed in a change record or PR should come with:

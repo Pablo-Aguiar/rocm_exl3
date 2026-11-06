@@ -445,6 +445,21 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   so `-mcl 41` stays the served setting.
 - **Status:** active.
 
+### L-034 Server: empty allocator segments released after warmup (VRAM)
+- **Problem:** after the load and the warmup the caching allocator still held whole segments with
+  nothing in them (VRAM census: 0.33 GiB on Qwen3.8-Flash-Next and 0.34 GiB on Qwen3.8-27B after
+  the load, with L-033 in place).
+- **Solution:** `release_cached_vram()` (`gc.collect()`, `torch.cuda.empty_cache()`) between warmup
+  and the headroom check; skipped with expandable segments on, where `empty_cache()` fails on ROCm
+  once a model is resident (R-013). Segments that hold any live block stay.
+- **Commits:** `aba6d96d` (`fix/server-release-after-warmup`, based on `develop`).
+- **Validation:** **Validated** on the real server with the served flags (`server_vram.sh`, one
+  69k-token request), against L-033 alone: Qwen3.8-27B free after warmup 2768 to 3044 MiB, idle
+  device use 17.92 to 17.56 GiB, request peak 18.59 to 18.50 GiB; Qwen3.8-Flash-Next 3205 to 3551
+  MiB, 17.55 to 17.12 GiB, 17.55 to 17.46 GiB. The prefill transients take back most of what is
+  released, so the gain is mostly at idle.
+- **Status:** active.
+
 ## Documentation and process
 
 ### L-015 Contributor documentation and local paths
