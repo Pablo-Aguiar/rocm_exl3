@@ -3,7 +3,7 @@
 
 This is a **ROCm fork of [ExLlamaV3](https://github.com/turboderp-org/exllamav3)** by turboderp, built on
 [CarouselAether's ROCm port](https://github.com/CarouselAether/rocm_exl3) and tracking upstream **v1.5.3**, with
-fixes backported from turboderp's later releases (up to v1.6.5; see
+fixes backported from turboderp's later releases (up to v1.6.6; see
 [`rocm_patches/UPSTREAM_BACKPORTS.md`](rocm_patches/UPSTREAM_BACKPORTS.md)). Its repository is
 [`Pablo-Aguiar/rocm_exl3`](https://github.com/Pablo-Aguiar/rocm_exl3), branch `develop`. If you are on NVIDIA, you
 want [the upstream repo](https://github.com/turboderp-org/exllamav3): this one builds for CUDA too, but adds

@@ -319,6 +319,28 @@ R-007 ceiling: `r007_flagbench.hip` (work-log folder), 5.25 µs per flag write +
 for the four flag kernels after a layer. `rocprofv3 --kernel-trace` passed its canary but died with SIGSEGV
 in LLVM's `DenseMap` before a CPU-offload model loaded; no device wedge followed.
 
+## Results of 2026-11-06 (PLAN F1.8: v1.6.6; L-030, L-031)
+
+Tree: `integration/2026-11-06` (`develop` plus `fix/turboderp-backports-v166`,
+`fix/turboderp-loop-detect`, `fix/cpu-moe-split-registry-order`, `fix/server-test-shared-state` and
+the docs branch), first on `PYTHONPATH`. Every change is Python, so the installed extension
+(`develop` `c8bbb701`, sha256 `8f10ad69…`) was used and no build was made. Tier 2 (hipcc probe,
+WMMA), tier 4 (`test_reconstruct_had.py`, `test_dsa_kernels.py`) and tier 3's kernel modules were
+not rerun: no compiled source or kernel-facing Python changed, and on this desktop GPU a faulting
+kernel can reset the session.
+
+| Run | Result |
+|---|---|
+| `gate_min --tiers 1` | **PASS**: server 66, WebUI node 23 |
+| `pytest rocm_tools/exl3_server/` in one process | 66 passed. Before `fix/server-test-shared-state`, `test_dry.py::test_dry_ranges` failed on `develop` too: `test_props.py` replaced the server's stub `state.args` at import, after `test_dry.py` had installed its own (`AttributeError: ... 'penalty_range'`). Per-module runs, as in `gate_min`, never showed it |
+| `gate_min --tiers 3`, the modules for the touched areas | **PASS**: `test_split_registry_order_` 3, `test_cpu_moe_reload_state_` 3, `test_job_cache_edge_` 10, `test_job_params` 3, `test_generator_checkpoint_intervals` 6, `test_moe_cpu_split_defer_guard_` 3, `test_moe_cpu_tiers_` 1, `test_moe_cpu_pool_` 1, `test_moe_cpu_core_order_` 2, `test_moe_cpu_host_affinity_` 23, `test_sampler` 157, `test_fused_sampler_` 247 (30 skipped) |
+| `tests/generator/test_loop_detect.py` (upstream) | 8 passed |
+| Loop detector live, Qwen3.8-27B, `-cs 8192` | greedy raw-completion loop: `loop_detected` at 1030 new tokens with the detector on, the 2000-token cap with it off. Chat prompts with it on (a 60-line numbered list, a 480-token story, a request to repeat a sentence forever that the model answered once): ended on their stop token |
+
+`9f888055` was not timed: the dispatch in `BlockSparseMLP.forward` sends batches of up to `MAX_BSZN`
+(8) rows to `run_bszN`, so the path it changes is not reached by single-user decode or the MTP
+verify (C-007); see UPSTREAM_BACKPORTS "After v1.6.5".
+
 ## Recording results
 
 Every validation claimed in a change record or PR should come with:
