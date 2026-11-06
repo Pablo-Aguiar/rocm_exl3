@@ -1567,6 +1567,19 @@ def check_vram_headroom(floor: int, warmed: bool):
         os._exit(2)          # skip interpreter teardown after a model load (RDNA_NOTES)
 
 
+def load_chunk_size(chunk_size: int | None, prefill_chunk_size: int) -> int:
+    """model_init's -chunk_size for the load: the autosplit measuring forward and Model.warmup's
+    longest pass run at it, and their transient peak stays reserved in torch's pool. The Generator
+    never runs a longer forward than --prefill_chunk_size, so without -chunk_size it follows -pcs
+    (model_init's own default is 4096). Measured on Qwen3.8-Flash-Next with the served flags
+    (-vision -cs 128000 -cq 6 -mcl 41 -mtp, -pcs 1024): 17.67 GiB of VRAM in use after a
+    100k-token prompt at 4096, 16.94 GiB at 1024, prefill and decode unchanged. A -chunk_size
+    below -pcs is raised to it, since the prefill kernels would otherwise first run untested."""
+    if chunk_size is None:
+        return prefill_chunk_size
+    return max(chunk_size, prefill_chunk_size)
+
+
 def load_vision(args):
     """-vision: load the model's image encoder on the first GPU, capping the image size the
     preprocessor resizes to (a phone photo at the checkpoint's own limit would be thousands of
@@ -1649,10 +1662,7 @@ def main(args):
             print(f" !! That is a very large KV cache allocation and may not fit in memory. "
                   f"Pass -cs to cap it (e.g. -cs 32768), or -cq to quantize it.", flush = True)
 
-    # The Generator chunks prefill at --prefill_chunk_size; model_init's -chunk_size only sizes the
-    # load-time buffers, so it must be at least as large
-    if args.prefill_chunk_size > args.chunk_size:
-        args.chunk_size = args.prefill_chunk_size
+    args.chunk_size = load_chunk_size(args.chunk_size, args.prefill_chunk_size)
 
     # -ngl: n-gram table in RAM (implies -ngr) and mlock'ed there. Checked before the load
     # (RLIMIT_MEMLOCK, free RAM) so a refusal is immediate; the lock itself is applied to the
@@ -1737,6 +1747,8 @@ if __name__ == "__main__":
     # Override model_init's -cs default: None means "use the model's max context" (resolved in
     # main(); the -cs help text still shows model_init's 32768, which no longer applies)
     parser.set_defaults(cache_size = None)
+    # Likewise -chunk_size: None means "follow -pcs" (load_chunk_size; the help shows model_init's 4096)
+    parser.set_defaults(chunk_size = None)
     parser.add_argument("-host", "--host", type = str, default = "127.0.0.1", help = "Bind address, default: 127.0.0.1")
     parser.add_argument("-port", "--port", type = int, default = 3953, help = "Port, default: 3953")
     parser.add_argument("-key", "--api_key", type = str, default = None, help = "Require this API key (Bearer token or x-api-key header)")
@@ -1751,7 +1763,7 @@ if __name__ == "__main__":
     parser.add_argument("-drym", "--dry_multiplier", type = float, default = 0.0, help = "DRY multiplier, 0 to disable (default)")
     parser.add_argument("-dryb", "--dry_base", type = float, default = 1.75, help = "DRY base, default = 1.75")
     parser.add_argument("-dryal", "--dry_allowed_length", type = int, default = 2, help = "DRY allowed repeat length, default = 2")
-    parser.add_argument("-pcs", "--prefill_chunk_size", type = int, default = 2048, help = "Prompt tokens per prefill forward pass (Generator max_chunk_size), default: 2048. Larger chunks amortize weight streaming on MoE models; -chunk_size is raised to match if smaller")
+    parser.add_argument("-pcs", "--prefill_chunk_size", type = int, default = 2048, help = "Prompt tokens per prefill forward pass (Generator max_chunk_size), default: 2048. Larger chunks amortize weight streaming on MoE models. Without -chunk_size, the load-time warmup uses this size too (less VRAM held than model_init's 4096); a smaller -chunk_size is raised to it")
     parser.add_argument("-ngl", "--ngram_lock", action = "store_true", help = "Load the n-gram embedding table (PLE models, e.g. Qwen3.8-Flash-Next) into RAM like -ngr AND lock it there (mlock): its pages are never swapped out or reclaimed. Needs RLIMIT_MEMLOCK >= the table size (ulimit -l / systemd LimitMEMLOCK / CAP_IPC_LOCK); checked before loading, with instructions if too low. Without -ngl/-ngr the table streams from disk")
     # v1.5.3: model_init now owns -nw/--no_warmup (it skips model.warmup(), upstream's post-load
     # forward-pass schedule that init() runs by default). -nwu stays as an alias of the same flag, and
