@@ -438,6 +438,11 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   warmup instead of 2768, device peak 16.05 GiB instead of 18.59; three concurrent requests all
   completed, one after the other (3.6, 6.4, 8.5 s). The default stays: it decides how many requests
   run at once.
+- **Where the freed VRAM is not worth spending:** Qwen3.8-Flash-Next `-cs 128000 -cq 6 -mtp -ndt 2`,
+  3 alternated runs per arm (`run_mcl.sh`, medians): `-mcl 41` 15.32 GiB after load, prefill 3356,
+  decode 29.73, MTP 42.9 t/s; `-mcl 40` 16.20 GiB, 3406, 30.03, 42.4; `-mcl 39` 17.07 GiB, 3441
+  (+2.5%), 30.32 (+2.0%), 43.6 (+1.5%). Each layer moved back to the GPU costs ~0.88 GiB for ~1%,
+  so `-mcl 41` stays the served setting.
 - **Status:** active.
 
 ## Documentation and process
