@@ -48,6 +48,17 @@ cpu_unload. The worker process itself lives in model/moe_cpu_host.py.
 """
 
 
+def register_split_module(infer_params, module):
+    """Add a split module to the config's dynamic-placement registry. Its first entry drives the per-step hooks
+    (_split_swap_tick), so a draft component sharing the config (an MTP head: loads first, drafts N times) goes last"""
+    reg = getattr(infer_params, "moe_cpu_swap_modules", None)
+    if reg is None:
+        reg = []
+        infer_params.moe_cpu_swap_modules = reg
+    reg.append(module)
+    reg.sort(key = lambda m: getattr(m, "cpu_component", "text") != "text")
+
+
 @torch.inference_mode()
 def run_pending_swap_sweeps(infer_params):
     """Run any pending dynamic-placement sweep (see BlockSparseMLP._split_swap_tick). Called
@@ -193,12 +204,7 @@ class BlockSparseMLP_CPU:
             self._split_hist = torch.zeros(self.num_experts, dtype = torch.float, device = dev)
             self._split_selcpu_t = None
             self._swap_tick_count = 0
-            ip2 = self.config.infer_params
-            reg = getattr(ip2, "moe_cpu_swap_modules", None)
-            if reg is None:
-                reg = []
-                ip2.moe_cpu_swap_modules = reg
-            reg.append(self)
+            register_split_module(self.config.infer_params, self)
 
     def cpu_unload(self):
         if self.cpu_split_first is not None:
