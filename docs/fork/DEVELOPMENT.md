@@ -21,6 +21,11 @@ ones. Then rebuild `develop` from merges.
 **Commit subjects.** Use `component: summary` in English, as upstream does. The body says why,
 with the measurement or the reproducer.
 
+**AI co-authors.** A commit written with an AI assistant ends with that assistant's
+`Co-Authored-By:` trailer, as any co-author's would. A turboderp cherry-pick keeps upstream's
+message as it is, trailers included. This reverses, on 2026-11-06, the rule that dropped such
+trailers (L-024); commits made under the old rule are not rewritten.
+
 **Remotes.** `origin` is `Pablo-Aguiar/rocm_exl3`. `upstream` (CarouselAether) and `turboderp`
 are fetch-only: their push URLs are set to `DISABLED`. Fetch all three with
 `git fetch --multiple turboderp upstream origin`. A plain `git fetch a b c` treats `b` and `c`

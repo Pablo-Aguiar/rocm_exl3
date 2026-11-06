@@ -281,7 +281,7 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
     upstream's `max_draft_tokens`) and `1407bceb` (no LFM2-VL). `350debfa`'s `routing_gemm.cu`
     change is carried into the generated `rocm/routing_gemm_rdna.hip` by `gen_det_siblings.py`.
   - Two upstream messages carried AI co-author trailers (`a6183fc7`, `dc832daf`); they were
-    dropped and each message says so.
+    dropped and each message says so (the rule then; since 2026-11-06 picks keep them).
   - The other 47 commits are classified in
     [UPSTREAM_BACKPORTS.md](../../rocm_patches/UPSTREAM_BACKPORTS.md) "After v1.6.3": feature and
     performance work for F7.9, a scheduling behaviour change for F8.7, multi-device fixes,
@@ -509,7 +509,8 @@ notes).
     for all 250, `main` and the upstream tags unchanged (their GitHub signatures stay valid). Fork
     commit hashes cited in these records were remapped in the same step (233 citations). A
     second, message-only pass removed what the metadata still carried: the AI co-author trailer
-    on one commit (the project does not credit AI tools in commits) and the workstation paths in
+    on one commit (the rule then was not to credit AI tools in commits; reversed on 2026-11-06, see
+    `docs/fork/DEVELOPMENT.md` "AI co-authors") and the workstation paths in
     two commit messages. 101 commits changed hash again and 57 citations followed. Files in older
     commits keep the paths they had; rewriting their trees was not worth it for paths that are
     not secrets.
