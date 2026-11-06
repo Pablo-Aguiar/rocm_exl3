@@ -295,8 +295,8 @@ Every flag has a short and a long form; the short form is shown. Run `server.py 
 | `-tp_attn N`, `-tp_mlp N`, `-tp_moe N`, `-tp_linear N`, `-tp_linear_attn N` | (TP) cap the parallelism of that layer class |
 | `-tp_moe_ts` | (TP) tensor-split MoE layers instead of expert parallelism |
 | `-swa_full` | use a full cache for sliding-window layers instead of recurrent mode with snapshots |
-| `-ambs N` | max batch size to account for when autosplitting, default 4 |
-| `-chunk_size N` | max prefill chunk size |
+| `-ambs N` | max batch size to account for when autosplitting, default 4. On recurrent models (Qwen3.5/3.8 GDN) it is also the number of recurrent-state slots, i.e. how many requests run at once: Qwen3.8-27B with `-mtp -ndt 3` keeps 2.5 GiB more VRAM free at `-ambs 1` than at 4, and further requests wait their turn |
+| `-chunk_size N` | load-time chunk size (measuring forward and warmup); the server follows `-pcs` unless it is given |
 | `-lv` | verbose loading |
 | `-asnf` | skip the forward pass during autosplit (debug) |
 | `-layer_map SPEC` | RYS layer map, e.g. `0..15,11..31` repeats layers 11-15 once |

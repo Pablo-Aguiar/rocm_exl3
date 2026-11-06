@@ -415,6 +415,31 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   cases, GPU) fails on the old key; `test_triton_paged_hdpad.py` and `test_triton_paged_overflow.py`
   61 passed.
 
+### L-033 Server: load-time chunk size follows `-pcs` (VRAM)
+- **Problem:** the server left model_init's `-chunk_size` at its 4096 default and only raised it to
+  `-pcs`. The load's autosplit measuring forward and `Model.warmup`'s longest pass run at that size,
+  and their transient peak stays reserved in torch's pool for the server's lifetime, while the
+  Generator never runs a forward longer than `-pcs` (1024 in the served configurations).
+- **Root cause:** **Proven** by a VRAM census (maintainer notes, `rocm_exl3-work-2026-11-06/vram`):
+  after the load, 1.25-1.31 GiB of torch's pool was reserved but unallocated on both served models,
+  and the load's peak (`max_memory_allocated`) sat 0.65-0.70 GiB above the steady state;
+  `-chunk_size 1024` removed most of it.
+- **Solution:** without `-chunk_size` the server uses `-pcs` (`load_chunk_size`); an explicit value
+  below `-pcs` is still raised to it.
+- **Commits:** `bd6a52af` (`fix/server-load-chunk-size`, based on `develop`).
+- **Validation:** **Validated** on the real server with the served flags (`server_vram.sh`, one
+  69k-token request each), old behaviour forced with `-chunk_size 4096`:
+  Qwen3.8-27B (`-vision -cs 128000 -cq 6 -pcs 1024 -mtp -ndt 3 -dds`) free after warmup 1894 to
+  2768 MiB, device peak in the request 19.19 to 18.59 GiB; Qwen3.8-Flash-Next (`... -mcl 41 -mtp
+  -ndt 2`) 2465 to 3205 MiB, 18.28 to 17.55 GiB. Flash-Next census at 100k tokens: prefill 478
+  vs 480 t/s, decode 39.4 vs 38.7 t/s (one run each). `test_load_chunk_size.py` (3 cases).
+- **Related, a setting, not a change:** `-ambs` (server default 4) is also the recurrent-state
+  slot count of the cache. Qwen3.8-27B with the flags above at `-ambs 1`: 5280 MiB free after
+  warmup instead of 2768, device peak 16.05 GiB instead of 18.59; three concurrent requests all
+  completed, one after the other (3.6, 6.4, 8.5 s). The default stays: it decides how many requests
+  run at once.
+- **Status:** active.
+
 ## Documentation and process
 
 ### L-015 Contributor documentation and local paths

@@ -68,7 +68,7 @@ Server flags:
 | `-ctk` | default chat-template kwargs as JSON, e.g. `'{"enable_thinking": false}'` |
 | `-rf` | default `reasoning_format` for chat completions: `none` (default, `<think>` stays in the content) or `auto` (returned as `reasoning_content`); requests override it |
 | `-lw` / `-lmr` | loop-detection stop: `-lw N` with N > 0 turns it on (off by default); it fires after 1024 tokens of exact repetition (8192 of near repetition); `-lmr` is ignored |
-| `-pcs N` | prefill chunk size (Generator `max_chunk_size`, default 2048) |
+| `-pcs N` | prefill chunk size (Generator `max_chunk_size`, default 2048); without `-chunk_size`, the load-time warmup runs at it too, which keeps 0.7-0.9 GiB less VRAM reserved than model_init's 4096 |
 | `-nwu` (alias of model_init's `-nw`) | skip the startup warmups (v1.5.3 `model.warmup()` and the server's two-job Generator warmup) |
 | `-ngl` | n-gram table (PLE models, e.g. Qwen3.8-Flash-Next) in RAM like `-ngr`, **and locked** there (`mlock`): never swapped out or reclaimed |
 | `-vision` | load the model's vision encoder and accept images in chat messages (see below) |
