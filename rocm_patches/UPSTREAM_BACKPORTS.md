@@ -12,9 +12,10 @@ were left out. It was triaged on 2026-10-10 against CarouselAether `main` at `52
 |---|---|---|
 | `v1.5.3..151539c` (v1.6.0) | 2026-10-10 | Applied / Not applied below |
 | `151539c..a3bfbfd0` (v1.6.3) | 2026-10-17 | "After v1.6.0" near the end of this file |
-| `a3bfbfd0..cdc785db` (v1.6.5) | 2026-10-27 | "After v1.6.3" at the end of this file |
+| `a3bfbfd0..cdc785db` (v1.6.5) | 2026-10-27 | "After v1.6.3" near the end of this file |
+| `cdc785db..bd1f5191` (v1.6.6) | 2026-11-06 | "After v1.6.5" at the end of this file |
 
-The next triage starts at `cdc785db`. Its procedure is in `docs/fork/DEVELOPMENT.md`.
+The next triage starts at `bd1f5191`. Its procedure is in `docs/fork/DEVELOPMENT.md`.
 
 The upstream remote is fetch-only:
 
@@ -431,3 +432,66 @@ range). Applied ones are listed in "Applied on 2026-10-27 (v1.6.4 and v1.6.5)". 
 |---|---|
 | Architectures not in this tree | `a25723e3`, `92a96eb9` (LFM2.5-VL); `bab54533`, `d66b363f`, `56663604`, `7b92e459`, `b00efcd6`, `f8166e1d`, `dfc0802e` (Nemotron 3.5 Bolt, Omni, Super-VL); `e7af3420` (Gemma4 assistant, new shared-KV kernels) |
 | CI, tests only, eval, docs and bumps | `d902b61d`, `71207219`, `1a94d7a7`, `4b1af9d4`, `935d4e99`, `da68d57d`, `cdc785db` |
+
+## After v1.6.5: `cdc785db..bd1f5191` (v1.6.6), triaged 2026-11-06
+
+The range holds 57 non-merge commits. 26 of them belong to PR 449 (DeepSeek-V4.1), which reached
+`master` through `ce26f33b`, a merge with `-s ours` whose tree is the first parent's: none of their
+content is on `master`. Turboderp ported V4.1 separately in `a720b3aa`. "Clean" or "conflicts" is
+`git cherry-pick --no-commit` onto `develop` `c8bbb701`. Nothing in this range has been applied yet.
+
+### Apply candidates
+
+| upstream | change | notes |
+|---|---|---|
+| `9f888055` | BlockSparseMLP: no implicit sync for row counts up to 256 | clean, Python only. A performance change on the GPU MoE path every served MoE model takes, so it gets an ADR-011 A/B before it goes in (PLAN F7). |
+| `8e96f7a2` | `convert.py`: `malloc_trim()` after every expert block | clean. Conversion only. |
+| `a90ce4a5` | `chat.py`: double `<think>` in the DS4 template | clean. `examples/` only. |
+| `07eff46a`, `76f54161` | `model_diff` per-layer error with `--keep_b`; `sc_trace` against an API server (new `eval/api_source.py`) | clean. Tooling only. |
+
+### Needs adaptation
+
+| upstream | change | why |
+|---|---|---|
+| `394e4d8b` (#573) | CPU-MoE: promote-on-miss once per step from the main model | conflicts: this tree has no `_PromoteState` (promote-on-miss arrived upstream after the commits F7.4 took). Its root cause is here too: the first module in `moe_cpu_swap_modules` drives `_split_swap_tick`, and the registry is not ordered by component, so an MTP head with a dynamic split layer that registers first counts draft forwards instead of decode steps. Here that only moves the sweep cadence (the sweep waits for the generator's drained hook), so the fix would be the registry ordering alone (`register_split_module`'s sort on `cpu_component`). Only with `-mcs` and `-mtp` together (PLAN F7.4). |
+
+### Behaviour changes: decide before applying (PLAN F8.7)
+
+| upstream | change |
+|---|---|
+| `805caee9` + `a0932069` | new loop detector (`generator/loop_detect.py` rewritten, primed with the prompt, kept across requeues) and its test. Clean. `stop_on_loop` becomes `bool \| dict`, and the legacy `(window_size, min_reps)` tuple is treated as `True`: `exl3_server`'s `--loop_window` / `--loop_min_reps` and `chat.py`'s flags would stop meaning anything. Taking it needs the server to map its flags to `LoopDetector` arguments or drop them. |
+
+### Not applied: follow-ups of commits not taken
+
+| upstream | follows |
+|---|---|
+| `16c695e5` | `288d0434` (batched speculative readback, tried and not adopted on 2026-10-27); conflicts |
+| `ccc4c21f`, `1119e3f9` | `0625bce2` (see Conversion below): `1119e3f9` brings back the out-of-place `preapply_had_*` beside in-place `preapply_had_*_` variants (`0625bce2` had made every caller in place) and moves `refit_scales`' `b_` after the output-scale step it had been computed before; `ccc4c21f` fixes a `reconstruct` caller of the renamed helpers. Never take `0625bce2` without both. |
+
+### Not applied: no effect on the reference hardware
+
+| upstream | change | why |
+|---|---|---|
+| `f0dfd2ac` + `ee1bfb46` | CPU-MoE: AVX2 fractional kernels (1.5/2.5/3.5 bpw), opt-in fractional halfword-plane packing (`EXL3_MOE_CPU_FRACTIONAL_SWIZZLE`) and its GPU inverse in `moe_unswizzle.cu` | only the `avx2` tier changes; the i9-9980XE runs the AVX-512 tiers, whose layout policy the commit leaves alone. Conflicts in `moe_cpu_host.py` and in upstream's `tests/<subsystem>/` files. Worth a port for CPUs without AVX-512 (PLAN F7.4). |
+| `37f0e547` (#576) | CPU-MoE: page-lock a pinned arena chunk only after the worker has filled it | the corruption is Windows-only (the WDDM driver's per-page registration probe rewrites each page's first byte). Conflicts: this tree predates the pinned-budget fallback (`arena_registered`) it builds on. |
+
+### Conversion: evaluate separately
+
+| upstream | change | notes |
+|---|---|---|
+| `0625bce2` + `1119e3f9` + `ccc4c21f` | in-place, row-chunked Hadamard pre-apply and a `refit_scales` that recomputes `H W` per chunk instead of keeping it (lower peak memory) | conflicts in `quantize.py`. Take the three together. |
+| `ca45ec6f`, `256287f3`, `aaa9537b`, `65e039cb` | affinity-weighted Hessians for block-sparse experts (`--moe_affinity_eps`), capture-only fast path when every expert is active | conflicts in `convert_model.py` and `block_sparse_mlp.py` |
+| `b658e643` | FP4/FP8 source weights kept quantized during the capture pass (new `dequant_blocks.cu`, compiled as-is), no swap on unified memory | needs the affinity series; conflicts |
+
+### Not applicable
+
+| reason | upstream commits |
+|---|---|
+| PR 449, merged with `-s ours` (no content on `master`) | `7d6cd18f`, `d23b3139`, `35da16eb`, `c72580b4`, `c37880f9`, `590a4735`, `728cbd08`, `a0082a03`, `29d8be67`, `e4ef5aa5`, `1cae181a`, `ce26903f`, `9afc0dd9`, `e4cf5413`, `945c6d01`, `1d548b9d`, `10ace0b9`, `8d1a0244`, `86236d5d`, `39028589`, `c934e352`, `eda9ec70`, `64e1ca42`, `8ca1dba5`, `735438b0`, `d45e8961` |
+| Architectures not in this tree | `a720b3aa`, `baad2d81`, `a8acd22c`, `5eae3d35` (DeepSeek-V4.1; they also refactor shared DSv4, `ple`, `hyperconnections` and `hc_mix.cu` code, which on ROCm is `rocm/hc_mix_rdna.hip`); `9d155a75`, `c38542d8` (LFM3, LFM3-VL); `07015a36` (Gemma4 assistant autosplit) |
+| Disk cache tier (`generator/disk_cache.py`) not in this tree | `38a12522`, `2d3b72cd` |
+| Eval and bumps | `775ca254` (qbench; conflicts), `bd1f5191` |
+
+Seen on `turboderp/dev` past `bd1f5191`, for the next triage: `89c35cea` (Triton paged attention:
+shared-memory overrun on chunked prompts) touches `attention_fn/triton_paged.py`, which this tree
+runs.
