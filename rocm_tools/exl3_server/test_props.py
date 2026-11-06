@@ -6,6 +6,7 @@ failed; otherwise it is null. A failure of the status call itself is reported, n
 endpoint runs against a stub state; the model is never loaded."""
 
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,14 +14,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fastapi.testclient import TestClient
 import server as S
 
-S.state.model_name = "teste"
-S.state.args = SimpleNamespace(model_dir = "/modelo", autosplit_max_batch_size = 4, ngram_ram = False)
 client = TestClient(S.app)
+
+
+@contextmanager
+def stub_state():
+    """The stub state for one test, put back afterwards: server.state is shared by every test module of a
+    single pytest run, and a stub installed at import would replace the one test_dry.py installs at its own"""
+    saved = S.state.model_name, S.state.args
+    S.state.model_name = "teste"
+    S.state.args = SimpleNamespace(model_dir = "/modelo", autosplit_max_batch_size = 4, ngram_ram = False)
+    try:
+        yield
+    finally:
+        S.state.model_name, S.state.args = saved
 
 
 def test_props_has_rocm_patches():
     from exllamav3 import rocm_py
-    p = client.get("/props").json()
+    with stub_state():
+        p = client.get("/props").json()
     assert "rocm_patches" in p
     if rocm_py.is_rocm() and hasattr(rocm_py, "status"):
         rp = p["rocm_patches"]
@@ -39,7 +52,8 @@ def test_status_failure_is_reported():
         raise RuntimeError("estado indisponível")
     rocm_py.status = broken
     try:
-        assert client.get("/props").json()["rocm_patches"] == {"error": "RuntimeError: estado indisponível"}
+        with stub_state():
+            assert client.get("/props").json()["rocm_patches"] == {"error": "RuntimeError: estado indisponível"}
     finally:
         rocm_py.status = orig
 
