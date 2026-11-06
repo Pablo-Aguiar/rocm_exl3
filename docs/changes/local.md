@@ -368,6 +368,37 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   default`. `b0d0d368` / `2ece09d1` (fair prefill/decode scheduling): changes concurrent latency,
   left for a server that serves several users.
 
+### L-030 turboderp v1.6.6 fixes; split-registry order (turboderp `394e4d8b`, #573; PLAN F1.8)
+- **Problem:** with `--moe_cpu_split` and `--mtp` the MTP head, which shares the main model's config
+  and loads first, put its split layer first in `infer_params.moe_cpu_swap_modules`. The first entry
+  counts the steps of the dynamic-placement sweep, so the sweep counted the head's draft forwards (N
+  per step, none in the verify forward) instead of decode steps.
+- **Solution:** the registry half of `394e4d8b`: `register_split_module` keeps "text" modules first,
+  in load order (`fix/cpu-moe-split-registry-order`). The rest of that commit reworks promote-on-miss,
+  which this tree lacks. Alongside, four clean picks on `fix/turboderp-backports-v166`: `8e96f7a2`
+  (`malloc_trim()` per expert block in conversion), `a90ce4a5` (DS4 chat template), `07eff46a` and
+  `76f54161` (tooling). The rest of `cdc785db..bd1f5191` is classified in `UPSTREAM_BACKPORTS.md`.
+- **Commits:** `5f162cce`; `e53d6700`, `216f401c`, `27db3348`, `3eec552f`.
+- **Validation:** **Validated**: `tests/test_split_registry_order_.py` (3 cases; the old code has no
+  such function, so they cannot run there), CPU MoE modules of tier 3 green. Not run live with
+  `-mcs -mtp` on a model.
+
+### L-031 Loop detector replaced (turboderp `805caee9`; PLAN F8.7)
+- **Problem:** upstream rewrote loop detection: no fixed window, primed with the prompt so that
+  transcribing distinct prompt items is not a loop, kept across requeues; `stop_on_loop` takes a
+  bool or a dict and treats the old `(window_size, min_reps)` tuple as `True`. Taken alone, the
+  server's `-lw N -lmr M` would have kept parsing while N and M stopped meaning anything.
+- **Solution:** `805caee9` + `a0932069` (its test) on `fix/turboderp-loop-detect`; `exl3_server`
+  now passes a bool (`-lw` above 0 turns it on, `-lmr` is ignored), with the help text and both
+  READMEs saying what the detector waits for. Off by default in the server, as before. `chat.py`
+  takes upstream's change: always on, `-lw`/`-lmr` gone.
+- **Commits:** `41db23e8`, `69779c99`, `53037f91`.
+- **Validation:** **Validated**: upstream's test 8/8; on Qwen3.8-27B a greedy raw-completion loop ended
+  with `loop_detected` at 1030 new tokens and ran to the 2000-token cap with the detector off; a
+  60-line numbered list and a 480-token story finished on their stop token with it on. Behaviour
+  change: the detector fires much later than a 300-token window (1024 tokens of exact repetition,
+  8192 tokens and 8 copies of near repetition).
+
 ## Documentation and process
 
 ### L-015 Contributor documentation and local paths

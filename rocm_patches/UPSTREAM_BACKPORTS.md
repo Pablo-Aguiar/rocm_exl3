@@ -214,6 +214,33 @@ On branch `fix/turboderp-sampling-conventions`, based on `fix/turboderp-backport
 `3ef546ea` (YaRN) and the fair scheduling commits stay in the F8.7 table: the served models do not use
 YaRN, and the scheduling change trades concurrent latency.
 
+## Applied on 2026-11-06 (v1.6.6)
+
+Three branches, each based where the files it touches were last changed. Validated on
+`integration/2026-11-06` (TESTING "Results of 2026-11-06").
+
+On `fix/turboderp-backports-v166`, based on `fix/turboderp-sampling-conventions`, each a clean
+`git cherry-pick -x`:
+
+| upstream | change | notes |
+|---|---|---|
+| `8e96f7a2` | `convert.py`: `malloc_trim()` after every expert block | conversion only |
+| `a90ce4a5` | `chat.py`: no double `<think>` in the DS4 template | `examples/` only |
+| `07eff46a` | `model_diff`: per-layer error with `--keep_b` | tooling |
+| `76f54161` | `sc_trace`: calibration traces from an API server (new `eval/api_source.py`) | tooling |
+
+On `fix/turboderp-loop-detect`, based on `perf/cpu-moe-paired-avx` (PLAN F8.7, L-031):
+
+| upstream | change | notes |
+|---|---|---|
+| `805caee9` + `a0932069` | the new loop detector, with its test (`tests/generator/test_loop_detect.py`, 8 cases, no GPU) | clean. `stop_on_loop` is `bool \| dict`; the legacy tuple means `True`. `exl3_server` follows in a fork commit: `-lw N` (N > 0) switches the detector on, `-lmr` is accepted and ignored. Off by default, as before. |
+
+On `fix/cpu-moe-split-registry-order`, based on `perf/cpu-moe-paired-avx` (L-030):
+
+| upstream | change | notes |
+|---|---|---|
+| `394e4d8b` (#573), registry half | `register_split_module`: main-model split layers lead `moe_cpu_swap_modules` | partial: the `_PromoteState` rework, the atexit profile save and upstream's test are left out (this tree has neither promote-on-miss nor `save_expert_stats`). Fork test `tests/test_split_registry_order_.py`. |
+
 ## Tried on 2026-10-27, not adopted
 
 | upstream | change | result |
@@ -438,18 +465,21 @@ range). Applied ones are listed in "Applied on 2026-10-27 (v1.6.4 and v1.6.5)". 
 The range holds 57 non-merge commits. 26 of them belong to PR 449 (DeepSeek-V4.1), which reached
 `master` through `ce26f33b`, a merge with `-s ours` whose tree is the first parent's: none of their
 content is on `master`. Turboderp ported V4.1 separately in `a720b3aa`. "Clean" or "conflicts" is
-`git cherry-pick --no-commit` onto `develop` `c8bbb701`. Nothing in this range has been applied yet.
+`git cherry-pick --no-commit` onto `develop` `c8bbb701`. Applied ones are listed in "Applied on 2026-11-06
+(v1.6.6)".
 
-### Apply candidates
+### Applied
 
-| upstream | change | notes |
+`8e96f7a2`, `a90ce4a5`, `07eff46a`, `76f54161` (clean), `805caee9` + `a0932069` (behaviour change, below),
+and the registry half of `394e4d8b` (below).
+
+### Evaluated, not adopted
+
+| upstream | change | why |
 |---|---|---|
-| `9f888055` | BlockSparseMLP: no implicit sync for row counts up to 256 | clean, Python only. A performance change on the GPU MoE path every served MoE model takes, so it gets an ADR-011 A/B before it goes in (PLAN F7). |
-| `8e96f7a2` | `convert.py`: `malloc_trim()` after every expert block | clean. Conversion only. |
-| `a90ce4a5` | `chat.py`: double `<think>` in the DS4 template | clean. `examples/` only. |
-| `07eff46a`, `76f54161` | `model_diff` per-layer error with `--keep_b`; `sc_trace` against an API server (new `eval/api_source.py`) | clean. Tooling only. |
+| `9f888055` | BlockSparseMLP: the expert counts by `scatter_add_` instead of `torch.bincount` (which syncs to size its output), and the all-fused path up to `fused_rows` tokens instead of `fused_rows` assignments | clean, Python only, but it changes nothing the served models run: that code is the path for batches above `MAX_BSZN` (8) rows, so single-user decode and the MTP verify (bsz 1 and 3) go through `run_bszN` and never reach it, and a 1024-token prefill chunk still reads the counts back. The gain is for concurrent batches of 9-256 rows. It also brings a hazard: a second planning-and-`run_fused` block runs whenever `scratch` is `None`, which with `EXL3_MOE_FUSED_DET=0` adds the fused experts' contribution to the output twice (read from the code, not run; with the default, `scratch` exists whenever fused work does). Still the same on `turboderp/dev` (2026-11-04). Not timed: coverage (C-007) showed the target path is not reached. Revisit with concurrent serving, without that block. |
 
-### Needs adaptation
+### Needs adaptation (done: registry half applied)
 
 | upstream | change | why |
 |---|---|---|
@@ -459,7 +489,7 @@ content is on `master`. Turboderp ported V4.1 separately in `a720b3aa`. "Clean" 
 
 | upstream | change |
 |---|---|
-| `805caee9` + `a0932069` | new loop detector (`generator/loop_detect.py` rewritten, primed with the prompt, kept across requeues) and its test. Clean. `stop_on_loop` becomes `bool \| dict`, and the legacy `(window_size, min_reps)` tuple is treated as `True`: `exl3_server`'s `--loop_window` / `--loop_min_reps` and `chat.py`'s flags would stop meaning anything. Taking it needs the server to map its flags to `LoopDetector` arguments or drop them. |
+| `805caee9` + `a0932069` (**adopted** 2026-11-06, L-031) | new loop detector (`generator/loop_detect.py` rewritten, primed with the prompt, kept across requeues) and its test. Clean. `stop_on_loop` becomes `bool \| dict`, and the legacy `(window_size, min_reps)` tuple is treated as `True`: `exl3_server`'s `--loop_window` / `--loop_min_reps` and `chat.py`'s flags would stop meaning anything. Taking it needs the server to map its flags to `LoopDetector` arguments or drop them. |
 
 ### Not applied: follow-ups of commits not taken
 
