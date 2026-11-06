@@ -448,7 +448,8 @@ def make_job(req: SamplingFields, ids: torch.Tensor, max_new: int,
         seed = req.seed,
         banned_strings = req.banned_strings or [],
         decode_special_tokens = req.decode_special_tokens,
-        stop_on_loop = (a.loop_window, a.loop_min_reps) if a.loop_window else None,
+        # The detector (turboderp 805caee9) has no fixed window: -lw only switches it on
+        stop_on_loop = a.loop_window > 0,
         identifier = identifier,
     )
 
@@ -1743,8 +1744,8 @@ if __name__ == "__main__":
     parser.add_argument("-maxr", "--max_response_tokens", type = int, default = None, help = "Server-side cap on tokens per response, default: fill remaining context")
     parser.add_argument("-rf", "--reasoning_format", type = str, default = "none", help = "Default reasoning_format for chat completions: \"none\" (default) leaves <think> blocks in the content, \"auto\"/\"deepseek\" return them as reasoning_content. Requests may override it, as the llama.cpp WebUI does")
     parser.add_argument("-ctk", "--chat_template_kwargs", type = str, default = None, help = "Default kwargs for the chat template as JSON, e.g. '{\"enable_thinking\": false}'")
-    parser.add_argument("-lw", "--loop_window", type = int, default = 0, help = "Loop detection window in tokens, 0 to disable (default)")
-    parser.add_argument("-lmr", "--loop_min_reps", type = int, default = 3, help = "Min. reps for loop detection, default = 3")
+    parser.add_argument("-lw", "--loop_window", type = int, default = 0, help = "Loop detection: any value > 0 enables it, 0 disables it (default). The detector has no fixed window: it stops a response after 1024 tokens of exact repetition, or 8192 tokens and 8 copies of near repetition")
+    parser.add_argument("-lmr", "--loop_min_reps", type = int, default = 3, help = "Ignored, kept so existing command lines still parse (the loop detector sets its own thresholds)")
     parser.add_argument("-xtcp", "--xtc_probability", type = float, default = 0.0, help = "XTC probability, 0 to disable (default)")
     parser.add_argument("-xtct", "--xtc_threshold", type = float, default = 0.1, help = "XTC threshold, default = 0.1")
     parser.add_argument("-drym", "--dry_multiplier", type = float, default = 0.0, help = "DRY multiplier, 0 to disable (default)")
