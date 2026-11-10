@@ -20,7 +20,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from harmony import looks_like_harmony, parse_history
+from harmony import GLIMMER, HARMONY, parse_history
 from reasoning import split_reasoning
 
 # Keys copied verbatim from the request message to the template message
@@ -108,6 +108,8 @@ def template_message(m: dict, images: list[bytes], chat_format: str = "plain") -
         msg["content"] = text_of(msg["content"])
         if chat_format == "harmony":
             _harmony_assistant(m, msg)
+        elif chat_format == "glimmer":
+            _glimmer_assistant(m, msg)
         else:
             reasoning = m.get("reasoning_content")
             if not isinstance(reasoning, str):
@@ -124,6 +126,11 @@ def template_message(m: dict, images: list[bytes], chat_format: str = "plain") -
             # message before the call. Keep both texts, the preamble after the reasoning
             msg["thinking"] = msg["thinking"] + "\n\n" + msg["content"]
             msg["content"] = ""
+        elif chat_format == "glimmer" and msg["content"]:
+            # The Muse-Glimmer template renders only the reasoning and the calls of a call message:
+            # keep the text that came with the calls in the reasoning
+            msg["reasoning_content"] = "\n\n".join(x for x in (msg.get("reasoning_content"), msg["content"]) if x)
+            msg["content"] = ""
     return msg
 
 
@@ -137,10 +144,10 @@ def _harmony_assistant(m: dict, msg: dict):
     if not isinstance(thinking, str):
         thinking = m.get("thinking") if isinstance(m.get("thinking"), str) else None
     content = msg["content"]
-    if looks_like_harmony(content):
+    if HARMONY.looks_like(content):
         parsed_thinking, content = parse_history(content)
         thinking = thinking or parsed_thinking
-    if thinking and looks_like_harmony(thinking):
+    if thinking and HARMONY.looks_like(thinking):
         # Reasoning stored with markup (the template refuses channel tags in "thinking" too)
         t, c = parse_history(thinking)
         thinking = "\n\n".join(x for x in (t, c) if x)
@@ -172,6 +179,26 @@ def template_tool_calls(calls: Any) -> list[dict]:
         fn["arguments"] = args
         out.append({**call, "function": fn})
     return out
+
+
+def _glimmer_assistant(m: dict, msg: dict):
+    """Assistant history for the Muse-Glimmer template: reasoning stays in reasoning_content (the
+    field it reads); content still holding raw Glimmer output (" to=self<|message|>...<|eom|>...")
+    is split into reasoning and answer, since the template would put that markup into the prompt as
+    real control tokens. No </think> splitting."""
+    reasoning = m.get("reasoning_content")
+    if not isinstance(reasoning, str):
+        reasoning = None
+    content = msg["content"]
+    if GLIMMER.looks_like(content):
+        parsed, content = parse_history(content, GLIMMER)
+        reasoning = reasoning or parsed
+    if reasoning and GLIMMER.looks_like(reasoning):
+        r, c = parse_history(reasoning, GLIMMER)
+        reasoning = "\n\n".join(x for x in (r, c) if x)
+    msg["content"] = content
+    if reasoning:
+        msg["reasoning_content"] = reasoning
 
 
 def normalize_messages(raw: list[dict], chat_format: str = "plain") -> tuple[list[dict], list[bytes]]:

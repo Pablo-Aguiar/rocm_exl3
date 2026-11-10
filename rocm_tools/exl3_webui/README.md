@@ -87,10 +87,10 @@ o encerra e o modelo passa à resposta. Cada resposta mostra tokens, tempo e t/s
 Settings → Developer permite desligar o parsing (saída bruta com `<think>`) ou
 excluir o raciocínio do contexto. Isso requer o `server.py` deste repositório; o
 Qwen Code e outros clientes que não pedem `reasoning_format` recebem a saída de antes.
-No gpt-oss (formato Harmony), o canal analysis aparece como **Reasoning** e a resposta
-como mensagem, também para clientes que não pedem `reasoning_format`; o menu de esforço
-funciona pelo orçamento de tokens (o Off manda `enable_thinking`, que o template do
-gpt-oss ignora).
+No gpt-oss (formato Harmony) e no Muse-Glimmer, o raciocínio aparece como **Reasoning** e a
+resposta como mensagem, também para clientes que não pedem `reasoning_format`; o menu de
+esforço funciona pelo orçamento de tokens (o Off manda `enable_thinking`, que os templates
+desses modelos ignoram).
 
 Ferramentas funcionam como no llama.cpp: a UI envia as ferramentas habilitadas,
 o EXL3 devolve as chamadas do modelo em `tool_calls` e a UI as executa e continua

@@ -427,6 +427,23 @@ changed after 2026-10-27), the server started **without** `PYTHONPATH`, WebUI on
 | `exl3_webui/tests/real-browser.mjs` (headless Chromium, the real WebUI build, gpt-oss) | PASS. Turn 1: answer, reasoning in its collapsible block, no markup. Turn 2: history resent with `reasoning_content`, HTTP 200, correct answer. Browser tool `get_datetime`: permission prompt, result sent back, answer. No page errors. Decode 22.5 t/s, prefill 159-164 t/s on turns 2-3 (prefix reused) |
 | `exl3_webui/tests/real-smoke.mjs` | PASS: two turns, SSE, cancellation |
 
+## Muse-Glimmer and injection tracking, 2026-11-10 (L-037)
+
+Branch `feat/server-glimmer`, the tree first on `PYTHONPATH`. Plan of record:
+[../plans/glimmer-and-injection.md](../plans/glimmer-and-injection.md). Scripts and logs: maintainer
+notes, `rocm_exl3-work-2026-11-10/harmony`.
+
+| Run | Result |
+|---|---|
+| `test_harmony.py` (CI) | 34/34 (the 30 L-036 cases unchanged; tracked injection in the answer: no break; normal case; untracked fallback; history starting with a recipient) |
+| `test_glimmer.py` (CI) | 18/18: every token-boundary chunking; schema-typed ATEM values; two invokes; namespaced recipients; undeclared, unparsable and cut calls as content; raw mode; injection window; a held call closed by the model's own `<|eom|>`; cut headers; priming; history (also trimmed); detection |
+| `test_chat_output.py` (tier 1) | 17/17 (window ending inside a chunk included): the plain golden still byte-identical; Glimmer reasoning, answer and calls (stream and not), budget, `reasoning_strength`, continuation field, detection; injection window through a job that exposes the counters, on both formats |
+| `test_messages.py`, `test_glimmer_template.py` (real Muse-Glimmer template) | 22/22, 4/4 (text next to Glimmer tool calls kept in the reasoning) |
+| `harmony_live_check.py`, Muse-Glimmer-30B `-cs 16384`, greedy (oracle with its own routing and ATEM parsing, after the review) | 8/8 = token-id oracle (two tool calls ending at `<|eot|>`; the model copied a `<|message|>` control token into its reasoning, kept as text) |
+| API matrix, Muse-Glimmer | 24/24 (budget cut at 49 tokens, control at 24, tool round trip, raw and `reasoning_content` history over three turns, n=2, `<|eom|>` stop → 400); decode 42.95 t/s; again after the review fixes: 24/24, 42.72 t/s |
+| gpt-oss-120b `-mcl 26` | live check 8/8 (also with the independent oracle, after the review), API matrix 24/24, decode 22.98 t/s |
+| `gate_min.sh --tiers 1` | PASS |
+
 ## Recording results
 
 Every validation claimed in a change record or PR should come with:

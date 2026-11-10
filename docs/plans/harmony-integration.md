@@ -397,9 +397,10 @@ sequences at every chunking): no high-severity finding. Fixed:
   them.
 - **L6, L7:** README and KNOWN_ISSUES wording.
 
-Recorded, not fixed: **L1**. `inject_pending` clears on the first final header. If the model opens
-its own final answer just before the injected tokens land, the answer gets a blank-line break: the
-injected header is indistinguishable from the model's own by token id. Cosmetic. Tests added for
+Recorded, not fixed here: **L1**. `inject_pending` cleared on the first final header. If the model
+opened its own final answer just before the injected tokens landed, the answer got a blank-line
+break: the injected header is indistinguishable from the model's own by token id. Cosmetic. Fixed
+later by position tracking (L-037, [glimmer-and-injection.md](glimmer-and-injection.md)). Tests added for
 each fix (test_harmony 30, test_messages 21, test_chat_output 13, including the server's piece path).
 
 Hypotheses (§3):

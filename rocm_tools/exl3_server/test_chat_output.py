@@ -50,11 +50,18 @@ def request(**kw):
     return S.ChatCompletionRequest(**base)
 
 
-def setup(tail: str, harmony = None, rf_default = "none"):
+def use_format(ids, fmt = None):
+    """A message-structured model (control ids and format; Harmony by default), or plain (None)."""
+    import harmony as Hm
+    S.state.control_ids = ids
+    S.state.msg_format = (fmt or Hm.HARMONY) if ids is not None else None
+
+
+def setup(tail: str, harmony = None, rf_default = "none", fmt = None):
     S.state.tokenizer = FakeTokenizer(tail)
     S.state.args = SimpleNamespace(reasoning_format = rf_default)
     S.state.reasoning_default = rf_default
-    S.state.harmony = harmony
+    use_format(harmony, fmt)
 
 
 def normalize(deltas):
@@ -74,7 +81,8 @@ def replay(req, chunks, tail, eos = None, budget_at = None, control_at = None, *
     setup(tail, **st)
     job = FakeJob()
     # Prompt ids with a <|start|> where harmony_prompt_tail looks for it; the fake decode returns tail
-    out = S.ChatOutput(req, torch.tensor([[1, 200006, 2, 3]], dtype = torch.long), job)
+    start = next((i for i, t in (S.state.control_ids or {}).items() if t == "<|start|>"), 200006)
+    out = S.ChatOutput(req, torch.tensor([[1, start, 2, 3]], dtype = torch.long), job)
     deltas = []
     for k, (text, ids) in enumerate(chunks):
         if isinstance(ids, int):
@@ -228,7 +236,7 @@ def stub_load(template: str, vocab: dict, chat_format = "auto", rf = None):
     S.state.has_chat_template = True
     args = SimpleNamespace(chat_format = chat_format, reasoning_format = rf)
     S.resolve_chat_format(args)
-    return S.state.harmony, S.state.reasoning_default
+    return S.state.control_ids, S.state.reasoning_default
 
 
 GPT_OSS_TEMPLATE = "{{- '<|start|>assistant<|channel|>final<|message|>' }}"
@@ -246,10 +254,10 @@ def test_resolve_chat_format():
 
 
 def test_dry_breakers_get_control_ids():
-    S.state.harmony = CONTROL_IDS
+    use_format(CONTROL_IDS)
     out = S.harmony_breakers(torch.tensor([5, 200007], dtype = torch.long)).tolist()
     assert out == sorted(set([5] + list(CONTROL_IDS))), out
-    S.state.harmony = None
+    use_format(None)
     assert S.harmony_breakers(torch.tensor([5])).tolist() == [5]
 
 
@@ -259,7 +267,7 @@ def test_props_and_stop_strings():
     saved = S.state.args, S.state.model_name
     S.state.args = SimpleNamespace(model_dir = "/m", autosplit_max_batch_size = 4, ngram_ram = False, api_key = None)
     S.state.model_name = "m"
-    S.state.harmony, S.state.reasoning_default = CONTROL_IDS, "auto"
+    use_format(CONTROL_IDS); S.state.reasoning_default = "auto"
     S.state.tokenizer = SimpleNamespace(hf_tokenizer = SimpleNamespace(chat_template = GPT_OSS_TEMPLATE + " tool_call tools"))
     try:
         p = client.get("/props").json()
@@ -269,17 +277,17 @@ def test_props_and_stop_strings():
         assert r.status_code == 400 and "Harmony control" in r.json()["detail"], r.text
     finally:
         S.state.args, S.state.model_name = saved
-        S.state.harmony, S.state.reasoning_default = None, None
+        use_format(None); S.state.reasoning_default = None
 
 
 def test_continued_field():
-    S.state.harmony = CONTROL_IDS
+    use_format(CONTROL_IDS)
     try:
         assert S.continued_field([{"role": "assistant", "content": "", "thinking": "Plan"}]) == "thinking"
         assert S.continued_field([{"role": "assistant", "content": "Ans", "thinking": "Plan"}]) is True
         assert S.continued_field([{"role": "user", "content": "q"}]) is True
     finally:
-        S.state.harmony = None
+        use_format(None)
     assert S.continued_field([{"role": "assistant", "content": "", "thinking": "Plan"}]) is True
 
 
@@ -301,13 +309,13 @@ def test_chat_prompt_kwargs():
         assert seen.get("reasoning_effort") == "low", seen
         S.chat_prompt_ids(request())
         assert "reasoning_effort" not in seen, seen
-        S.state.harmony = CONTROL_IDS
+        use_format(CONTROL_IDS)
         msgs = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "", "reasoning_content": "Plan"}]
         S.chat_prompt_ids(request(messages = msgs, continue_final_message = True))
         assert seen.get("continue_final_message") == "thinking" and seen["messages"][-1].get("thinking") == "Plan", seen
     finally:
         S.state.tokenizer, S.state.has_chat_template, S.state.default_template_kwargs = saved
-        S.state.harmony = None
+        use_format(None)
 
 
 
@@ -334,7 +342,7 @@ def test_review_fixes_server():
     client = TestClient(S.app)
     saved = S.state.args, S.state.has_chat_template
     S.state.args = SimpleNamespace(api_key = None)
-    S.state.harmony, S.state.has_chat_template = CONTROL_IDS, False
+    use_format(CONTROL_IDS); S.state.has_chat_template = False
     try:
         r = client.post("/v1/chat/completions", json = {"messages": [{"role": "user", "content": "x"}], "stop": "<|end|>\n"})
         assert r.status_code == 400 and "Harmony control" in r.json()["detail"], r.text
@@ -342,12 +350,12 @@ def test_review_fixes_server():
         assert r.status_code == 400 and "no chat template" in r.json()["detail"], r.text      # got past the stop check
     finally:
         S.state.args, S.state.has_chat_template = saved
-        S.state.harmony = None
+        use_format(None)
     # Harmony adds <|return|>/<|call|> to the stop tokens when generation_config lacks them
     S.state.stop_token_ids = [200002]
     stub_load(GPT_OSS_TEMPLATE, IDS)
     assert S.state.stop_token_ids == [200002, 200012], S.state.stop_token_ids
-    S.state.harmony, S.state.reasoning_default, S.state.stop_token_ids = None, None, []
+    use_format(None); S.state.reasoning_default, S.state.stop_token_ids = None, []
 
 
 def test_harmony_piece_path_through_chat_output():
@@ -371,6 +379,139 @@ def test_harmony_piece_path_through_chat_output():
         S.merge_delta(acc, out.feed(r))
     S.merge_delta(acc, out.flush())
     assert acc == {"reasoning_content": "the <|end|> tok", "content": "ok"}, acc
+
+
+# -- Muse-Glimmer (L-037) -----------------------------------------------------------------------------
+
+import harmony as Hm
+GL = {"<|start|>": 200022, "<|message|>": 200023, "<|eom|>": 200007, "<|eot|>": 200008}
+GL_IDS = {v: k for k, v in GL.items()}
+
+
+def g(*parts):
+    return [(p, [GL[p]]) if p in GL else (p, 1) for p in parts]
+
+
+def test_glimmer_reasoning_answer_and_call():
+    d, _, o = replay(request(), g(" to=self", "<|message|>", "Paris.", "<|eom|>", "<|start|>", "assistant to=user",
+                                  "<|message|>", "Paris"), "<|start|>assistant", eos = "<|eot|>",
+                     harmony = GL_IDS, fmt = Hm.GLIMMER, rf_default = "auto")
+    assert merged(d) == {"reasoning_content": "Paris.", "content": "Paris"}, d
+    body = '<atem:function_calls>\n<atem:invoke name="get_weather">\n<atem:parameter name="city">Lisboa</atem:parameter>\n</atem:invoke>\n</atem:function_calls>'
+    for stream in (True, False):
+        d, _, o = replay(request(tools = TOOLS, stream = stream), g(" to=get_weather", "<|message|>", body),
+                         "<|start|>assistant", eos = "<|eot|>", harmony = GL_IDS, fmt = Hm.GLIMMER, rf_default = "auto")
+        m = merged(d)
+        assert m["tool_calls"][0]["function"]["name"] == "get_weather" and \
+            json.loads(m["tool_calls"][0]["function"]["arguments"]) == {"city": "Lisboa"}, m
+        assert o.made_tool_calls
+
+
+def test_glimmer_budget_effort_continuation_detection():
+    d, job, _ = replay(request(thinking_budget_tokens = 1), g(" to=self", "<|message|>", "a", "b"), "<|start|>assistant",
+                       eos = "<|eot|>", harmony = GL_IDS, fmt = Hm.GLIMMER, rf_default = "auto")
+    assert job.injected == [Hm.GLIMMER.budget_end], job.injected
+    use_format(GL_IDS, Hm.GLIMMER)
+    try:
+        assert S.continued_field([{"role": "assistant", "content": "", "reasoning_content": "R"}]) == "reasoning_content"
+        seen = {}
+
+        class Tok:
+            def hf_chat_template(self, messages, add_generation_prompt = True, **kw):
+                seen.update(kw)
+                return torch.tensor([[1]])
+        saved = S.state.tokenizer, S.state.has_chat_template, S.state.default_template_kwargs
+        S.state.tokenizer, S.state.has_chat_template, S.state.default_template_kwargs = Tok(), True, {}
+        try:
+            S.chat_prompt_ids(request(reasoning_effort = "low"))
+            assert seen.get("reasoning_strength") == "low" and "reasoning_effort" not in seen, seen
+        finally:
+            S.state.tokenizer, S.state.has_chat_template, S.state.default_template_kwargs = saved
+    finally:
+        use_format(None)
+    muse_template = "<|start|>assistant to=self<|message|>{{ r }}<|eom|><|start|>assistant to=user<|message|>"
+    S.state.stop_token_ids = [200001, 200008]
+    ids, rf = stub_load(muse_template, GL)
+    assert ids == GL_IDS and S.state.msg_format is Hm.GLIMMER and rf == "auto", (ids, rf)
+    assert S.chat_format() == "glimmer"
+    use_format(None); S.state.reasoning_default, S.state.stop_token_ids = None, []
+
+
+# -- exact injection tracking (L-037) -------------------------------------------------------------------
+
+class CountingJob(FakeJob):
+    """FakeJob with the Job counters the server reads: new_tokens, rq_new_tokens, forced_ids/index."""
+    def __init__(self, inject_len):
+        super().__init__()
+        self.new_tokens, self.rq_new_tokens, self.forced_ids, self.forced_index = 0, 0, None, 0
+        self.inject_len = inject_len
+
+    def constrain_output_now(self, text):
+        super().constrain_output_now(text)
+        self.forced_ids = torch.zeros((1, self.inject_len), dtype = torch.long)
+
+
+def test_tracked_injection_through_chat_output():
+    """/control while the model, a few tokens ahead of the server, already opened its answer: the
+    injected end lands inside the answer and is dropped, so the answer has no blank-line break."""
+    for fmt, ids, tail, own, inj in (
+            (Hm.HARMONY, CONTROL_IDS, START + "assistant",
+             [(END, [IDS[END]]), (START, [IDS[START]]), ("assistant", [2]), (CHANNEL, [IDS[CHANNEL]]), ("final", [3]),
+              (MESSAGE, [IDS[MESSAGE]]), ("Ans", [4])],
+             [(END, [IDS[END]]), (START, [IDS[START]]), ("assistant", [5]), (CHANNEL, [IDS[CHANNEL]]), ("final", [6]),
+              (MESSAGE, [IDS[MESSAGE]])]),
+            (Hm.GLIMMER, GL_IDS, "<|start|>assistant",
+             [("<|eom|>", [GL["<|eom|>"]]), ("<|start|>", [GL["<|start|>"]]), ("assistant to=user", [2]),
+              ("<|message|>", [GL["<|message|>"]]), ("Ans", [4])],
+             [("<|eom|>", [GL["<|eom|>"]]), ("<|start|>", [GL["<|start|>"]]), ("assistant to=user", [5]),
+              ("<|message|>", [GL["<|message|>"]])])):
+        setup(tail, harmony = ids, fmt = fmt, rf_default = "auto")
+        pieces = dict(ids)
+        pieces.update({1: "think", 2: "assistant" if fmt is Hm.HARMONY else "assistant to=user", 3: "final", 4: "Ans",
+                       5: "assistant" if fmt is Hm.HARMONY else "assistant to=user", 6: "final", 7: " more",
+                       8: "analysis" if fmt is Hm.HARMONY else " to=self"})
+        S.state.tokenizer.pieces = pieces
+        job = CountingJob(len(inj))
+        out = S.ChatOutput(request(), torch.tensor([[1, list(ids)[0], 2]]), job)
+        head = [(CHANNEL, [IDS[CHANNEL]]), ("analysis", [8]), (MESSAGE, [IDS[MESSAGE]]), ("think", [1])] if fmt is Hm.HARMONY \
+            else [(" to=self", [8]), ("<|message|>", [GL["<|message|>"]]), ("think", [1])]
+        acc = {}
+        for text, tid in head:
+            S.merge_delta(acc, out.feed({"text": text, "token_ids": torch.tensor([tid])}))
+        # The job already sampled the model's own end of reasoning and answer start (not delivered yet)
+        job.new_tokens = len(head) + len(own)
+        assert out.end_reasoning() and out.inject_window == (len(head) + len(own), len(head) + len(own) + len(inj))
+        for text, tid in own + inj + [(" more", [7])]:
+            S.merge_delta(acc, out.feed({"text": text, "token_ids": torch.tensor([tid])}))
+        S.merge_delta(acc, out.flush())
+        assert acc == {"reasoning_content": "think", "content": "Ans more"}, (fmt.name, acc)
+        assert out.inject_window is None and not out.harmony.inject_pending
+    use_format(None)
+
+
+
+def test_injection_window_ending_inside_a_chunk():
+    """The last injected token and the model's next tokens in one chunk (accepted drafts): the chunk is
+    split at the window's end, so a call that opens right after the injection streams at once."""
+    setup(START + "assistant", harmony = CONTROL_IDS, rf_default = "auto")
+    S.state.tokenizer.pieces = dict(CONTROL_IDS) | {1: "think", 8: "analysis", 5: "assistant", 6: "final", 7: "Ok",
+                                                    9: "assistant", 10: "commentary to=functions.get_weather json",
+                                                    11: '{"city": "X"}'}
+    job = CountingJob(6)
+    out = S.ChatOutput(request(tools = TOOLS), torch.tensor([[1, IDS[START], 2]]), job)
+    head = [(CHANNEL, [IDS[CHANNEL]]), ("analysis", [8]), (MESSAGE, [IDS[MESSAGE]]), ("think", [1])]
+    for text, tid in head:
+        out.feed({"text": text, "token_ids": torch.tensor([tid])})
+    job.new_tokens = len(head)
+    assert out.end_reasoning() and out.inject_window == (4, 10)
+    inj = [END, START, "assistant", CHANNEL, "final", MESSAGE]
+    inj_ids = [IDS[END], IDS[START], 5, IDS[CHANNEL], 6, IDS[MESSAGE]]
+    after = ["Ok", END, START, "assistant", CHANNEL, "commentary to=functions.get_weather json", MESSAGE]
+    after_ids = [7, IDS[END], IDS[START], 9, IDS[CHANNEL], 10, IDS[MESSAGE]]
+    d = out.feed({"text": "".join(inj + after), "token_ids": torch.tensor([inj_ids + after_ids])})
+    assert out.inject_window is None and not out.harmony.inject_pending
+    assert d.get("content") == "Ok" and d["tool_calls"][0]["function"]["name"] == "get_weather", d
+    use_format(None)
 
 if __name__ == "__main__":
     if "--record" in sys.argv:
