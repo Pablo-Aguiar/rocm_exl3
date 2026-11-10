@@ -1,6 +1,6 @@
 # Tools: inventory and portability
 
-`rocm_tools/` holds 65 entries and `bench/` holds 12. What each verification tool checks is
+`rocm_tools/` holds 70 entries and `bench/` holds 13 (2026-11-10). What each verification tool checks is
 listed once, in RDNA_NOTES "Verification tools". This page adds the tools missing from that
 table, and records what each tool **assumes about the machine**. Layer A wrote them on
 CarouselAether's gfx1151 box.

@@ -15,7 +15,7 @@
 | Windows | Not validated | OVERVIEW |
 | Greedy determinism | Split-K atomics make greedy outputs non-deterministic between runs | ADR-011 |
 | Harmony models on `exl3_server` (gpt-oss, Muse-Glimmer) | The server parses only `<think>` reasoning: Harmony channel headers and the analysis channel arrive in `content`. The answer itself is correct. `examples/chat.py` has a Harmony streamer. | TESTING 2026-11-10 |
-| CPU MoE offload (`-mcl`) | Needs mul1 codebook weights, as upstream. mcg models whose weights exceed the GPU (gemma-4-26B-A4B 6.10bpw, 20.9 GiB without vision; Step-3.7-Flash 2.52bpw, 64 GB) cannot run on 20 GiB. | TESTING 2026-11-10 |
+| CPU MoE offload (`-mcl`) | Needs mul1 codebook weights, as upstream. mcg models whose weights exceed the GPU (gemma-4-26B-A4B 6.10bpw, 20.9 GiB without vision; Step-3.7-Flash 2.52bpw, 64 GB) cannot run on 20 GiB. The CPU kernel (`cpu/moe_mul1.cpp`) relies on mul1 being affine in a byte-sum, which turns the expert GEMM into int8 dot products; mcg has no such form. Use a mul1 quant to offload, or a lower bpw that fits the GPU (gemma-4-26B-A4B at ~4 bpw is ~13.7 GiB; its cache is ~220 KiB/token at fp16). | TESTING 2026-11-10 |
 
 ## Open bugs
 
