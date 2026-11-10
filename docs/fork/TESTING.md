@@ -417,7 +417,15 @@ Scripts and logs: maintainer notes, `rocm_exl3-work-2026-11-10/harmony`.
 | Qwen3.8-27B `-cs 32768 -cq 6 -mtp -ndt 3`, new vs `develop`, alternated x2 | same answers and tool arguments, draft acceptance 215/555 both, decode 66.87 / 66.78 vs 66.80 / 66.82 t/s |
 | Laguna-S-2.1 `-cq 6 -mcl 35`, Muse-Glimmer-30B | answer; `/props` `chat_format: plain`; Muse output as before |
 
-Not run: the live WebUI in a browser (its request shape was sent by the API matrix).
+After the merge (`develop` `f90a62ed`), with the package reinstalled from it (`build_rocm10.sh`,
+1077 s; Python identical to the tree, extension sha256 unchanged at `8f10ad69…` since only Python
+changed after 2026-10-27), the server started **without** `PYTHONPATH`, WebUI on:
+
+| Run | Result |
+|---|---|
+| `gate_min.sh --tiers 1`, installed package | PASS (same counts as above) |
+| `exl3_webui/tests/real-browser.mjs` (headless Chromium, the real WebUI build, gpt-oss) | PASS. Turn 1: answer, reasoning in its collapsible block, no markup. Turn 2: history resent with `reasoning_content`, HTTP 200, correct answer. Browser tool `get_datetime`: permission prompt, result sent back, answer. No page errors. Decode 22.5 t/s, prefill 159-164 t/s on turns 2-3 (prefix reused) |
+| `exl3_webui/tests/real-smoke.mjs` | PASS: two turns, SSE, cancellation |
 
 ## Recording results
 

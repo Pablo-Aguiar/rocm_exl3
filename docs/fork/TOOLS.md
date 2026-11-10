@@ -18,7 +18,7 @@ CarouselAether's gfx1151 box.
 | `rocm_tools/moe_decode_route_check.py` | Every GPU MoE layer's decode (the ROCm mgemm route, or the dense path where it does not apply) against the dense per-expert path at bsz 1-3, on decode inputs recorded from a short greedy generation (L-035). `-m <model>` plus model_init flags (`-mcl`, `-cs`). Run it on any new MoE architecture. |
 | `rocm_tools/harmony_live_check.py` | Harmony output parsing (L-036) on a real gpt-oss model: greedy chat responses (answers, tool calls, raw history) fed to `HarmonyParser` as the server feeds it, compared with an oracle that splits the generated token ids at the control ids. `-m <model>` plus model_init flags. Run it after a library or tokenizer change. |
 | `rocm_tools/exl3_server/test_{tool_calls,reasoning,messages,errors}.py` | Server unit tests. Plain scripts, not pytest. |
-| `rocm_tools/exl3_webui/tests/*.mjs` | Proxy and tools unit tests (`node --test`), Playwright browser suite, real-model smoke test |
+| `rocm_tools/exl3_webui/tests/*.mjs` | Proxy and tools unit tests (`node --test`), Playwright browser suite (mock), real-model smoke test (`real-smoke.mjs`) and real-model browser test (`real-browser.mjs`, L-036) |
 | `rocm_tools/exl3_webui/prepare.sh`, `run.sh` | Build and run the WebUI auxiliary |
 | `bench/run_bench.py`, `run_ppl.sh`, `run_gates.sh`, `run_counters.sh`, `regress.sh`/`regress.py`/`regress_bitwise.py`, `profile_region.py`, `analyze_trace.py`, `analyze_counters.py` | Bench harness and regression suite (see [`bench/REGRESS.md`](../../bench/REGRESS.md)) |
 

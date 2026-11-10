@@ -533,7 +533,9 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
     tool round trip, budget, control, `continue_final_message`, `-rf none`, n=2;
   - decode 22.92 t/s on the final code (22.7 before).
 
-  Laguna-S-2.1 and Muse-Glimmer: detected as plain, outputs as before.
+  Laguna-S-2.1 and Muse-Glimmer: detected as plain, outputs as before. After the merge, with the
+  package reinstalled: the WebUI in a headless browser (`exl3_webui/tests/real-browser.mjs`, new)
+  showed two turns with reasoning and a browser tool call, with no markup; `real-smoke.mjs` passed.
 
   Qwen3.8-27B `-mtp`, alternated against `develop`:
   - same answers and tool arguments;

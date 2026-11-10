@@ -161,7 +161,18 @@ EXL3_TEST_CHROMIUM=/usr/bin/google-chrome-stable node rocm_tools/exl3_webui/test
 ```
 
 Testes simulados não utilizam GPU nem alteram modelos reais. Evidências ficam em
-`test-results/`. Consulte `VALIDATION.md` para resultados e limitações da execução.
+`test-results/`.
+
+Dois testes opcionais usam o modelo já carregado no servidor EXL3, sem carregar nem trocar
+nenhum. `tests/real-smoke.mjs` faz dois turnos e cancela um stream pela WebUI em execução.
+`tests/real-browser.mjs` abre a WebUI num navegador sem interface contra o servidor: dois turnos
+com raciocínio e uma chamada de ferramenta do navegador com o pedido de permissão. Ele confere
+que nenhuma marcação de formato aparece na página:
+
+```bash
+EXL3_BACKEND_URL=http://127.0.0.1:3953 EXL3_TEST_CHROMIUM=<binário do chrome ou chromium> \
+  node rocm_tools/exl3_webui/tests/real-browser.mjs
+``` Consulte `VALIDATION.md` para resultados e limitações da execução.
 
 ## Remoção
 
