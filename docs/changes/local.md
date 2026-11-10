@@ -573,7 +573,7 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
     (`reasoning_strength`), continuation field, stop-string check and turn-end tokens.
   - **`messages.py`:** Glimmer history.
   - **`harmony_live_check.py`:** both formats.
-- **Commits:** see TRACEABILITY (`feat/server-glimmer`).
+- **Commits:** `5a5d4950` (formats, parser), `3384e447` (server), `92e23e8a` (history), `6b34b07f` (live check), `c159313a` (docs), branch `feat/server-glimmer`.
 - **Validation:** **Validated.**
   - **CPU:**
     - `test_harmony.py` 34 (L-036's 30 unchanged, plus tracked injection);
