@@ -547,6 +547,67 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
 - **Limits:** KNOWN_ISSUES "Harmony (gpt-oss) on `exl3_server`".
 - **Status:** active.
 
+### L-037 Server: Muse-Glimmer output and history; exact injection tracking
+- **Problem:** two issues.
+  - Muse-Glimmer-30B uses its own recipient format, not Harmony. On it the server returned
+    ` to=self<|message|>...<|eom|><|start|>assistant to=user<|message|>...` in `content`, with no
+    reasoning and no tool calls. A client resending that content put the markup into the prompt as
+    real control tokens.
+  - L-036's review finding L1: when the end of reasoning was injected (thinking budget,
+    `/control`) after the model had already opened its answer, the injected header started a
+    second answer message, and the answer gained a blank-line break.
+- **Root cause:**
+  - The server knew Harmony only.
+  - The injected tokens equal the model's own by id. They differ only by position: they are the
+    samples right after every token sampled at the injection (`Job.new_tokens` + `rq_new_tokens`;
+    `constrain_output_now` queues them first), and the server receives output a few tokens late.
+- **Solution:** plan of record [../plans/glimmer-and-injection.md](../plans/glimmer-and-injection.md).
+  - **`harmony.py`:** `MessageFormat` descriptors (`HARMONY`, `GLIMMER`) and one `MessageParser`
+    (L-036's `HarmonyParser`, generalized). The Glimmer descriptor routes `to=self` to reasoning,
+    `to=user` to the answer and `to=TOOL` to ATEM tool calls (`<atem:invoke>`, values typed by the
+    tool's schema).
+  - **`ChatOutput`:** records the injection's sample window around `constrain_output_now` and marks
+    the injected tokens per chunk. The parser drops injected tokens that land in an open answer,
+    and the pending state ends when the window is received.
+  - **Server:** state `msg_format` + `control_ids`; `-chf glimmer`; per-format effort variable
+    (`reasoning_strength`), continuation field, stop-string check and turn-end tokens.
+  - **`messages.py`:** Glimmer history.
+  - **`harmony_live_check.py`:** both formats.
+- **Commits:** see TRACEABILITY (`feat/server-glimmer`).
+- **Validation:** **Validated.**
+  - **CPU:**
+    - `test_harmony.py` 34 (L-036's 30 unchanged, plus tracked injection);
+    - `test_glimmer.py` 18, every chunking;
+    - `test_chat_output.py` 17: plain golden still byte-identical; Glimmer end to end;
+      injection window through a counting job on both formats, including a window that ends
+      inside a chunk;
+    - `test_messages.py` 22;
+    - `test_glimmer_template.py` 4, real Muse-Glimmer template: raw history clean, tool round
+      trip, continuation, `reasoning_strength`.
+  - **GPU, Muse-Glimmer-30B `-cs 16384`:**
+    - live check: parser = token-id oracle on 8 cases (2 tool calls ending at `<|eot|>`);
+    - API matrix 24/24 (budget cut at 49 tokens, control at 24, tool round trip, three-turn raw
+      history, n=2);
+    - decode 42.95 t/s (43.3 on 2026-11-10 before).
+  - **GPU, gpt-oss-120b:** live check 8/8, API matrix 24/24, decode 22.98 t/s.
+- **Review:** an independent review compared the old and new parsers on 60k random Harmony sequences
+  (0 differences) and checked the window against the library: `iterate()` is synchronous on the
+  event loop, and each sample pairs the forced token with the counter, drafts included, so the
+  window is exact. Fixed after it:
+  - a trimmed Glimmer history (`to=self...` without the leading space) lost its reasoning;
+  - a Glimmer call cut by `max_tokens` came back as a call (possibly missing parameters); it is now
+    content;
+  - namespaced recipients (`to=tool.function`) were not calls;
+  - a held call closed by the model's own `<|eom|>` was dropped;
+  - the window's end inside a multi-token chunk was found one chunk late;
+  - a cut header leaked `<|start|>assistant`;
+  - Glimmer text next to tool calls was lost from history;
+  - the live-check oracle reused the parser's tables.
+
+  Recorded in KNOWN_ISSUES and not fixed here: `["string", "null"]` parameters converted to numbers
+  (`tool_calls.py`, also the Qwen path).
+- **Status:** active.
+
 ## Documentation and process
 
 ### L-015 Contributor documentation and local paths

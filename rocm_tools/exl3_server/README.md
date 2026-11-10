@@ -66,8 +66,8 @@ Server flags:
 | `-smn` | model name reported by the API (default: model dir name) |
 | `-maxr` | server-side cap on response tokens (default: fill remaining context) |
 | `-ctk` | default chat-template kwargs as JSON, e.g. `'{"enable_thinking": false}'` |
-| `-rf` | default `reasoning_format` for chat completions: `none` (`<think>`, or Harmony's analysis channel with its markup, stays in the content) or `auto` (returned as `reasoning_content`); requests override it. Default: `auto` on Harmony models (gpt-oss), `none` otherwise |
-| `-chf` | chat output format: `auto` (default; detects Harmony, i.e. gpt-oss, from the vocabulary and chat template), `harmony` (forced) or `plain` (Harmony parsing off: only `<think>` and `<tool_call>`) |
+| `-rf` | default `reasoning_format` for chat completions: `none` (`<think>`, or the reasoning messages of gpt-oss / Muse-Glimmer with their markup, stays in the content) or `auto` (returned as `reasoning_content`); requests override it. Default: `auto` on Harmony (gpt-oss) and Muse-Glimmer models, `none` otherwise |
+| `-chf` | chat output format: `auto` (default; detects Harmony, i.e. gpt-oss, or Muse-Glimmer from the vocabulary and chat template), `harmony` / `glimmer` (forced) or `plain` (this parsing off: only `<think>` and `<tool_call>`) |
 | `-lw` / `-lmr` | loop-detection stop: `-lw N` with N > 0 turns it on (off by default); it fires after 1024 tokens of exact repetition (8192 of near repetition); `-lmr` is ignored |
 | `-pcs N` | prefill chunk size (Generator `max_chunk_size`, default 2048); without `-chunk_size`, the load-time warmup runs at it too, which keeps 0.7-0.9 GiB less VRAM reserved than model_init's 4096 |
 | `-nwu` (alias of model_init's `-nw`) | skip the startup warmups (v1.5.3 `model.warmup()` and the server's two-job Generator warmup) |
@@ -179,6 +179,19 @@ in available RAM, because a locked table can never be given back. When the lock 
   that contains a Harmony control token returns 400 (`<|return|>` and `<|call|>` are dropped: they
   end the response anyway); a stop word that occurs in headers (`final`, `assistant`) ends the
   response inside a header. Limitations: [KNOWN_ISSUES](../../docs/fork/KNOWN_ISSUES.md).
+  **Muse-Glimmer** (same parser, `harmony.py`; `/props` `chat_format: "glimmer"`): messages are
+  `<|start|>assistant to=RECIPIENT<|message|>...<|eom|>`. `to=self` is returned as
+  `reasoning_content`, `to=user` as `content`, and a message to a declared tool, whose body holds
+  `<atem:invoke name="X"><atem:parameter name="k">v</atem:parameter></atem:invoke>` (one or more), as
+  tool calls. Parameter values are typed by the tool's schema; untyped ones parse as JSON when they
+  can. Calls are sent whole when their message ends, not streamed piece by piece; with tools declared
+  the invoke names decide (the recipient may be namespaced), and a call cut by `max_tokens` comes back
+  as content. The turn ends at `<|eot|>`. The thinking budget and the control endpoint write `<|eom|><|start|>assistant
+  to=user<|message|>`. History sent back with the raw output is split into `reasoning_content` and
+  the answer. `reasoning_effort` maps to the template's `reasoning_strength`.
+  On both formats, when the end of reasoning is injected after the model has already opened its
+  answer (the server sees the output a few tokens late), the injected tokens are told apart by
+  their position in the job's output and dropped, so the answer stays one message.
 - `POST /v1/chat/completions/control` — `{"id": <completion id>, "action": "reasoning_end"}`
   ends that running completion's reasoning (llama.cpp WebUI's skip-reasoning button). Needs
   reasoning parsing on the original request; returns `{"success": bool, "message"?}`.

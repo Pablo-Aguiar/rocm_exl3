@@ -81,9 +81,9 @@ While the EXL3 server is down, the page stays available, reports it, and reconne
   - **Skip reasoning** ends the block mid-way.
   - Each reply shows tokens, time and t/s.
   - Settings → Developer can turn parsing off, or keep reasoning out of the context.
-  - gpt-oss (Harmony): the analysis channel shows as **Reasoning** and the answer as the message; the
-    effort menu works through `thinking_budget_tokens` (its Off choice sends `enable_thinking`, which the
-    gpt-oss template ignores).
+  - gpt-oss (Harmony) and Muse-Glimmer: the reasoning shows as **Reasoning** and the answer as the message; the
+    effort menu works through `thinking_budget_tokens` (its Off choice sends `enable_thinking`, which these
+    templates ignore).
 - **Tools.** They work as in llama.cpp:
   - The UI sends the enabled tools, the server returns `tool_calls`, and the UI runs them and
     continues. That is the agentic loop, up to Settings → Agentic → Agentic turns.
