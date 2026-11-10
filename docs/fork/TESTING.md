@@ -359,6 +359,45 @@ On `develop` with the installed extension (no build). Scripts and logs: maintain
 | Flash-Next `-mcl 41/40/39`, 3 alternated runs | 15.32 / 16.20 / 17.07 GiB after load; prefill 3356 / 3406 / 3441, decode 29.73 / 30.03 / 30.32, MTP 42.9 / 42.4 / 43.6 t/s: ~1% per layer for ~0.88 GiB |
 | Quantized cache vs fp16 cache, 27B (`cq_quality.py`, 8 windows ending at 58-64k tokens of `pride_prejudice_mod.txt`, 32 greedy tokens each) | KL(fp16 ‖ cq) over the common-context steps, mean / max: `-cq 8` 0.00008 / 0.0007, top-1 0.996, 7 of 8 windows identical to the end; `-cq 6` 0.00046 / 0.0035, 0.992, 6 of 8; `-cq 4` 0.0063 / 0.165, 0.971, 3 of 8 (four diverge within 8-14 tokens) |
 
+## Other EXL3 models, 2026-11-10 (L-035)
+
+The local work since 2026-10 was tuned on Qwen3.8-27B and Qwen3.8-Flash-Next. This sweep runs
+the maintainer's other EXL3 models on `develop` `666e4914` (installed extension, no build) through
+the real server (`-no_webui`, one process per model): 3 coherence prompts, 4k-token prefill x2,
+256-token decode x2, one long prompt, `timings_per_token` on; free VRAM after warmup and
+`rocm-smi` peak recorded, kernel log checked. No GPU fault in any run. Scripts and logs:
+maintainer notes, `rocm_exl3-work-2026-11-10/compat`.
+
+| Model | Flags | Free after warmup | Prefill / decode t/s | Long prompt | Output |
+|---|---|---|---|---|---|
+| gemma-4-31b-it 3.00bpw mul1 | `-cs 16384 -cq 4` | 2604 MiB | 899 / 35.9 | 15.7k tokens: 688 / 30.0, peak 19.22 GiB | correct |
+| Muse-Glimmer-30B 3.00bpw | `-cs 32768` | 9038 MiB | 1367 / 43.3 | — | correct; Harmony headers in `content` (KNOWN_ISSUES) |
+| Laguna-S-2.1 3.50bpw | `-cq 6 -mcl 35` | 1245 MiB | 672 / 24.5 | peak 19.89 GiB | correct |
+| Mistral-Small-4-119B 4.03bpw | `-mcl 28` | 4118 MiB | 540 / 26.3 | 21k tokens: 517 / 18.0 | correct |
+| gpt-oss-120b 3.00bpw | `-mcl 26` | 4786 MiB | 674 / 22.7 | 19.4k tokens: 751 / 22.0, peak 16.75 GiB | garbage before L-035; correct after |
+| gemma-4-26B-A4B-it 6.10bpw | — | — | — | — | does not fit: mcg weights 20.9 GiB without vision, `-mcl` needs mul1 |
+| Step-3.7-Flash 2.52bpw | — | — | — | — | does not fit: mcg, 64 GB of weights |
+
+- gemma-4-31b keeps full-length K/V on its 50 sliding-window layers (16 KV heads x 256, ~0.86
+  MiB/token at fp16): `-cs 32768` fails with "Insufficient VRAM in split for model and cache";
+  `-cs 16384 -cq 4` fits.
+- `moe_decode_route_check.py` (L-035): gpt-oss before the fix FAIL; after, 10 GPU MoE layers pass;
+  Laguna-S-2.1 12 layers pass through the mgemm route (rel err ~7e-4).
+
+Settings A/B on the same server harness, alternated:
+
+| Run | Free after warmup | Prefill / decode t/s | Long prompt prefill / decode |
+|---|---|---|---|
+| gemma-4-31b, load chunk from `-pcs` (L-033), x2 | 2624, 2604 MiB | 899.9 / 35.86, 901.6 / 35.94 | 692.4 / 30.02, 701.6 / 30.10 |
+| gemma-4-31b, `-chunk_size 4096` (before L-033), x2 | 2626, 2626 MiB | 899.7 / 35.96, 900.2 / 35.93 | 700.3 / 30.08, 697.7 / 30.06 |
+| gemma-4-31b, `EXL3_ROCM_HIP_GRAPHS=1` | 2244 MiB | 894.4 / 36.04 | 700.0 / 30.13 |
+| Mistral-Small-4, L-033 | 4098 MiB | 540.0 / 26.38 | 516.7 / 18.00 |
+| Mistral-Small-4, `-chunk_size 4096` | 3960 MiB | 539.8 / 26.40 | 516.5 / 18.00 |
+
+Neither L-033 nor graphs off costs speed on these models (every difference under 0.5%, far
+inside ADR-011's 5%). L-033 saves nothing on gemma-4-31b and 138 MiB on Mistral-Small-4; graphs
+on cost 380 MiB on gemma-4-31b for no gain.
+
 ## Recording results
 
 Every validation claimed in a change record or PR should come with:

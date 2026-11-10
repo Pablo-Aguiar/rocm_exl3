@@ -1010,7 +1010,18 @@ def apply() -> list[str]:
                     # drives forward on a stand-in object with a fake bc -- runs upstream verbatim
                     if bc is None or not hasattr(self, "_rocm_out_alias"):
                         return _orig_bsn_forward(self, *args, **kwargs)
-                    self.bc = _BCProxy(bc, self)
+                    # The mgemm route covers what upstream's quantized fast paths cover
+                    # (support_quant_paths): no per-expert biases, silu/gelu (or gateless relu2),
+                    # unpadded dims. Since 58d4d732 upstream's run_bszN also takes gpt-oss
+                    # (swiglu_oai, biases, 2880 padded to 2944); the route has none of the three,
+                    # reads the unpadded input at the padded width and decoded gpt-oss to garbage
+                    # whose degree followed the allocator layout (L-035). Those modules decode
+                    # through the dense per-expert path, which upstream runs for them at every
+                    # other batch size
+                    if not getattr(self, "support_quant_paths", True):
+                        self.bc = None
+                    else:
+                        self.bc = _BCProxy(bc, self)
                     try:
                         return _orig_bsn_forward(self, *args, **kwargs)
                     finally:

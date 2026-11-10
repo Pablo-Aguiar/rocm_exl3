@@ -433,6 +433,7 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   2768 MiB, device peak in the request 19.19 to 18.59 GiB; Qwen3.8-Flash-Next (`... -mcl 41 -mtp
   -ndt 2`) 2465 to 3205 MiB, 18.28 to 17.55 GiB. Flash-Next census at 100k tokens: prefill 478
   vs 480 t/s, decode 39.4 vs 38.7 t/s (one run each). `test_load_chunk_size.py` (3 cases).
+  The smaller load chunk exposed L-035 on gpt-oss (a layout-dependent read past the input).
 - **Related, a setting, not a change:** `-ambs` (server default 4) is also the recurrent-state
   slot count of the cache. Qwen3.8-27B with the flags above at `-ambs 1`: 5280 MiB free after
   warmup instead of 2768, device peak 16.05 GiB instead of 18.59; three concurrent requests all
@@ -458,6 +459,32 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   device use 17.92 to 17.56 GiB, request peak 18.59 to 18.50 GiB; Qwen3.8-Flash-Next 3205 to 3551
   MiB, 17.55 to 17.12 GiB, 17.55 to 17.46 GiB. The prefill transients take back most of what is
   released, so the gain is mostly at idle.
+- **Status:** active.
+
+### L-035 gpt-oss decoded to garbage through the ROCm MoE decode route
+- **Problem:** gpt-oss-120b (`-mcl 26`) answered with word salad on the server and in the library
+  (greedy chat generation, `max_batch_size 1`); prefill-only paths were correct. Found by the
+  2026-11-10 sweep of the maintainer's other EXL3 models (TESTING).
+- **Root cause:** **Proven.** rocm_py replaces `BC_BlockSparseMLP.run_bszN` (bsz 1..8 decode) with
+  layer A's per-token `exl3_mgemm` route (C-012, `88d40eb7`). The route covers what upstream's
+  quantized fast paths cover (`support_quant_paths`: no per-expert biases, silu/gelu or gateless
+  relu2, unpadded dims). Since `58d4d732` upstream's `run_bszN` also takes gpt-oss (swiglu_oai,
+  biases, hidden 2880 padded to 2944), and the route has none of the three: it reads the unpadded
+  input at the padded width, so the result depends on whatever follows the input in memory.
+  Layer 26 against the dense per-expert path: relative error 38 with a 1024-token load chunk, 1.8
+  with 4096 (same input, repeatable). L-033 (load chunk follows `-pcs`) changed the allocator
+  layout and turned a quietly wrong decode into garbage; it did not cause it.
+- **Solution:** `_forward_mgemm_route` hides `bc` when `support_quant_paths` is False, so those
+  modules decode through the dense per-expert path, the one upstream runs for them at every other
+  batch size. Models the route covers are unchanged.
+- **Commits:** see TRACEABILITY (`fix/rocm-moe-decode-unsupported`, based on `develop`).
+- **Validation:** **Validated.** `rocm_tools/moe_decode_route_check.py` (new) replays recorded
+  decode inputs of every GPU MoE layer at bsz 1-3 against the dense path: old code FAIL (rel err
+  5.5 at bsz 1, shape error at bsz 2); fixed, gpt-oss 10 layers, 0 failures; Laguna-S-2.1 (silu,
+  route still taken) 12 layers, 0 failures, rel err ~7e-4. Library greedy output identical with
+  load chunk 1024 and 4096, and coherent (analysis then final channel). Server, `-mcl 26`: prefill
+  674 / 671 t/s, decode 22.7 / 22.8 t/s, 19.4k-token prompt 751 / 22.0 t/s, 4786 MiB free after
+  warmup, peak 16.75 GiB (Tabby on the upstream checkout: 21.9 t/s decode).
 - **Status:** active.
 
 ## Documentation and process
