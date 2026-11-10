@@ -477,7 +477,7 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
 - **Solution:** `_forward_mgemm_route` hides `bc` when `support_quant_paths` is False, so those
   modules decode through the dense per-expert path, the one upstream runs for them at every other
   batch size. Models the route covers are unchanged.
-- **Commits:** see TRACEABILITY (`fix/rocm-moe-decode-unsupported`, based on `develop`).
+- **Commits:** `6ea39089` (`fix/rocm-moe-decode-unsupported`, based on `develop`).
 - **Validation:** **Validated.** `rocm_tools/moe_decode_route_check.py` (new) replays recorded
   decode inputs of every GPU MoE layer at bsz 1-3 against the dense path: old code FAIL (rel err
   5.5 at bsz 1, shape error at bsz 2); fixed, gpt-oss 10 layers, 0 failures; Laguna-S-2.1 (silu,
