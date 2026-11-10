@@ -374,6 +374,65 @@ def test_detect():
     assert detect(gpt_oss.get, "<|start|>assistant<|message|>") is None
 
 
+def _feed_flagged(p, parts):
+    """parts: (piece, id, injected) triples, one chunk each; returns the accumulated result."""
+    acc = {}
+    for piece, i, inj in parts:
+        accumulate(acc, p.feed(piece, [i], [piece], [inj]))
+    return acc
+
+
+def test_tracked_injection_landing_in_the_answer_leaves_no_break():
+    # The model had already closed its analysis and opened its answer when the injected end of
+    # reasoning arrived (it was sampled after tokens still in flight): those tokens are dropped
+    p = HarmonyParser(CONTROL_IDS, tools = TOOLS)
+    p.prime(START + "assistant" + CHANNEL + "analysis" + MESSAGE)
+    accumulate({}, p.feed("think", [1], ["think"]))
+    p.mark_injected(tracked = True)
+    own = [(END, IDS[END], False), (START, IDS[START], False), ("assistant", 2, False), (CHANNEL, IDS[CHANNEL], False),
+           ("final", 3, False), (MESSAGE, IDS[MESSAGE], False), ("Ans", 4, False)]
+    inj = [(END, IDS[END], True), (START, IDS[START], True), ("assistant", 5, True), (CHANNEL, IDS[CHANNEL], True),
+           ("final", 6, True), (MESSAGE, IDS[MESSAGE], True)]
+    acc = _feed_flagged(p, own + inj + [(" more", 7, False)])
+    p.injection_done()
+    accumulate(acc, p.flush(RETURN))
+    assert acc == {"content": "Ans more"}, acc
+
+
+def test_tracked_injection_normal_case_and_calls_after_it():
+    p = HarmonyParser(CONTROL_IDS, tools = TOOLS, stream = True)
+    p.prime(START + "assistant" + CHANNEL + "analysis" + MESSAGE)
+    acc = accumulate({}, p.feed("think", [1], ["think"]))
+    p.mark_injected(tracked = True)
+    inj = [(END, IDS[END], True), (START, IDS[START], True), ("assistant", 5, True), (CHANNEL, IDS[CHANNEL], True),
+           ("final", 6, True), (MESSAGE, IDS[MESSAGE], True)]
+    acc = accumulate(acc, _feed_flagged(p, inj + [("Answer.", 7, False)]))
+    p.injection_done()
+    assert not p.inject_pending
+    # A call the model makes afterwards streams as usual (not held)
+    d = _feed_flagged(p, [(END, IDS[END], False), (START, IDS[START], False), ("assistant", 8, False),
+                          (CHANNEL, IDS[CHANNEL], False), ("commentary to=functions.get_time json", 9, False),
+                          (MESSAGE, IDS[MESSAGE], False), ("{}", 10, False)])
+    assert d["tool_calls"][0]["name"] == "get_time", d
+    assert acc == {"reasoning_content": "think", "content": "Answer."}, acc
+
+
+def test_untracked_injection_keeps_l036_behaviour():
+    p = HarmonyParser(CONTROL_IDS)
+    p.prime(START + "assistant" + CHANNEL + "analysis" + MESSAGE)
+    p.feed("x", [1])
+    p.mark_injected()
+    p.feed(END + START + "assistant" + CHANNEL + "final" + MESSAGE, [IDS[END], IDS[START], 2, IDS[CHANNEL], 3, IDS[MESSAGE]])
+    assert not p.inject_pending
+
+
+
+def test_history_starting_with_a_recipient_header():
+    # A stored call message without its "<|start|>assistant": the call is dropped (tool_calls carries it)
+    raw = " to=functions.get_time" + CHANNEL + "commentary json" + MESSAGE + "{}" + CALL
+    assert parse_history(raw) == ("", ""), parse_history(raw)
+    assert run(toks(START, "assistant"), eos = "max_new_tokens") == {"_calls": 0}
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in globals().items() if n.startswith("test_") and callable(f)]
     failed = 0
