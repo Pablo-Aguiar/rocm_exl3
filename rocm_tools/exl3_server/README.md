@@ -66,7 +66,8 @@ Server flags:
 | `-smn` | model name reported by the API (default: model dir name) |
 | `-maxr` | server-side cap on response tokens (default: fill remaining context) |
 | `-ctk` | default chat-template kwargs as JSON, e.g. `'{"enable_thinking": false}'` |
-| `-rf` | default `reasoning_format` for chat completions: `none` (default, `<think>` stays in the content) or `auto` (returned as `reasoning_content`); requests override it |
+| `-rf` | default `reasoning_format` for chat completions: `none` (`<think>`, or Harmony's analysis channel with its markup, stays in the content) or `auto` (returned as `reasoning_content`); requests override it. Default: `auto` on Harmony models (gpt-oss), `none` otherwise |
+| `-chf` | chat output format: `auto` (default; detects Harmony, i.e. gpt-oss, from the vocabulary and chat template), `harmony` (forced) or `plain` (Harmony parsing off: only `<think>` and `<tool_call>`) |
 | `-lw` / `-lmr` | loop-detection stop: `-lw N` with N > 0 turns it on (off by default); it fires after 1024 tokens of exact repetition (8192 of near repetition); `-lmr` is ignored |
 | `-pcs N` | prefill chunk size (Generator `max_chunk_size`, default 2048); without `-chunk_size`, the load-time warmup runs at it too, which keeps 0.7-0.9 GiB less VRAM reserved than model_init's 4096 |
 | `-nwu` (alias of model_init's `-nw`) | skip the startup warmups (v1.5.3 `model.warmup()` and the server's two-job Generator warmup) |
@@ -158,6 +159,26 @@ in available RAM, because a locked table can never be given back. When the lock 
   `content` is split into it too, so the template renders one clean `<think>` block.
   Without `max_tokens` a response may fill the remaining context, less the speculative draft
   window (`-ndt`) the generator reserves past the limit.
+  **Harmony models (gpt-oss, [harmony.py](harmony.py))**, detected at load (`-- Chat format: Harmony`
+  in the log, `/props` `chat_format: "harmony"`): the response is a sequence of Harmony messages,
+  and each goes where its header says. The analysis channel is returned as `reasoning_content`, the
+  final channel (and commentary preambles) as `content`, and a message to `functions.X` (a declared
+  tool) as an OpenAI tool call (`finish_reason: "tool_calls"`; the model stops at `<|call|>`, so one
+  call per response). Messages to built-in tools (`python`, `browser.*`, which this server does not
+  run) are returned as reasoning (their body only). Markup reaches a field only in fallbacks: a call
+  to an undeclared function, or (non-streaming) a call whose arguments are not a JSON object, comes
+  back as content with its raw header. With `reasoning_format: "none"` the analysis stays in the content with its
+  markup (as llama.cpp does) and tool calls are still returned. `thinking_budget_tokens` and the
+  control endpoint end the analysis by writing `<|end|><|start|>assistant<|channel|>final<|message|>`,
+  only inside an analysis message. History may carry `reasoning_content` (sent to the template as
+  `thinking`, kept before tool calls as the spec asks) or the raw Harmony output (split back into
+  thinking and answer; the template refuses channel markup in content); leading system/developer
+  messages are merged, and an assistant message with several `tool_calls` is sent as one message
+  per call, each followed by its result. `reasoning_effort` (`"low"`, `"medium"`, `"high"`) sets the
+  template's `Reasoning:` line, as does `chat_template_kwargs.reasoning_effort`. A `stop` string
+  that contains a Harmony control token returns 400 (`<|return|>` and `<|call|>` are dropped: they
+  end the response anyway); a stop word that occurs in headers (`final`, `assistant`) ends the
+  response inside a header. Limitations: [KNOWN_ISSUES](../../docs/fork/KNOWN_ISSUES.md).
 - `POST /v1/chat/completions/control` — `{"id": <completion id>, "action": "reasoning_end"}`
   ends that running completion's reasoning (llama.cpp WebUI's skip-reasoning button). Needs
   reasoning parsing on the original request; returns `{"success": bool, "message"?}`.

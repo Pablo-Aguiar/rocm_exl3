@@ -7,7 +7,7 @@ the notes themselves are not part of the repo). Platform: **gfx1100** (RX 7900 X
 i9-9980XE 18 cores, CachyOS, ROCm 10 pip SDK, Python 3.14, torch `2.15.0.dev+rocm10.0`).
 
 `develop` is `main` plus a `--no-ff` merge of each topic branch. Every record below is active on
-`develop` (HEAD `19ebf44b`, 2026-11-10) unless its status says otherwise. Branch history (rewrites, resets,
+`develop` (HEAD `19ebf44b`, 2026-11-10; L-036 on `feat/server-harmony`) unless its status says otherwise. Branch history (rewrites, resets,
 abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
 
 ## Library correctness
@@ -485,6 +485,64 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   load chunk 1024 and 4096, and coherent (analysis then final channel). Server, `-mcl 26`: prefill
   674 / 671 t/s, decode 22.7 / 22.8 t/s, 19.4k-token prompt 751 / 22.0 t/s, 4786 MiB free after
   warmup, peak 16.75 GiB (Tabby on the upstream checkout: 21.9 t/s decode).
+- **Status:** active.
+
+### L-036 Server: OpenAI Harmony (gpt-oss) output and history
+- **Problem:** on gpt-oss the server returned every Harmony header and the whole analysis channel in
+  `content`. Tool calls were never returned as `tool_calls` (finish `stop` even at `<|call|>`). A
+  client that sends the assistant content back, as the bundled WebUI does, got HTTP 400 on the next
+  turn: the template refuses `<|channel|>` markup in history. Other history defects:
+  `reasoning_content` ignored, so the analysis before a tool call was lost; a second tool call's
+  result attributed to the first function; a second leading system message dropped; a literal
+  `</think>` split out of an answer. Found by the 2026-11-10 sweep (TESTING); reproduced on the CPU
+  through the real template.
+- **Root cause:** the server parsed only `<think>` and `<tool_call>`. Harmony structures the whole
+  response as messages (`<|start|>{header}<|message|>{body}<|end|>`, channels analysis /
+  commentary / final, recipients for tool calls), and the gpt-oss template reads reasoning from
+  `thinking`, one call per message, and only `messages[0]` as instructions.
+- **Solution:** plan of record [../plans/harmony-integration.md](../plans/harmony-integration.md).
+  - **`rocm_tools/exl3_server/harmony.py`** (no torch): detection from the vocabulary and the
+    template, and an incremental parser over the job's chunks. Control tokens are recognized by
+    token piece and id, so markup the model writes as text stays text. Analysis goes to
+    `reasoning_content`, final and preambles to `content`, `functions.X` (declared) to `tool_calls`.
+  - **`ChatOutput`:** one output interface for both formats. The parser always runs on Harmony;
+    `reasoning_format "none"` keeps the analysis, with its markup, in the content. Harmony chat
+    jobs decode with special tokens, so the job's UTF-8 repair cannot drop control tokens.
+  - **Thinking budget and `/control`:** they inject
+    `<|end|><|start|>assistant<|channel|>final<|message|>`, only in an analysis body.
+  - **`messages.py` history:** `thinking`, raw output split back, multi-call messages interleaved
+    with their results, leading system/developer merged.
+  - **Request and CLI:** `continue_final_message` on `thinking`; `-chf/--chat_format`; `-rf`
+    default `auto` on Harmony (maintainer decision, `none` elsewhere); `reasoning_effort` request
+    field; `/props` `chat_format`.
+  - **Other server changes:** DRY breakers include the control tokens; stop strings with control
+    text are refused; `<|return|>`/`<|call|>` are ensured as stop tokens.
+  - **WebUI proxy:** whitelists `reasoning_effort`.
+- **Commits:** branch `feat/server-harmony` (TRACEABILITY).
+- **Validation:** **Validated.** CPU:
+  - `test_harmony.py` 30: every token-boundary chunking, with pieces and ids only;
+  - `test_chat_output.py` 13: a golden replay of the plain path recorded from the old code,
+    byte-identical; Harmony cases; load-time resolution; `/props`; the stop check;
+  - `test_messages.py` 21;
+  - `test_harmony_template.py` 8: defects D1–D6 through the real template;
+  - gate tier 1 PASS.
+
+  GPU, gpt-oss-120b `-mcl 26`:
+  - `rocm_tools/harmony_live_check.py`: parser = token-id oracle on 8 cases;
+  - API matrix 24/24: stream and non-stream, 3-turn history raw and with `reasoning_content`,
+    tool round trip, budget, control, `continue_final_message`, `-rf none`, n=2;
+  - decode 22.92 t/s on the final code (22.7 before).
+
+  Laguna-S-2.1 and Muse-Glimmer: detected as plain, outputs as before.
+
+  Qwen3.8-27B `-mtp`, alternated against `develop`:
+  - same answers and tool arguments;
+  - same draft acceptance;
+  - decode 66.87/66.78 vs 66.80/66.82 t/s.
+
+  An independent review of the diff, with 60k fuzzed sequences, led to the M1–M3 and L2–L8 fixes
+  (plan §13).
+- **Limits:** KNOWN_ISSUES "Harmony (gpt-oss) on `exl3_server`".
 - **Status:** active.
 
 ## Documentation and process
