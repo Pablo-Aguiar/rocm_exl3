@@ -20,6 +20,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from harmony import looks_like_harmony, parse_history
 from reasoning import split_reasoning
 
 # Keys copied verbatim from the request message to the template message
@@ -95,25 +96,57 @@ def text_of(content: str | list[dict]) -> str:
     return "".join(p.get("text", "") for p in content if p.get("type") == "text")
 
 
-def template_message(m: dict, images: list[bytes]) -> dict:
+def template_message(m: dict, images: list[bytes], chat_format: str = "plain") -> dict:
     """One request message as the chat template sees it. Assistant reasoning goes to the
     reasoning_content field templates read (Qwen3.x renders it inside <think>); clients that
-    store the raw output send it inline, so a </think> in the content is split out the same way."""
+    store the raw output send it inline, so a </think> in the content is split out the same way.
+    chat_format "harmony" (gpt-oss) instead fills the template's "thinking" field and parses raw
+    Harmony output (see _harmony_assistant)."""
     role = m.get("role", "user")
     msg = {"role": role, "content": _content(m.get("content"), role, images)}
     if role == "assistant":
         msg["content"] = text_of(msg["content"])
-        reasoning = m.get("reasoning_content")
-        if not isinstance(reasoning, str):
-            reasoning, msg["content"] = split_reasoning(msg["content"])
-        if reasoning:
-            msg["reasoning_content"] = reasoning
+        if chat_format == "harmony":
+            _harmony_assistant(m, msg)
+        else:
+            reasoning = m.get("reasoning_content")
+            if not isinstance(reasoning, str):
+                reasoning, msg["content"] = split_reasoning(msg["content"])
+            if reasoning:
+                msg["reasoning_content"] = reasoning
     for key in PASSTHROUGH_KEYS:
         if key in m:
             msg[key] = m[key]
     if m.get("tool_calls"):
         msg["tool_calls"] = template_tool_calls(m["tool_calls"])
+        if chat_format == "harmony" and msg.get("thinking") and msg["content"]:
+            # The gpt-oss template refuses a call message with both: it renders one analysis
+            # message before the call. Keep both texts, the preamble after the reasoning
+            msg["thinking"] = msg["thinking"] + "\n\n" + msg["content"]
+            msg["content"] = ""
     return msg
+
+
+def _harmony_assistant(m: dict, msg: dict):
+    """Assistant history for a Harmony template (gpt-oss): reasoning goes to "thinking", the field
+    it reads (reasoning_content is ignored there, and the analysis before a tool call would be
+    lost); content still holding raw Harmony output (a client that stores the raw text, or
+    reasoning_format "none") is split into thinking and answer, since the template refuses channel
+    markup in content. No </think> splitting: Harmony has no think tags."""
+    thinking = m.get("reasoning_content")
+    if not isinstance(thinking, str):
+        thinking = m.get("thinking") if isinstance(m.get("thinking"), str) else None
+    content = msg["content"]
+    if looks_like_harmony(content):
+        parsed_thinking, content = parse_history(content)
+        thinking = thinking or parsed_thinking
+    if thinking and looks_like_harmony(thinking):
+        # Reasoning stored with markup (the template refuses channel tags in "thinking" too)
+        t, c = parse_history(thinking)
+        thinking = "\n\n".join(x for x in (t, c) if x)
+    msg["content"] = content
+    if thinking:
+        msg["thinking"] = thinking
 
 
 def template_tool_calls(calls: Any) -> list[dict]:
@@ -141,11 +174,87 @@ def template_tool_calls(calls: Any) -> list[dict]:
     return out
 
 
-def normalize_messages(raw: list[dict]) -> tuple[list[dict], list[bytes]]:
+def normalize_messages(raw: list[dict], chat_format: str = "plain") -> tuple[list[dict], list[bytes]]:
     """(template messages, image bytes in document order)."""
     images: list[bytes] = []
-    messages = [template_message(m, images) for m in raw]
+    messages = [template_message(m, images, chat_format) for m in raw]
+    if chat_format == "harmony":
+        messages = harmony_history(messages)
     return messages, images
+
+
+def harmony_history(messages: list[dict]) -> list[dict]:
+    """Message list fixes for the gpt-oss template, which reads only messages[0] as the
+    system/developer instructions and only the first tool call of an assistant message:
+
+    - leading system/developer messages are merged into one (the template drops all but the
+      first); a later one is still dropped by the template, with a warning in the log;
+    - an assistant message with several tool_calls becomes one message per call, each followed
+      by its tool result (by tool_call_id, else in order), so every result is attributed to its
+      own function. A result that matches no call is an error (HTTP 400)."""
+    out: list[dict] = []
+    i = 0
+    lead = []
+    while i < len(messages) and messages[i]["role"] in ("system", "developer"):
+        lead.append(messages[i])
+        i += 1
+    if len(lead) > 1:
+        text = "\n\n".join(t for t in (text_of(m["content"]) for m in lead) if t)
+        out.append({"role": lead[0]["role"], "content": text})
+    else:
+        out += lead
+    late = 0
+    while i < len(messages):
+        m = messages[i]
+        i += 1
+        if m["role"] in ("system", "developer"):
+            late += 1
+        calls = m.get("tool_calls") or []
+        if m["role"] != "assistant" or len(calls) < 2:
+            out.append(m)
+            continue
+        results = []
+        while i < len(messages) and messages[i]["role"] == "tool":
+            results.append(messages[i])
+            i += 1
+        out += _interleave_calls(m, calls, results)
+    if late:
+        print(f" !! Harmony: {late} system/developer message(s) after the first turn are ignored by the "
+              f"chat template; put instructions in the leading system message", flush = True)
+    return out
+
+
+def _interleave_calls(m: dict, calls: list[dict], results: list[dict]) -> list[dict]:
+    ids = [c.get("id") for c in calls]
+    with_id = [bool(r.get("tool_call_id")) for r in results]
+    if any(with_id) and not all(with_id):
+        raise HTTPException(400, "tool results must all carry tool_call_id, or none")
+    if all(ids) and len(set(ids)) < len(ids):
+        raise HTTPException(400, "duplicate tool call ids in one assistant message")
+    by_id = all(ids) and all(with_id)
+    if any(with_id) and not by_id:
+        raise HTTPException(400, "tool results carry tool_call_id but the tool calls have no ids")
+    if by_id:
+        known = set(ids)
+        for r in results:
+            if r["tool_call_id"] not in known:
+                raise HTTPException(400, f"tool result {r['tool_call_id']!r} matches no tool call of the "
+                                         f"preceding assistant message")
+        matched = {cid: [r for r in results if r["tool_call_id"] == cid] for cid in ids}
+    else:
+        if len(results) > len(calls):
+            raise HTTPException(400, f"{len(results)} tool results for {len(calls)} tool calls")
+        matched = {k: [results[k]] if k < len(results) else [] for k in range(len(calls))}
+    out = []
+    for k, call in enumerate(calls):
+        msg = {"role": "assistant", "content": "", "tool_calls": [call]}
+        if k == 0:
+            msg["content"] = m.get("content", "")
+            if m.get("thinking"):
+                msg["thinking"] = m["thinking"]
+        out.append(msg)
+        out += matched[ids[k] if by_id else k]
+    return out
 
 
 def substitute_placeholders(rendered: str, placeholder: str, aliases: list[str]) -> str:
