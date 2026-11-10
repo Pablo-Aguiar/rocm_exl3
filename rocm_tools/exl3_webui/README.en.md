@@ -133,6 +133,16 @@ EXL3_TEST_CHROMIUM=/usr/bin/google-chrome-stable node rocm_tools/exl3_webui/test
 
 The mocked tests use no GPU and no real models. Evidence goes to `test-results/`.
 
+Two opt-in tests use the model the EXL3 server already has loaded, and never load or change one.
+`tests/real-smoke.mjs` sends two turns and a cancelled stream through a running WebUI. `tests/real-browser.mjs`
+drives the WebUI in a headless browser against the server: two turns with reasoning, and a browser
+tool call with the permission prompt. It checks that no format markup reaches the page:
+
+```bash
+EXL3_BACKEND_URL=http://127.0.0.1:3953 EXL3_TEST_CHROMIUM=<chrome or chromium binary> \
+  node rocm_tools/exl3_webui/tests/real-browser.mjs
+```
+
 ## Removal
 
 Stop `run.sh` and remove `rocm_tools/exl3_webui`. To drop only dependencies and build

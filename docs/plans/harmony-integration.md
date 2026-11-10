@@ -414,6 +414,7 @@ Hypotheses (§3):
 
 Results: TESTING "Harmony (gpt-oss) on exl3_server, 2026-11-10".
 
-Not run: the live WebUI in a browser. The WebUI's request shape (`reasoning_format: "auto"`,
-history with `content` and `reasoning_content`, `thinking_budget_tokens`, the control endpoint) was
-sent directly by the API matrix, and the proxy's field whitelist has a unit test.
+Live WebUI: after the merge, `exl3_webui/tests/real-browser.mjs` (new) drove the real WebUI in a
+headless browser against gpt-oss, served from the reinstalled package. It covered two turns with
+reasoning, history resent, and a browser tool call with its permission prompt, with no markup on
+the page. It passed (TESTING).
