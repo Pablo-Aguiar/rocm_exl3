@@ -211,6 +211,30 @@ def test_harmony_review_fixes():
         else:
             raise AssertionError(f"expected 400 ({why})")
 
+
+# -- Muse-Glimmer history (L-037) ------------------------------------------------------------------
+
+GRAW = " to=self<|message|>Think.<|eom|><|start|>assistant to=user<|message|>Paris."
+
+
+def test_glimmer_raw_content_is_split():
+    msgs, _ = normalize_messages([{"role": "assistant", "content": GRAW}], "glimmer")
+    assert msgs == [{"role": "assistant", "content": "Paris.", "reasoning_content": "Think."}], msgs
+    msgs, _ = normalize_messages([{"role": "assistant", "content": "x", "reasoning_content": "why"}], "glimmer")
+    assert msgs[0] == {"role": "assistant", "content": "x", "reasoning_content": "why"}, msgs
+    mention = "Glimmer ends messages with <|eom|>."
+    msgs, _ = normalize_messages([{"role": "assistant", "content": mention}], "glimmer")
+    assert msgs[0]["content"] == mention and "reasoning_content" not in msgs[0], msgs
+    msgs, _ = normalize_messages([{"role": "assistant", "content": "use </think> tag"}], "glimmer")
+    assert msgs[0]["content"] == "use </think> tag", msgs
+    # No Harmony-style list rewriting: the Glimmer template renders every system message and call
+    raw = [{"role": "system", "content": "A"}, {"role": "system", "content": "B"}]
+    assert normalize_messages(raw, "glimmer")[0] == raw
+    call = {"id": "c", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    msgs, _ = normalize_messages([{"role": "assistant", "content": "Checking.", "reasoning_content": "Plan.",
+                                   "tool_calls": [call]}], "glimmer")
+    assert msgs[0]["reasoning_content"] == "Plan.\n\nChecking." and msgs[0]["content"] == "", msgs
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     failed = 0
