@@ -14,6 +14,8 @@
 | WMMA fp32 accumulation | Not IEEE-exact on gfx11. This is a property of the silicon, guarded by a golden-file gate. | `docs/RDNA_WMMA.md` §8 |
 | Windows | Not validated | OVERVIEW |
 | Greedy determinism | Split-K atomics make greedy outputs non-deterministic between runs | ADR-011 |
+| Harmony models on `exl3_server` (gpt-oss, Muse-Glimmer) | The server parses only `<think>` reasoning: Harmony channel headers and the analysis channel arrive in `content`. The answer itself is correct. `examples/chat.py` has a Harmony streamer. | TESTING 2026-11-10 |
+| CPU MoE offload (`-mcl`) | Needs mul1 codebook weights, as upstream. mcg models whose weights exceed the GPU (gemma-4-26B-A4B 6.10bpw, 20.9 GiB without vision; Step-3.7-Flash 2.52bpw, 64 GB) cannot run on 20 GiB. | TESTING 2026-11-10 |
 
 ## Open bugs
 

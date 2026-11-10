@@ -15,6 +15,7 @@ CarouselAether's gfx1151 box.
 | `rocm_tools/check_exclude_sync.py` | setup.py `ROCM_EXCLUDE` vs `hipcc_probe.sh`'s exclusion regex on every upstream source (L-021); run by CI |
 | `rocm_tools/expandable_oom_check.py` | Whether this torch still hands out unbacked memory after an out-of-memory with expandable segments (R-013). Fills the whole GPU; run before opting back in after a torch or ROCm upgrade. `--off` is the control. |
 | `rocm_tools/sampling_containment_check.py` | Per-job containment of sampling failures on a real model (L-020): sampler, filters, n-gram speculative, async, device error. `-m <model>`. |
+| `rocm_tools/moe_decode_route_check.py` | Every GPU MoE layer's decode (the ROCm mgemm route, or the dense path where it does not apply) against the dense per-expert path at bsz 1-3, on decode inputs recorded from a short greedy generation (L-035). `-m <model>` plus model_init flags (`-mcl`, `-cs`). Run it on any new MoE architecture. |
 | `rocm_tools/exl3_server/test_{tool_calls,reasoning,messages,errors}.py` | Server unit tests. Plain scripts, not pytest. |
 | `rocm_tools/exl3_webui/tests/*.mjs` | Proxy and tools unit tests (`node --test`), Playwright browser suite, real-model smoke test |
 | `rocm_tools/exl3_webui/prepare.sh`, `run.sh` | Build and run the WebUI auxiliary |
