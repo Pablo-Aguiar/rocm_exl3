@@ -443,6 +443,7 @@ notes, `rocm_exl3-work-2026-11-10/harmony`.
 | API matrix, Muse-Glimmer | 24/24 (budget cut at 49 tokens, control at 24, tool round trip, raw and `reasoning_content` history over three turns, n=2, `<|eom|>` stop → 400); decode 42.95 t/s; again after the review fixes: 24/24, 42.72 t/s |
 | gpt-oss-120b `-mcl 26` | live check 8/8 (also with the independent oracle, after the review), API matrix 24/24, decode 22.98 t/s |
 | `gate_min.sh --tiers 1` | PASS |
+| `exl3_webui/tests/real-browser.mjs`, Muse-Glimmer, after the merge (`develop` `594ce51a`; library unchanged since `f90a62ed`, so the installed package needed no rebuild), server without `PYTHONPATH` | PASS: two turns with reasoning in its block, history resent with `reasoning_content`, `get_datetime` browser tool call and answer, no markup; decode 42.7 t/s |
 
 ## Recording results
 
