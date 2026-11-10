@@ -118,6 +118,99 @@ def test_substitute_placeholders_count_mismatch():
     raises_400(lambda: substitute_placeholders("a<p>b", "<p>", ["<A>", "<B>"]))
 
 
+# -- Harmony (gpt-oss) history -------------------------------------------------------------------
+
+RAW = "<|channel|>analysis<|message|>Need answer.<|end|><|start|>assistant<|channel|>final<|message|>Hi there."
+
+
+def test_harmony_raw_content_is_split():
+    msgs, _ = normalize_messages([{"role": "assistant", "content": RAW}], "harmony")
+    assert msgs == [{"role": "assistant", "content": "Hi there.", "thinking": "Need answer."}], msgs
+
+
+def test_harmony_reasoning_content_goes_to_thinking():
+    msgs, _ = normalize_messages([{"role": "assistant", "content": "x", "reasoning_content": "why"}], "harmony")
+    assert msgs[0] == {"role": "assistant", "content": "x", "thinking": "why"}, msgs
+    # No </think> splitting on Harmony
+    msgs, _ = normalize_messages([{"role": "assistant", "content": "use </think> tag"}], "harmony")
+    assert msgs[0]["content"] == "use </think> tag" and "thinking" not in msgs[0], msgs
+
+
+def test_harmony_call_with_preamble_and_thinking_merged():
+    call = {"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    msgs, _ = normalize_messages([{"role": "assistant", "content": "Checking.", "reasoning_content": "Plan.",
+                                   "tool_calls": [call]}], "harmony")
+    assert msgs[0]["thinking"] == "Plan.\n\nChecking." and msgs[0]["content"] == "", msgs
+
+
+def test_harmony_multi_call_split_by_id_and_order():
+    calls = [{"id": "a", "type": "function", "function": {"name": "f", "arguments": "{}"}},
+             {"id": "b", "type": "function", "function": {"name": "g", "arguments": "{}"}}]
+    raw = [{"role": "user", "content": "q"}, {"role": "assistant", "content": None, "reasoning_content": "two",
+                                               "tool_calls": calls},
+           {"role": "tool", "tool_call_id": "b", "content": "B"}, {"role": "tool", "tool_call_id": "a", "content": "A"}]
+    msgs, _ = normalize_messages(raw, "harmony")
+    shape = [(m["role"], (m.get("tool_calls") or [{}])[0].get("id"), m.get("content")) for m in msgs]
+    assert shape == [("user", None, "q"), ("assistant", "a", ""), ("tool", None, "A"), ("assistant", "b", ""),
+                     ("tool", None, "B")], shape
+    assert msgs[1]["thinking"] == "two" and "thinking" not in msgs[3]
+    # Without ids: in order
+    for c in calls:
+        del c["id"]
+    raw[2], raw[3] = {"role": "tool", "content": "A"}, {"role": "tool", "content": "B"}
+    msgs, _ = normalize_messages(raw, "harmony")
+    assert [m.get("content") for m in msgs] == ["q", "", "A", "", "B"], msgs
+
+
+def test_harmony_multi_call_contradiction_is_400():
+    calls = [{"id": "a", "type": "function", "function": {"name": "f", "arguments": "{}"}},
+             {"id": "b", "type": "function", "function": {"name": "g", "arguments": "{}"}}]
+    raw = [{"role": "assistant", "content": None, "tool_calls": calls}, {"role": "tool", "tool_call_id": "z", "content": "?"}]
+    try:
+        normalize_messages(raw, "harmony")
+    except HTTPException as e:
+        assert e.status_code == 400 and "matches no tool call" in e.detail
+    else:
+        raise AssertionError("expected 400")
+
+
+def test_harmony_leading_system_developer_merged():
+    raw = [{"role": "developer", "content": "Dev rule."}, {"role": "system", "content": "Sys rule."},
+           {"role": "user", "content": "x"}]
+    msgs, _ = normalize_messages(raw, "harmony")
+    assert msgs[0] == {"role": "developer", "content": "Dev rule.\n\nSys rule."} and len(msgs) == 2, msgs
+
+
+def test_plain_format_unchanged_by_harmony_code():
+    # The same inputs under the plain format keep the historical normalization
+    msgs, _ = normalize_messages([{"role": "assistant", "content": "r</think>a"}])
+    assert msgs[0] == {"role": "assistant", "content": "a", "reasoning_content": "r"}, msgs
+    raw = [{"role": "developer", "content": "D"}, {"role": "system", "content": "S"}]
+    assert normalize_messages(raw)[0] == [{"role": "developer", "content": "D"}, {"role": "system", "content": "S"}]
+
+
+
+def test_harmony_review_fixes():
+    # Reasoning stored with a built-in call's markup: parsed, no markup left for the template
+    msgs, _ = normalize_messages([{"role": "assistant", "content": "ok",
+        "reasoning_content": "think<|end|><|start|>assistant to=python<|channel|>analysis<|message|>print(1)"}], "harmony")
+    assert "<|" not in msgs[0]["thinking"] and msgs[0]["thinking"].startswith("think"), msgs
+    # An answer that only mentions the tokens is kept verbatim
+    mention = "Harmony uses <|start|> and <|end|> tokens to frame messages."
+    msgs, _ = normalize_messages([{"role": "assistant", "content": mention}], "harmony")
+    assert msgs[0]["content"] == mention, msgs
+    call = lambda i, n: {"id": i, "type": "function", "function": {"name": n, "arguments": "{}"}}
+    for calls, results, why in (
+            ([call("a", "f"), call("a", "g")], [{"role": "tool", "tool_call_id": "a", "content": "x"}], "duplicate"),
+            ([call("a", "f"), call("b", "g")], [{"role": "tool", "tool_call_id": "b", "content": "x"},
+                                                {"role": "tool", "content": "y"}], "all carry")):
+        try:
+            normalize_messages([{"role": "assistant", "content": None, "tool_calls": calls}] + results, "harmony")
+        except HTTPException as e:
+            assert e.status_code == 400 and why in e.detail, e.detail
+        else:
+            raise AssertionError(f"expected 400 ({why})")
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     failed = 0

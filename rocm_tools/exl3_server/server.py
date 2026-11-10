@@ -22,8 +22,8 @@ Endpoints:
 
 Streaming uses standard OpenAI SSE chunks, terminated with "data: [DONE]".
 
-Reasoning (llama.cpp semantics, see reasoning.py): with reasoning_format "none" (the default,
--rf/--reasoning_format or per request) <think> output stays in the content. Any other value
+Reasoning (llama.cpp semantics, see reasoning.py): with reasoning_format "none" (the default on
+non-Harmony models, -rf/--reasoning_format or per request) <think> output stays in the content. Any other value
 returns it as reasoning_content, honors thinking_budget_tokens, and assistant history may carry
 reasoning_content back. timings_per_token adds llama.cpp-style "timings" to chat chunks.
 
@@ -33,6 +33,11 @@ vision encoder turns them into embeddings placed where the chat template renders
 
 Tool calling (see tool_calls.py): request tools go to the chat template; the model's <tool_call>
 blocks come back as OpenAI tool_calls with finish_reason "tool_calls".
+
+Harmony (gpt-oss, see harmony.py; -chf/--chat_format): detected at load. The analysis channel is
+returned as reasoning_content, the final channel as content, messages to declared functions as
+tool_calls; reasoning_format defaults to "auto" on these models. History is normalized for the
+model's template (messages.py).
 """
 
 import sys, os
@@ -111,6 +116,8 @@ from dry_sampler import SS_DRY, breaker_token_ids
 from messages import normalize_messages, substitute_placeholders
 from reasoning import CLOSE_TAG, OPEN_TAG, ReasoningSplitter
 from tool_calls import ToolCallParser
+from harmony import BUDGET_END as HARMONY_BUDGET_END, START as HARMONY_START, HarmonyParser
+import harmony
 
 DEFAULT_DRY_BREAKERS = ("\n", ":", "\"", "*")
 
@@ -136,6 +143,8 @@ class ServerState:
     stop_token_ids: list[int] = []
     has_chat_template: bool = False
     default_template_kwargs: dict = {}
+    harmony: dict | None = None             # Harmony model: control token id -> string (harmony.py)
+    reasoning_default: str | None = None    # -rf, or the per-format default when not given
     ngram_lock: dict | None = None          # -ngl report (exllamav3/rocm_py/ngram_lock.py)
     vision_model = None                     # -vision: the model's image encoder component
     image_cache: OrderedDict = OrderedDict()  # sha256 of image bytes -> MMEmbedding (LRU)
@@ -195,6 +204,9 @@ class ChatCompletionRequest(SamplingFields):
     # ("auto", "deepseek") splits it into reasoning_content; None means the -rf default
     reasoning_format: str | None = None
     thinking_budget_tokens: int | None = None
+    # OpenAI's reasoning effort ("low", "medium", "high"): passed to the chat template as the
+    # reasoning_effort variable (gpt-oss reads it) unless chat_template_kwargs sets it
+    reasoning_effort: str | None = None
     timings_per_token: bool = False
 
 class CompletionRequest(SamplingFields):
@@ -359,7 +371,7 @@ def make_sampler(req: SamplingFields):
             base = dry_base,
             allowed_length = pick(req.dry_allowed_length, a.dry_allowed_length),
             penalty_last_n = dry_last_n,
-            breaker_ids = breaker_token_ids(state.tokenizer, tuple(breakers)),
+            breaker_ids = harmony_breakers(breaker_token_ids(state.tokenizer, tuple(breakers))),
         ))
     if temperature == 0.0 or top_k == 1:
         stack.append(SS_Argmax())
@@ -378,6 +390,15 @@ def make_sampler(req: SamplingFields):
         else:
             stack.append(SS_Sample())
     return CustomSampler(stack)
+
+
+def harmony_breakers(ids: torch.Tensor) -> torch.Tensor:
+    """DRY breakers plus the Harmony control tokens on a Harmony model: the same header run
+    (<|end|><|start|>assistant<|channel|>final<|message|>) repeats through any conversation."""
+    if state.harmony is None:
+        return ids
+    extra = torch.tensor(sorted(state.harmony), dtype = ids.dtype)
+    return torch.unique(torch.cat([ids, extra]))
 
 
 def stop_conditions_for(req_stop: str | list[str] | None, ignore_eos: bool = False) -> list:
@@ -413,12 +434,13 @@ def finish_reason(eos_reason: str | None, tool_calls: bool = False) -> str:
     return "tool_calls" if tool_calls else "stop"
 
 
-def template_caps(template: str) -> dict:
+def template_caps(template: str, harmony: bool = False) -> dict:
     calls = "tool_call" in template
     return {
         "supports_tools": "tools" in template,
         "supports_tool_calls": calls,
-        "supports_parallel_tool_calls": calls,
+        # A Harmony model stops at <|call|>: one call per response
+        "supports_parallel_tool_calls": calls and not harmony,
         "supports_tool_responses": "tool_response" in template or "'tool'" in template or '"tool"' in template,
     }
 
@@ -437,7 +459,8 @@ def tools_active(req: "ChatCompletionRequest") -> list[dict] | None:
 
 def make_job(req: SamplingFields, ids: torch.Tensor, max_new: int,
              stop: str | list[str] | None, identifier: int = 0,
-             ignore_eos: bool = False, embeddings: list | None = None) -> AsyncJob:
+             ignore_eos: bool = False, embeddings: list | None = None,
+             special: bool = False) -> AsyncJob:
     a = state.args
     return AsyncJob(
         state.generator,
@@ -448,7 +471,9 @@ def make_job(req: SamplingFields, ids: torch.Tensor, max_new: int,
         sampler = make_sampler(req),
         seed = req.seed,
         banned_strings = req.banned_strings or [],
-        decode_special_tokens = req.decode_special_tokens,
+        # special: a Harmony chat job. Its control tokens must survive every decode, including the
+        # job's UTF-8 repair, which drops special tokens unless asked to keep them
+        decode_special_tokens = req.decode_special_tokens or special,
         # The detector (turboderp 805caee9) has no fixed window: -lw only switches it on
         stop_on_loop = a.loop_window > 0,
         identifier = identifier,
@@ -646,7 +671,7 @@ def chat_prompt_ids(req: ChatCompletionRequest) -> tuple[torch.Tensor, list]:
             "This model has no chat template in its tokenizer config. Use /v1/completions "
             "with a client-side instruct template instead."
         )
-    messages, images = normalize_messages(req.messages)
+    messages, images = normalize_messages(req.messages, chat_format())
     if not messages:
         raise HTTPException(400, "messages must not be empty")
     embs = image_embeddings(images)
@@ -654,13 +679,16 @@ def chat_prompt_ids(req: ChatCompletionRequest) -> tuple[torch.Tensor, list]:
     kwargs = dict(state.default_template_kwargs)
     if req.chat_template_kwargs:
         kwargs.update(req.chat_template_kwargs)
+    # The request's field wins over the -ctk default; the request's own chat_template_kwargs win over it
+    if req.reasoning_effort and "reasoning_effort" not in (req.chat_template_kwargs or {}):
+        kwargs["reasoning_effort"] = req.reasoning_effort
     tools = tools_active(req)
     if tools:
         kwargs["tools"] = tools
 
     add_gen = req.add_generation_prompt
     if req.continue_final_message:
-        kwargs["continue_final_message"] = True
+        kwargs["continue_final_message"] = continued_field(messages)
         add_gen = False
 
     try:
@@ -685,6 +713,18 @@ def chat_prompt_ids(req: ChatCompletionRequest) -> tuple[torch.Tensor, list]:
     except Exception as e:
         raise HTTPException(400, f"Chat template rendering failed: {e}")
     return ids, embs
+
+
+def continued_field(messages: list[dict]) -> bool | str:
+    """continue_final_message's value: True (the last message's content), or on a Harmony model
+    "thinking" when the last assistant message has reasoning and no answer yet, so the model goes
+    on with its analysis instead of starting the final message (transformers >= 5.17 takes a field
+    name)."""
+    last = messages[-1] if messages else {}
+    if state.harmony is not None and last.get("role") == "assistant" and last.get("thinking") \
+            and not last.get("content"):
+        return "thinking"
+    return True
 
 
 def completion_prompt_ids(req: CompletionRequest) -> torch.Tensor:
@@ -739,40 +779,92 @@ def prompt_opens_reasoning(ids: torch.Tensor) -> bool:
     return tail.rstrip().endswith(OPEN_TAG)
 
 
+def chat_format() -> str:
+    return "harmony" if state.harmony is not None else "plain"
+
+
+def harmony_prompt_tail(ids: torch.Tensor) -> str:
+    """The prompt from its last <|start|> on, decoded with special tokens: where a Harmony
+    model's output begins ("<|start|>assistant", or inside a message being continued)."""
+    start_id = next((i for i, t in state.harmony.items() if t == HARMONY_START), None)
+    row = ids[0]
+    pos = None
+    if start_id is not None:
+        hits = (row == start_id).nonzero()
+        if hits.numel():
+            pos = int(hits[-1])
+    if pos is None:
+        return ""
+    return state.tokenizer.decode(ids[:, pos:], decode_special_tokens = True)[0]
+
+
 class ChatOutput:
     """
     Turns a chat job's results into OpenAI delta fields ({"reasoning_content": ...,
-    "content": ...}, empty fields omitted). Without reasoning parsing the text passes through
-    unchanged as content. With it, <think> blocks go to reasoning, and a thinking budget is
-    enforced by injecting the closing tag once the reasoning reaches it. The content then runs
-    through content_parsers in order: each takes content text and returns delta fields, whose
-    "content" (if any) feeds the next parser (tool call extraction plugs in here). Also tracks
-    the counters for live timings.
+    "content": ..., "tool_calls": [...]}, empty fields omitted), and tracks the counters for
+    live timings. One interface for both output formats:
+
+    - plain models: without reasoning parsing the text passes through unchanged as content. With
+      it, <think> blocks go to reasoning (ReasoningSplitter). The content then runs through
+      content_parsers in order: each takes content text and returns delta fields, whose "content"
+      (if any) feeds the next parser (tool call extraction plugs in here).
+    - Harmony models (gpt-oss, harmony.py): the message structure decides every field, so one
+      HarmonyParser does all of it and always runs: reasoning_format "none" only puts the analysis
+      (with its markup) in the content, tool calls are still returned.
+
+    reasoning_active says whether reasoning is parsed out (and so whether a thinking budget and
+    /v1/chat/completions/control apply); end_reasoning() ends it by injecting the format's
+    closing tokens.
     """
     def __init__(self, req: ChatCompletionRequest, ids: torch.Tensor, job: AsyncJob):
         self.job = job
         self.prompt_len = ids.shape[-1]
-        fmt = req.reasoning_format or state.args.reasoning_format
-        self.splitter = ReasoningSplitter(prompt_opens_reasoning(ids)) if fmt != "none" else None
-        budget = req.thinking_budget_tokens
-        self.budget = budget if self.splitter and budget is not None and budget >= 0 else None
+        fmt = req.reasoning_format or state.reasoning_default or "none"
         self.reasoning_ended = False
+        self.end_deferred = False
         self.reasoning_tokens = 0
         self.emitted = {"reasoning_content": 0, "content": 0}
         self.new_tokens = 0
         self.t_start = time.time()
         self.t_first = None
-        # Content post-processors, each with feed(text) -> dict and flush() -> dict
-        self.content_parsers: list = []
+        self.eos_token = None
         tools = tools_active(req)
-        # Streamed calls go out as they are written (id and name, then argument pieces)
-        self.tool_parser = ToolCallParser(tools, req.parallel_tool_calls, stream = bool(req.stream)) if tools else None
-        if self.tool_parser:
-            self.content_parsers.append(self.tool_parser)
+        self.splitter = None
+        self.tool_parser = None
+        self.harmony = None
+        # Content post-processors (plain models), each with feed(text) -> dict and flush() -> dict
+        self.content_parsers: list = []
+        if state.harmony is not None:
+            self.harmony = HarmonyParser(state.harmony, tools, req.parallel_tool_calls,
+                                         stream = bool(req.stream), raw = fmt == "none")
+            self.harmony.prime(harmony_prompt_tail(ids))
+            self.reasoning_active = fmt != "none"
+        else:
+            self.splitter = ReasoningSplitter(prompt_opens_reasoning(ids)) if fmt != "none" else None
+            self.reasoning_active = self.splitter is not None
+            # Streamed calls go out as they are written (id and name, then argument pieces)
+            self.tool_parser = ToolCallParser(tools, req.parallel_tool_calls, stream = bool(req.stream)) if tools else None
+            if self.tool_parser:
+                self.content_parsers.append(self.tool_parser)
+        budget = req.thinking_budget_tokens
+        self.budget = budget if self.reasoning_active and budget is not None and budget >= 0 else None
 
     @property
     def made_tool_calls(self) -> bool:
+        if self.harmony is not None:
+            return self.harmony.made_calls
         return self.tool_parser is not None and self.tool_parser.made_calls
+
+    @property
+    def in_reasoning(self) -> bool:
+        if self.harmony is not None:
+            return self.harmony.in_reasoning
+        return self.splitter is not None and self.splitter.in_reasoning
+
+    def _count(self, delta: dict) -> dict:
+        for k in self.emitted:
+            self.emitted[k] += len(delta.get(k, ""))
+        return delta
 
     def _delta(self, reasoning: str, content: str, final: bool) -> dict:
         delta = {"reasoning_content": reasoning} if reasoning else {}
@@ -784,21 +876,22 @@ class ChatOutput:
             delta.update({k: v for k, v in out.items() if v})
         if content:
             delta["content"] = content
-        for k in self.emitted:
-            self.emitted[k] += len(delta.get(k, ""))
-        return delta
+        return self._count(delta)
 
     def describe(self) -> str:
         """How the output ended, for the request log: where the reasoning stopped, how much
         answer and how many tool calls came after it."""
         parts = []
-        if self.splitter is not None:
+        if self.reasoning_active:
             how = ("cut by budget/control" if self.reasoning_ended
-                   else "never closed" if self.splitter.in_reasoning else "closed")
+                   else "never closed" if self.in_reasoning else "closed")
             parts.append(f"reasoning {self.reasoning_tokens} tokens ({how})")
         parts.append(f"content {self.emitted['content']} chars")
         if self.made_tool_calls:
-            parts.append(f"{self.tool_parser.calls} tool call(s)")
+            calls = self.harmony.calls if self.harmony is not None else self.tool_parser.calls
+            parts.append(f"{calls} tool call(s)")
+        if self.harmony is not None and self.harmony.builtin_calls:
+            parts.append(f"built-in tool call(s) to {', '.join(self.harmony.builtin_calls)} returned as reasoning")
         return ", ".join(parts)
 
     def feed(self, r: dict) -> dict:
@@ -809,6 +902,27 @@ class ChatOutput:
             self.new_tokens += n
             if self.t_first is None:
                 self.t_first = time.time()
+        if r.get("eos"):
+            self.eos_token = r.get("eos_triggering_token_str")
+        if self.harmony is not None:
+            id_list = ids.flatten().tolist() if n else None
+            pieces = None
+            if id_list:
+                table = state.tokenizer.get_id_to_piece_list(True)
+                pieces = [table[i] for i in id_list]
+            was_reasoning = self.harmony.in_reasoning
+            delta = self.harmony.feed(text, id_list, pieces)
+            if was_reasoning or self.harmony.in_reasoning:
+                self.reasoning_tokens += n
+            if self.reasoning_active:
+                if self.budget is not None and self.reasoning_tokens >= self.budget:
+                    self.end_reasoning()
+                if self.end_deferred:
+                    if self.harmony.can_inject():
+                        self._inject_harmony_end()
+                    elif not self.harmony.may_reason:
+                        self.end_deferred = False       # no analysis came: nothing to end
+            return self._count(delta)
         if self.splitter is None:
             return self._delta("", text, False)
         was_reasoning = self.splitter.in_reasoning
@@ -819,15 +933,35 @@ class ChatOutput:
             self.end_reasoning()
         return self._delta(reasoning, content, False)
 
+    def _inject_harmony_end(self):
+        self.job.constrain_output_now(HARMONY_BUDGET_END)
+        self.harmony.mark_injected()
+        self.reasoning_ended = True
+        self.end_deferred = False
+
     def end_reasoning(self) -> bool:
-        """Close the reasoning block now (budget reached or client request); False if not reasoning."""
-        if self.splitter is None or not self.splitter.in_reasoning or self.reasoning_ended:
+        """Close the reasoning now (budget reached or client request); False if not reasoning.
+        Harmony: only inside an analysis body; in a header that may still open one, the request
+        waits for its body (the injection must not land in a tool call's header)."""
+        if not self.reasoning_active or self.reasoning_ended or self.end_deferred:
+            return False
+        if self.harmony is not None:
+            if self.harmony.can_inject():
+                self._inject_harmony_end()
+                return True
+            if self.harmony.may_reason:
+                self.end_deferred = True
+                return True
+            return False
+        if not self.splitter.in_reasoning:
             return False
         self.reasoning_ended = True
         self.job.constrain_output_now(REASONING_BUDGET_END)
         return True
 
     def flush(self) -> dict:
+        if self.harmony is not None:
+            return self._count(self.harmony.flush(self.eos_token))
         reasoning, content = self.splitter.flush() if self.splitter else ("", "")
         return self._delta(reasoning, content, True)
 
@@ -1027,7 +1161,11 @@ async def props():
         # llama.cpp field the WebUI gates attachments on (images need -vision)
         "modalities": {"vision": state.vision_model is not None, "audio": False, "video": False},
         # llama.cpp-style template capabilities, read from the template text
-        "chat_template_caps": template_caps(str(getattr(hf_tok, "chat_template", None) or "")),
+        "chat_template_caps": template_caps(str(getattr(hf_tok, "chat_template", None) or ""),
+                                            harmony = state.harmony is not None),
+        # Output format: "harmony" (gpt-oss: channels and tool calls parsed, harmony.py) or "plain"
+        "chat_format": chat_format(),
+        "reasoning_format_default": state.reasoning_default,
         # n-gram table mode (PLE models): "disk" (default), "ram" (-ngr), "ram_locked" (-ngl)
         "ngram_table": ("ram_locked" if state.ngram_lock else
                         "ram" if getattr(state.args, "ngram_ram", False) else "disk"),
@@ -1075,6 +1213,14 @@ async def detokenize(request: Request, body: DetokenizeRequest):
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request, body: ChatCompletionRequest):
     check_auth(request)
+    if state.harmony is not None and body.stop:
+        stops = [body.stop] if isinstance(body.stop, str) else list(body.stop)
+        # <|return|> and <|call|> already end the response (some gpt-oss clients send them)
+        stops = [x for x in stops if x not in (harmony.RETURN, harmony.CALL)]
+        bad = [x for x in stops if harmony.control_strings_in(x)]
+        if bad:
+            raise HTTPException(400, f"stop {bad!r}: Harmony control tokens end messages, not the response")
+        body.stop = stops or None
     ids, embs = chat_prompt_ids(body)
     prompt_len = ids.shape[-1]
     requested = body.max_completion_tokens or body.max_tokens
@@ -1085,7 +1231,7 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
     if body.stream:
         if body.n != 1:
             raise HTTPException(400, "n > 1 is not supported with streaming")
-        job = make_job(body, ids, max_new, body.stop, embeddings = embs)
+        job = make_job(body, ids, max_new, body.stop, embeddings = embs, special = state.harmony is not None)
         include_usage = bool((body.stream_options or {}).get("include_usage"))
 
         out = ChatOutput(body, ids, job)
@@ -1110,7 +1256,7 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
             done = False
             failed = False
             watch = DisconnectWatch(request, job)
-            if out.splitter is not None:
+            if out.reasoning_active:
                 state.running_chats[cmpl_id] = out
             try:
                 yield chunk({"role": "assistant", "content": ""})
@@ -1153,7 +1299,8 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
         return CancellingStreamResponse(stream())
 
     # Non-streaming, n completions
-    outs = [ChatOutput(body, ids, make_job(body, ids, max_new, body.stop, identifier = i, embeddings = embs))
+    outs = [ChatOutput(body, ids, make_job(body, ids, max_new, body.stop, identifier = i, embeddings = embs,
+                                           special = state.harmony is not None))
             for i in range(body.n)]
     results, err = await gather_jobs((collect_chat(o, request) for o in outs), [o.job for o in outs], "chat")
     if err is not None:
@@ -1163,7 +1310,7 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
     for i, (acc, fin) in enumerate(results):
         final = fin or final
         message = {"role": "assistant", **acc, "content": acc.get("content", "")}
-        if outs[i].splitter is not None:
+        if outs[i].reasoning_active:
             message["reasoning_content"] = acc.get("reasoning_content", "")
         if acc.get("tool_calls"):
             # Message form: no stream index, and null content when the answer is only calls
@@ -1323,7 +1470,7 @@ async def apply_template(request: Request, body: ApplyTemplateRequest):
     check_auth(request)
     if not state.has_chat_template:
         raise HTTPException(400, "Model has no chat template")
-    messages, _ = normalize_messages(body.messages)
+    messages, _ = normalize_messages(body.messages, chat_format())
     kwargs = dict(state.default_template_kwargs)
     if body.chat_template_kwargs:
         kwargs.update(body.chat_template_kwargs)
@@ -1592,6 +1739,35 @@ def release_cached_vram():
         torch.cuda.empty_cache()
 
 
+def resolve_chat_format(args):
+    """Harmony or plain output (--chat_format), and the reasoning_format default that follows:
+    -rf when given, else "auto" for Harmony (its analysis channel is never meant for the answer)
+    and "none" for the rest (<think> stays in the content, the historical default)."""
+    hf_tok = getattr(state.tokenizer, "hf_tokenizer", None)
+    template = str(getattr(hf_tok, "chat_template", None) or "")
+    found = harmony.detect(state.tokenizer.single_id, template) if state.has_chat_template else None
+    mode = getattr(args, "chat_format", "auto") or "auto"
+    if mode == "harmony" and found is None:
+        found = harmony.detect(state.tokenizer.single_id, harmony.CHANNEL + harmony.MESSAGE)
+        if found is None:
+            print(" !! --chat_format harmony: the vocabulary lacks Harmony's control tokens; using plain", flush = True)
+    if mode == "plain":
+        found = None
+    state.harmony = found
+    state.reasoning_default = args.reasoning_format or ("auto" if found is not None else "none")
+    if found is not None:
+        # The turn ends at <|return|> or <|call|>; they come from generation_config.json, which a
+        # quant may lack (config.json lists only <|return|> on gpt-oss)
+        ends = {i for i, t in found.items() if t in (harmony.RETURN, harmony.CALL)}
+        missing = ends - set(state.stop_token_ids)
+        if missing:
+            state.stop_token_ids = sorted(set(state.stop_token_ids) | ends)
+            print(f" -- Harmony: stop tokens {sorted(missing)} added (<|return|>/<|call|>)", flush = True)
+    if found is not None:
+        print(f" -- Chat format: Harmony (analysis, final and tool calls parsed; reasoning_format "
+              f"default \"{state.reasoning_default}\")", flush = True)
+
+
 def load_vision(args):
     """-vision: load the model's image encoder on the first GPU, capping the image size the
     preprocessor resizes to (a phone photo at the checkpoint's own limit would be thousands of
@@ -1737,6 +1913,8 @@ def main(args):
         print(" !! /v1/chat/completions is disabled; /v1/completions still works with a "
               "client-side template")
 
+    resolve_chat_format(args)
+
     uvicorn.run(app, host = args.host, port = args.port, log_level = "warning")
 
     # Known issue: interpreter teardown after unloading a model can SIGSEGV in native code.
@@ -1767,7 +1945,8 @@ if __name__ == "__main__":
     parser.add_argument("-key", "--api_key", type = str, default = None, help = "Require this API key (Bearer token or x-api-key header)")
     parser.add_argument("-smn", "--served_model_name", type = str, default = None, help = "Model name reported by the API, default: model directory name")
     parser.add_argument("-maxr", "--max_response_tokens", type = int, default = None, help = "Server-side cap on tokens per response, default: fill remaining context")
-    parser.add_argument("-rf", "--reasoning_format", type = str, default = "none", help = "Default reasoning_format for chat completions: \"none\" (default) leaves <think> blocks in the content, \"auto\"/\"deepseek\" return them as reasoning_content. Requests may override it, as the llama.cpp WebUI does")
+    parser.add_argument("-rf", "--reasoning_format", type = str, default = None, help = "Default reasoning_format for chat completions: \"none\" leaves <think> blocks (Harmony: the analysis channel, with its markup) in the content, \"auto\"/\"deepseek\" return them as reasoning_content. Default: \"auto\" on Harmony models (gpt-oss), \"none\" otherwise. Requests may override it, as the llama.cpp WebUI does")
+    parser.add_argument("-chf", "--chat_format", type = str, default = "auto", choices = ["auto", "harmony", "plain"], help = "Output format for chat completions: \"auto\" (default) detects Harmony (gpt-oss) from the vocabulary and chat template; \"harmony\" forces it; \"plain\" turns Harmony parsing off (<think> and <tool_call> parsing only)")
     parser.add_argument("-ctk", "--chat_template_kwargs", type = str, default = None, help = "Default kwargs for the chat template as JSON, e.g. '{\"enable_thinking\": false}'")
     parser.add_argument("-lw", "--loop_window", type = int, default = 0, help = "Loop detection: any value > 0 enables it, 0 disables it (default). The detector has no fixed window: it stops a response after 1024 tokens of exact repetition, or 8192 tokens and 8 copies of near repetition")
     parser.add_argument("-lmr", "--loop_min_reps", type = int, default = 3, help = "Ignored, kept so existing command lines still parse (the loop detector sets its own thresholds)")

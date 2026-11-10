@@ -371,7 +371,7 @@ maintainer notes, `rocm_exl3-work-2026-11-10/compat`.
 | Model | Flags | Free after warmup | Prefill / decode t/s | Long prompt | Output |
 |---|---|---|---|---|---|
 | gemma-4-31b-it 3.00bpw mul1 | `-cs 16384 -cq 4` | 2604 MiB | 899 / 35.9 | 15.7k tokens: 688 / 30.0, peak 19.22 GiB | correct |
-| Muse-Glimmer-30B 3.00bpw | `-cs 32768` | 9038 MiB | 1367 / 43.3 | — | correct; Harmony headers in `content` (KNOWN_ISSUES) |
+| Muse-Glimmer-30B 3.00bpw | `-cs 32768` | 9038 MiB | 1367 / 43.3 | — | correct; its own recipient-format markup (`to=self`, `<|eom|>`, not Harmony) in `content` (KNOWN_ISSUES) |
 | Laguna-S-2.1 3.50bpw | `-cq 6 -mcl 35` | 1245 MiB | 672 / 24.5 | peak 19.89 GiB | correct |
 | Mistral-Small-4-119B 4.03bpw | `-mcl 28` | 4118 MiB | 540 / 26.3 | 21k tokens: 517 / 18.0 | correct |
 | gpt-oss-120b 3.00bpw | `-mcl 26` | 4786 MiB | 674 / 22.7 | 19.4k tokens: 751 / 22.0, peak 16.75 GiB | garbage before L-035; correct after |
@@ -397,6 +397,27 @@ Settings A/B on the same server harness, alternated:
 Neither L-033 nor graphs off costs speed on these models (every difference under 0.5%, far
 inside ADR-011's 5%). L-033 saves nothing on gemma-4-31b and 138 MiB on Mistral-Small-4; graphs
 on cost 380 MiB on gemma-4-31b for no gain.
+
+## Harmony (gpt-oss) on exl3_server, 2026-11-10 (L-036)
+
+Branch `feat/server-harmony` (based on `develop` `ae16bf9b`), installed extension, the tree first on
+`PYTHONPATH`. Plan of record and test matrix: [../plans/harmony-integration.md](../plans/harmony-integration.md).
+Scripts and logs: maintainer notes, `rocm_exl3-work-2026-11-10/harmony`.
+
+| Run | Result |
+|---|---|
+| `test_harmony.py` (CPU, CI) | 30/30: every token-boundary chunking, with pieces and with ids only |
+| `test_chat_output.py` (tier 1) | 13/13. The plain-path golden (`<think>` split, XML tool call stream/non-stream, `-rf none`, budget, control) was recorded from the old code and stays byte-identical |
+| `test_messages.py` (CI) | 21/21 (the 13 earlier cases unchanged) |
+| `test_harmony_template.py` (tier 1, real gpt-oss template) | 8/8: defects D1–D6 fixed, turn-to-turn prompt prefix kept |
+| `gate_min.sh --tiers 1` | PASS |
+| `rocm_tools/harmony_live_check.py`, gpt-oss-120b `-cs 16384 -mcl 26`, greedy | 8/8 cases: parser = token-id oracle (answers, Portuguese, `reasoning_effort` high, two tool calls ending at `<|call|>`, raw history) |
+| API matrix, same server (`api_matrix.py`) | 24/24: no flags → `reasoning_content` + `content` without markup (stream and non-stream); `-rf none` raw; turns 2-3 with raw content and with `reasoning_content` resent (HTTP 200, correct answers); get_weather round trip non-stream and stream (`finish_reason: tool_calls`, JSON arguments, answer uses the result); calls parsed under `-rf none`; `length`; `thinking_budget_tokens` 48; `/control` mid-analysis (cut after 63 chars, answer follows); `continue_final_message`; `reasoning_effort` low/high (60 / 2746 reasoning chars); n=2; control-token stop → 400; `/props` `chat_format: harmony` |
+| gpt-oss decode | 22.92 t/s (22.98 in the first run, 22.7 before the change; Tabby 21.9) |
+| Qwen3.8-27B `-cs 32768 -cq 6 -mtp -ndt 3`, new vs `develop`, alternated x2 | same answers and tool arguments, draft acceptance 215/555 both, decode 66.87 / 66.78 vs 66.80 / 66.82 t/s |
+| Laguna-S-2.1 `-cq 6 -mcl 35`, Muse-Glimmer-30B | answer; `/props` `chat_format: plain`; Muse output as before |
+
+Not run: the live WebUI in a browser (its request shape was sent by the API matrix).
 
 ## Recording results
 

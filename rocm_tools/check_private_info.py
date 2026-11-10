@@ -7,7 +7,8 @@ Flags, in every tracked text file:
   `/Users/name/` (upstream's eval prompts);
 - mount points, `/mnt/<disk>`, except upstream's example conventions `/mnt/str/`, `/mnt/models/`
   and `/mnt/temp/`;
-- e-mail addresses at personal providers. The upstream calibration text is skipped: it is a corpus,
+- e-mail addresses at personal providers. The upstream calibration text and the verbatim test
+  fixtures (rocm_tools/exl3_server/fixtures) are skipped: they are third-party text,
   not project data.
 
 Machine notes belong in the gitignored CLAUDE.local.md; examples use placeholders such as
@@ -27,7 +28,10 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # the calibration corpus, and this file (its self-test cases are made-up examples)
-SKIP_PREFIXES = ("exllamav3/conversion/standard_cal_data/", "rocm_tools/check_private_info.py")
+# Test fixtures are third-party files kept verbatim (e.g. the gpt-oss chat template, whose python
+# tool text names the model's sandbox drive /mnt/data)
+SKIP_PREFIXES = ("exllamav3/conversion/standard_cal_data/", "rocm_tools/check_private_info.py",
+                 "rocm_tools/exl3_server/fixtures/")
 
 # A path component ends at "/", whitespace, punctuation or the end of the line, so a bare
 # `/home/user` is caught as well as `/home/user/x`
