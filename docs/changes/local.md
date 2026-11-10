@@ -7,7 +7,7 @@ the notes themselves are not part of the repo). Platform: **gfx1100** (RX 7900 X
 i9-9980XE 18 cores, CachyOS, ROCm 10 pip SDK, Python 3.14, torch `2.15.0.dev+rocm10.0`).
 
 `develop` is `main` plus a `--no-ff` merge of each topic branch. Every record below is active on
-`develop` (HEAD `9b296a6c`) unless its status says otherwise. Branch history (rewrites, resets,
+`develop` (HEAD `19ebf44b`, 2026-11-10) unless its status says otherwise. Branch history (rewrites, resets,
 abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
 
 ## Library correctness
