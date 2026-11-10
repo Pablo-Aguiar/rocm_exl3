@@ -7,7 +7,7 @@ the notes themselves are not part of the repo). Platform: **gfx1100** (RX 7900 X
 i9-9980XE 18 cores, CachyOS, ROCm 10 pip SDK, Python 3.14, torch `2.15.0.dev+rocm10.0`).
 
 `develop` is `main` plus a `--no-ff` merge of each topic branch. Every record below is active on
-`develop` (HEAD `19ebf44b`, 2026-11-10; L-036 on `feat/server-harmony`) unless its status says otherwise. Branch history (rewrites, resets,
+`develop` (HEAD `19ebf44b`, 2026-11-10; L-036 merged the same day) unless its status says otherwise. Branch history (rewrites, resets,
 abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
 
 ## Library correctness
@@ -518,7 +518,7 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   - **Other server changes:** DRY breakers include the control tokens; stop strings with control
     text are refused; `<|return|>`/`<|call|>` are ensured as stop tokens.
   - **WebUI proxy:** whitelists `reasoning_effort`.
-- **Commits:** branch `feat/server-harmony` (TRACEABILITY).
+- **Commits:** `9169f15c` (parser), `a223bb70` (history), `a37019e2` (server), `924ed7df` (live check), `2ebf9672` (docs), branch `feat/server-harmony`.
 - **Validation:** **Validated.** CPU:
   - `test_harmony.py` 30: every token-boundary chunking, with pieces and ids only;
   - `test_chat_output.py` 13: a golden replay of the plain path recorded from the old code,
