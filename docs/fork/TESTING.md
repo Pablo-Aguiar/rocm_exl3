@@ -445,6 +445,27 @@ notes, `rocm_exl3-work-2026-11-10/harmony`.
 | `gate_min.sh --tiers 1` | PASS |
 | `exl3_webui/tests/real-browser.mjs`, Muse-Glimmer, after the merge (`develop` `594ce51a`; library unchanged since `f90a62ed`, so the installed package needed no rebuild), server without `PYTHONPATH` | PASS: two turns with reasoning in its block, history resent with `reasoning_content`, `get_datetime` browser tool call and answer, no markup; decode 42.7 t/s |
 
+## Fixes from the 2026-11-11 audit (L-038)
+
+Branch `fix/server-format-robustness` (based on `develop` `70ea6061`), CPU only, the tree first on
+`PYTHONPATH`. Audit report and its addendum: maintainer notes, `rocm_exl3-work-2026-11-11`. Every
+new case was also run against the code before the fix and failed there.
+
+| Run | Result |
+|---|---|
+| `test_harmony.py` (CI) | 34/34 (unchanged) |
+| `test_glimmer.py` (CI) | 22/22: injected end after a UTF-8 repair drops the held call, the model's own end in a repaired chunk keeps it; injection landing in the answer inside a repaired chunk leaves no break; `split_events()` fallback marks (mis-sized marks = unknown provenance); nullable string ATEM parameter stays a string |
+| `test_chat_output.py` (tier 1) | 18/18: the audit's A1 reproducer through `ChatOutput`, stream and non-stream, plus the own-end variant |
+| `test_messages.py` (CI) | 23/23: history answers that start with or quote the markup kept verbatim on both formats and fields; raw whole and cut messages still parsed |
+| `test_tool_calls.py` (CI) | 18/18: union-type matrix (`["string","null"]`, `anyOf`/`oneOf`) through `_convert`, `parse_call`, `run` and `run_stream` |
+| `test_harmony_template.py`, `test_glimmer_template.py` (real templates) | 8/8, 4/4 |
+| Other server scripts (dry, errors, headroom, load chunk size, props, reasoning) | pass |
+| `exl3_webui` `node --test` | 25/25 |
+| `check_private_info.py` | clean |
+
+Not run: a live GPU pass on gpt-oss or Muse-Glimmer (the changes are parsing only), and the
+audit's B2 (an integrated test forcing a requeue while the injection drains).
+
 ## Recording results
 
 Every validation claimed in a change record or PR should come with:

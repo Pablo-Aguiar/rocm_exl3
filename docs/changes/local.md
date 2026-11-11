@@ -605,7 +605,7 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   - the live-check oracle reused the parser's tables.
 
   Recorded in KNOWN_ISSUES and not fixed here: `["string", "null"]` parameters converted to numbers
-  (`tool_calls.py`, also the Qwen path).
+  (`tool_calls.py`, also the Qwen path; fixed in L-038).
 - **Status:** active.
 
 ### L-038 Server: fixes from the 2026-11-11 audit of L-036/L-037
