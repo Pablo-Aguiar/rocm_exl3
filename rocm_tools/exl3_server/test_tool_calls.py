@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from tool_calls import ToolCallParser, parse_call, _schema_types
+from tool_calls import ToolCallParser, parse_call, _convert, _schema_types
 
 TOOLS = [
     {"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {
@@ -14,6 +14,9 @@ TOOLS = [
         "coords": {"type": "object"}, "tags": {"type": "array"}, "ratio": {"type": ["number", "null"]}}}}},
     {"type": "function", "function": {"name": "search", "parameters": {"type": "object", "properties": {
         "query": {"type": "string"}}}}},
+    {"type": "function", "function": {"name": "lookup", "parameters": {"type": "object", "properties": {
+        "id": {"type": ["string", "null"]}, "n": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "key": {"oneOf": [{"type": "string"}, {"type": "integer"}]}}}}},
 ]
 
 
@@ -109,6 +112,34 @@ def test_typed_values():
 def test_multiline_string_value_kept():
     body = "<function=search>\n<parameter=query>\nlinha 1\n\nlinha 2\n</parameter>\n</function>"
     assert parse_call(body, _schema_types(TOOLS)) == ("search", {"query": "linha 1\n\nlinha 2"})
+
+
+def test_union_types_stay_within_the_schema():
+    """Audit A3 (2026-11-11): with string among several declared types, the text becomes another type
+    only when that type is declared; "12345" for ["string", "null"] used to come back as a number."""
+    S, SN, IN, SI = {"string"}, {"string", "null"}, {"integer", "null"}, {"string", "integer"}
+    cases = [
+        (S, "12345", "12345"), (S, " a ", " a "), (S, "null", "null"),
+        (SN, "12345", "12345"), (SN, "007", "007"), (SN, "true", "true"), (SN, "null", None), (SN, "None", "None"),
+        (SN, '"quoted"', '"quoted"'), (SN, '{"a": 1}', '{"a": 1}'), (SN, "  spaced  ", "  spaced  "),
+        (IN, "12345", 12345), (IN, "null", None), (IN, "none", None), (IN, "3.0", 3), (IN, "abc", "abc"),
+        (SI, "12345", 12345), (SI, " 12 ", 12), (SI, "007", "007"), (SI, "true", "true"), (SI, "1.5", "1.5"),
+        ({"string", "boolean"}, "true", True), ({"string", "boolean"}, "True", "True"),
+        ({"string", "object"}, '{"a": 1}', {"a": 1}), ({"string", "array"}, "[1]", [1]),
+        ({"string", "number"}, "1.5", 1.5), ({"string", "integer"}, "false", "false"),
+        ({"integer"}, "true", True),        # no string declared: as before, the parsed value
+    ]
+    for types, text, want in cases:
+        got = _convert(text, types)
+        assert got == want and type(got) is type(want), (types, text, got)
+    # Whole calls and streamed ones, through the Qwen XML parser (ToolCallParser)
+    body = ("<function=lookup>\n<parameter=id>\n12345\n</parameter>\n<parameter=n>\n7\n</parameter>\n"
+            "<parameter=key>\n0042\n</parameter>\n</function>")
+    want = [("lookup", {"id": "12345", "n": 7, "key": "0042"})]
+    assert parse_call(body, _schema_types(TOOLS)) == want[0]
+    text = "<tool_call>\n" + body + "\n</tool_call>"
+    assert run(text, pieces = [1, 3, 7, len(text)]) == ("", want)
+    assert run_stream(text, pieces = [1, 3, 7, len(text)]) == ("", want)
 
 
 def test_unknown_function_and_param_stay_strings():

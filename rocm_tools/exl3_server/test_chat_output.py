@@ -513,6 +513,48 @@ def test_injection_window_ending_inside_a_chunk():
     assert d.get("content") == "Ok" and d["tool_calls"][0]["function"]["name"] == "get_weather", d
     use_format(None)
 
+
+def test_injected_end_after_utf8_repair_cuts_a_held_call():
+    """Audit A1 (2026-11-11), through ChatOutput: /control while the model, ahead of the server, already
+    opened a tool call; the injected <|eom|> lands after two lone bytes of a 4-byte character, so the
+    chunk's text is the job's repaired decode ('\\ufffd<|eom|>'), not its pieces. The cut call is dropped
+    (it used to come back as tool_calls), with and without streaming; the model's own end keeps it."""
+    run_tools = [{"type": "function", "function": {"name": "run", "parameters": {
+        "type": "object", "properties": {"command": {"type": "string"}}}}}]
+    call = '<atem:invoke name="run"><atem:parameter name="command">echo ok</atem:parameter>'
+    for stream in (True, False):
+        for own_end in (False, True):
+            setup(START + "assistant", harmony = GL_IDS, fmt = Hm.GLIMMER, rf_default = "auto")
+            pieces = dict(GL_IDS) | {101: " to=self", 102: "think", 103: "assistant to=run",
+                                     104: call + ("</atem:invoke>" if own_end else ""), 183: "\ufffd", 253: "\ufffd"}
+            S.state.tokenizer.pieces = pieces
+            job = CountingJob(4)
+            out = S.ChatOutput(request(tools = run_tools, stream = stream), torch.tensor([[GL["<|start|>"]]]), job)
+
+            def feed(ids, text = None):
+                return out.feed({"text": text if text is not None else "".join(pieces[i] for i in ids),
+                                 "token_ids": torch.tensor([ids])})
+
+            acc = {}
+            S.merge_delta(acc, feed([101, GL["<|message|>"], 102]))
+            own = [GL["<|eom|>"], GL["<|start|>"], 103, GL["<|message|>"], 104]
+            job.new_tokens = 3 + len(own) + 2
+            if own_end:
+                # The model ended the call itself; no injection was queued before it
+                S.merge_delta(acc, feed(own))
+                S.merge_delta(acc, feed([183, 253, GL["<|eom|>"]], "\ufffd<|eom|>"))
+                S.merge_delta(acc, out.flush())
+                assert [c["function"]["name"] for c in acc.get("tool_calls", [])] == ["run"], acc
+                continue
+            assert out.end_reasoning() and out.inject_window == (10, 14)
+            S.merge_delta(acc, feed(own))
+            assert out.harmony.route == "held_tool"
+            S.merge_delta(acc, feed([183, 253, GL["<|eom|>"]], "\ufffd<|eom|>"))
+            S.merge_delta(acc, feed([GL["<|start|>"], 105, GL["<|message|>"]], "<|start|>assistant to=user<|message|>"))
+            S.merge_delta(acc, out.flush())
+            assert "tool_calls" not in acc, (stream, acc)
+    use_format(None)
+
 if __name__ == "__main__":
     if "--record" in sys.argv:
         print(json.dumps(plain_cases()))

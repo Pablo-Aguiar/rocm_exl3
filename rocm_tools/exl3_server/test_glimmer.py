@@ -108,6 +108,14 @@ def test_tool_call_typed_by_schema():
                                                                          "tags": ["a", "b"]}}], r
 
 
+def test_nullable_string_parameter_stays_a_string():
+    # Audit A3 (2026-11-11): "12345" for ["string", "null"] used to come back as the number 12345
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object", "properties": {
+        "id": {"type": ["string", "null"]}, "ref": {"type": ["string", "null"]}, "n": {"type": ["integer", "null"]}}}}}]
+    r = run(toks(" to=lookup", MESSAGE, atem("lookup", id = "12345", ref = "null", n = "7")), tools = tools)
+    assert r["tool_calls"] == [{"name": "lookup", "arguments": {"id": "12345", "ref": None, "n": 7}}], r
+
+
 def test_untyped_parameter_parses_as_json_when_it_can():
     body = atem("get_time", zone = "-3", label = "local time")
     r = run(toks(" to=get_time", MESSAGE, body), tools = TOOLS)
@@ -226,6 +234,73 @@ def test_injection_window_and_tracked_drop():
     q.feed(" to=user", [1], [" to=user"])
     assert not q.may_reason
     assert GLIMMER.budget_end == EOM + START + "assistant to=user" + MESSAGE
+
+
+def _held_call_then(text, ids, pieces, injected, body):
+    """A call the model opened while the injection was pending (held), then one chunk."""
+    p = MessageParser(CONTROL_IDS, tools = TOOLS, fmt = GLIMMER)
+    p.prime(PROMPT + " to=self" + MESSAGE)
+    p.feed("x", [1], ["x"])
+    p.mark_injected(tracked = True)
+    acc = {}
+    _acc(acc, p.feed(EOM + START + "assistant to=get_weather" + MESSAGE + body))
+    _acc(acc, p.feed(text, ids, pieces, injected))
+    _acc(acc, p.flush(EOT))
+    return acc
+
+
+def test_utf8_repair_keeps_injected_provenance():
+    """Audit A1 (2026-11-11): the model is cut inside a 4-byte character (an emoji) by the injected
+    <|eom|>. The job's UTF-8 repair decodes the two lone bytes as one U+FFFD, so the pieces no longer
+    add up to the text; the injected mark must survive that fallback, or the cut call is returned."""
+    pieces, ids = ["\ufffd", "\ufffd", EOM], [183, 253, IDS[EOM]]
+    repaired = "\ufffd" + EOM
+    for body in ('<atem:invoke name="get_weather"><atem:parameter name="city">Lisboa ',
+                 '<atem:invoke name="get_weather"><atem:parameter name="city">Lisboa</atem:parameter>'):
+        for text in ("".join(pieces), repaired):
+            acc = _held_call_then(text, ids, pieces, [False, False, True], body)
+            assert "tool_calls" not in acc, (body, text, acc)
+        # Marks that cannot be lined up with the ids: unknown provenance, never the model's own end
+        for text in ("".join(pieces), repaired):
+            assert "tool_calls" not in _held_call_then(text, ids, pieces, [True], body)
+    # The model's own <|eom|> in a repaired chunk still completes the held call
+    body = '<atem:invoke name="get_weather"><atem:parameter name="city">Lisboa</atem:parameter></atem:invoke> '
+    acc = _held_call_then(repaired, ids, pieces, [False, False, False], body)
+    assert acc["tool_calls"] == [{"name": "get_weather", "arguments": {"city": "Lisboa"}}], acc
+
+
+def test_utf8_repair_injection_landing_in_the_answer():
+    """The injected end lands in an answer the model already opened, in one repaired chunk together
+    with the model's next tokens: dropped as with exact pieces (no blank-line break), and the
+    injection ends at the model's first token after it."""
+    p = MessageParser(CONTROL_IDS, fmt = GLIMMER)
+    p.prime(PROMPT + " to=self" + MESSAGE)
+    p.feed("x", [1], ["x"])
+    p.mark_injected(tracked = True)
+    acc = {}
+    _acc(acc, p.feed(EOM + START + "assistant to=user" + MESSAGE + "Paris ",
+                     [IDS[EOM], IDS[START], 2, IDS[MESSAGE], 3], [EOM, START, "assistant to=user", MESSAGE, "Paris "],
+                     [False] * 5))
+    ids = [183, 253, IDS[EOM], IDS[START], 4, IDS[MESSAGE], 5]
+    pieces = ["\ufffd", "\ufffd", EOM, START, "assistant to=user", MESSAGE, " ok"]
+    text = "\ufffd" + EOM + START + "assistant to=user" + MESSAGE + " ok"
+    _acc(acc, p.feed(text, ids, pieces, [False, False, True, True, True, True, False]))
+    assert not p.inject_pending
+    _acc(acc, p.flush(EOT))
+    assert acc == {"content": "Paris \ufffd ok"}, acc
+
+
+def test_split_events_fallback_marks():
+    ids = [183, 253, IDS[EOM], IDS[START], 4, IDS[MESSAGE], 5]
+    pieces = ["\ufffd", "\ufffd", EOM, START, "assistant to=user", MESSAGE, "ok"]
+    text = "\ufffd" + EOM + START + "assistant to=user" + MESSAGE + "ok"
+    ev = H.split_events(text, ids, CONTROL_IDS, pieces, [False, False, True, True, True, True, False],
+                        GLIMMER.control_re)
+    assert ev == [("text", "\ufffd", False), ("ctrl", EOM, True), ("ctrl", START, True),
+                  ("text", "assistant to=user", True), ("ctrl", MESSAGE, True), ("text", "ok", False)], ev
+    ev = H.split_events(text, ids, CONTROL_IDS, pieces, [True], GLIMMER.control_re)
+    assert [e[2] for e in ev if e[0] == "ctrl"] == [None, None, None], ev
+    assert [e[2] for e in H.split_events(text, ids, CONTROL_IDS, pieces, None, GLIMMER.control_re)] == [False] * 6
 
 
 def test_prime_continue_answer_and_reasoning():

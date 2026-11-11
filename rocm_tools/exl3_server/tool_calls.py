@@ -77,12 +77,43 @@ def _schema_types(tools: list[dict] | None) -> dict[str, dict[str, set[str]]]:
     return out
 
 
+_TYPE_CHECKS = {
+    "string": lambda v: isinstance(v, str),
+    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),     # bool is an int in Python
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "boolean": lambda v: isinstance(v, bool),
+    "null": lambda v: v is None,
+    "object": lambda v: isinstance(v, dict),
+    "array": lambda v: isinstance(v, list),
+}
+
+
+def _fits(v, types: set[str]) -> bool:
+    """Whether v is one of the declared JSON types (a type name not known here accepts anything)."""
+    return any(_TYPE_CHECKS.get(t, lambda _: True)(v) for t in types)
+
+
 def _convert(value: str, types: set[str]):
     """A parameter's text as the JSON value its schema declares. Strings (and parameters with no
-    declared type) stay verbatim; other types parse as JSON, falling back to the text."""
+    declared type) stay verbatim; other types parse as JSON, falling back to the text.
+
+    When string is one of several declared types (["string", "null"], anyOf), the text becomes
+    another type only when its JSON is a value of a declared non-string type (12345 for
+    ["string", "integer"], null for ["string", "null"]); otherwise it stays verbatim, so "12345" for
+    ["string", "null"] stays a string (audit A3, 2026-11-11: it used to become a number). The loose
+    spellings True/False/None are accepted only when string is not declared. Without string among the
+    types the parsed value is returned as before, even when it fits none of them."""
     if not types or types == {"string"}:
         return value
     s = value.strip()
+    if "string" in types:
+        try:
+            parsed = json.loads(s)
+        except (json.JSONDecodeError, ValueError):
+            return value
+        if "integer" in types and isinstance(parsed, float) and parsed.is_integer() and "number" not in types:
+            parsed = int(parsed)
+        return parsed if not isinstance(parsed, str) and _fits(parsed, types - {"string"}) else value
     if "boolean" in types and s.lower() in ("true", "false"):
         return s.lower() == "true"
     if "null" in types and s.lower() in ("null", "none"):
@@ -91,7 +122,7 @@ def _convert(value: str, types: set[str]):
         parsed = json.loads(s)
     except (json.JSONDecodeError, ValueError):
         return value
-    if isinstance(parsed, str) and "string" not in types:
+    if isinstance(parsed, str):
         return value
     if "integer" in types and isinstance(parsed, float) and parsed.is_integer() and "number" not in types:
         return int(parsed)

@@ -608,6 +608,61 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   (`tool_calls.py`, also the Qwen path).
 - **Status:** active.
 
+### L-038 Server: fixes from the 2026-11-11 audit of L-036/L-037
+- **Problem:** an independent audit of `develop` `70ea6061` (report kept outside the repository, in
+  the maintainer's work-log folder `rocm_exl3-work-2026-11-11/`, with an addendum from a second
+  check) found three defects, each reproduced without a GPU:
+  - **A1 (high):** a tool call that the model opened while an injected end of reasoning was pending
+    (held), and that the injected `<|eom|>`/`<|end|>` then cut, came back as `tool_calls` when the
+    chunk holding that end went through the job's UTF-8 repair (the model cut inside a multi-byte
+    character). The call was missing the parameter the injection cut, or had none.
+  - **A2 (medium):** history answers that start with `to=` or `<|start|>` reached the next prompt
+    empty ("to=example is an ordinary assignment"), and answers quoting raw output lost the markup.
+    Before L-036 they passed through unchanged.
+  - **A3 (medium):** a parameter typed `["string", "null"]` with the text `12345` came back as the
+    number 12345 (Qwen XML and Glimmer ATEM calls; KNOWN_ISSUES since L-037).
+- **Root cause:**
+  - A1: after a UTF-8 repair a chunk's pieces no longer add up to its text, and `split_events()`
+    fell back to id-ordered matching that marked every event as the model's own. `_close()` read
+    "not injected" as "the model's own end" and returned the held call.
+  - A2: `MessageFormat.looks_like()` took a leading header or a header anywhere as raw output, and
+    `parse_history()` dropped whatever did not parse as messages.
+  - A3: `_convert()` returned the parsed JSON without checking its type against the declared ones.
+- **Solution:**
+  - **A1, `harmony.py`:** the fallback gives the k-th matched control the k-th control token's mark
+    (the repair changes characters, never which token a control is), and a text run its tokens'
+    mark when they agree. Marks that cannot be lined up with the ids give an unknown provenance
+    (`None`), which `_close()` never takes as the model's own end. A model token right after the
+    injected run ends the injection, as `ChatOutput`'s split does for chunks it can split.
+  - **A2, `harmony.py`:** recognition before transformation. The whole text must be a run of
+    messages (`_whole_messages`): each header fits the format's header syntax and ends at
+    `<|message|>`, with only whitespace between messages. It may open inside a body closed by a
+    message end (a reasoning field stored with markup) and end in a cut header. Anything else
+    stays verbatim.
+  - **A3, `tool_calls.py`:** with string among the declared types, the text becomes another value
+    only when its JSON is a declared non-string type; otherwise it stays verbatim. True/False/None
+    spellings only when string is not declared; bool is not an integer. Fixed in the shared helper,
+    so both the Qwen and the Glimmer paths change.
+- **Commits:** `4adaa74c` (A1), `a0e4f5c1` (A2), `7d5e89af` (A3), branch
+  `fix/server-format-robustness` (based on `develop`).
+- **Validation:** **Validated** (CPU; no GPU run, the changes are in the server's Python parsing).
+  - The new tests fail on the old code and pass on the new:
+    - `test_glimmer.py` 22 (+4: provenance across the repair, unknown marks, the model's own end
+      still kept, an injection landing in the answer inside a repaired chunk, fallback event marks,
+      nullable string);
+    - `test_chat_output.py` 18 (+1: the audit's reproducer through `ChatOutput`, streaming and not);
+    - `test_messages.py` 23 (+1: 11 texts kept verbatim in content and reasoning, on both
+      formats; raw output, whole and cut, still split);
+    - `test_tool_calls.py` 18 (+1: a 28-case union-type matrix, `anyOf`/`oneOf`, whole and
+      streamed Qwen calls).
+  - Unchanged and passing: `test_harmony.py` 34, both template tests (8 and 4), the other server
+    scripts, the WebUI node tests 25/25.
+  - The header syntax accepts every assistant message the real gpt-oss and Muse-Glimmer templates
+    render (reasoning, answer and tool call messages).
+- **Not done:** the audit's B2 (an integrated test that forces a requeue while the injection drains)
+  and a live run on the GPU.
+- **Status:** active.
+
 ## Documentation and process
 
 ### L-015 Contributor documentation and local paths

@@ -153,6 +153,13 @@ def _glimmer_may_reason(header: str) -> bool:
 
 _HARMONY_HEADER_RE = re.compile(re.escape(CHANNEL) + r"[^<]{0,512}" + re.escape(MESSAGE))
 _GLIMMER_HEADER_RE = re.compile(r"\bto=[^\s<]{1,128}\s*" + re.escape(MESSAGE))
+# A whole header, for history (no token ids): role, recipient, channel, content type. Text that only
+# quotes markup ("<|channel|>final is how a header ends") does not fit
+_NAME = r"[A-Za-z0-9_.\-]+"
+_HARMONY_HEADER_SYNTAX = re.compile(
+    r"\s*(?:[A-Za-z_]+)?\s*(?:to=[^\s<]*)?\s*(?:" + re.escape(CHANNEL) + r"\s*(?:" + _NAME + r")?)?\s*(?:to=[^\s<]*)?"
+    r"\s*(?:(?:" + re.escape(CONSTRAIN) + r")?\s*" + _NAME + r")?\s*")
+_GLIMMER_HEADER_SYNTAX = re.compile(r"\s*(?:[A-Za-z_]+)?\s*(?:to=[^\s<]*)?\s*")
 
 
 @dataclass(frozen = True)
@@ -175,14 +182,62 @@ class MessageFormat:
     reasoning_field: str                 # the template's assistant reasoning field
     effort_kwarg: str                    # the template's reasoning effort variable
     header_re: re.Pattern = field(default = None)
+    header_syntax: re.Pattern = field(default = None)     # a whole header (history)
     control_re: re.Pattern = field(default = None)
 
     def looks_like(self, text: str) -> bool:
-        """Whether stored assistant text is raw output of this format: it starts with a header, or
-        holds one. An answer that only mentions the tokens is left alone: history has no token ids."""
+        """Whether stored assistant text is raw output of this format. History has no token ids, so
+        this goes by structure, and the whole text must pass: messages from end to end (see
+        _whole_messages). An answer that only mentions or quotes the markup, or starts with a word
+        like "to=", is left alone (audit A2, 2026-11-11: such answers used to be emptied)."""
         t = text.lstrip()
-        return t.startswith(START) or t.startswith(self.implicit_header or START) or \
-            (self.name == "glimmer" and t.startswith("to=")) or bool(self.header_re.search(text))
+        if not (t.startswith(START) or t.startswith(self.implicit_header or START) or
+                t.startswith("to=") or self.header_re.search(text)):
+            return False
+        return _whole_messages(_history_prompt(t, self) + t, self)
+
+
+def _history_prompt(t: str, fmt: "MessageFormat") -> str:
+    """The "<|start|>assistant" the prompt supplied, for stored output that starts in its first header
+    (a channel, or a recipient: " to=self<|message|>...")."""
+    if (fmt.implicit_header and t.startswith(fmt.implicit_header)) or t.startswith("to="):
+        return START + "assistant "
+    return ""
+
+
+def _whole_messages(text: str, fmt: "MessageFormat") -> bool:
+    """Whether text is a run of whole messages: every header fits the format's header syntax and ends
+    at <|message|>, and nothing but whitespace stands between a message end and the next header. Two
+    allowances: the text may open inside a body, closed by a message end (a reasoning field stored
+    with markup after it), and the last header may be cut (output cut by max_tokens). At least one
+    message is needed."""
+    state, lead, messages, header = "lead", False, 0, ""
+    for kind, s, _ in split_events(text, control_re = fmt.control_re):
+        if state == "header" and (kind == "text" or s in fmt.header_controls):
+            header += s
+            if len(header) > MAX_HEADER or not fmt.header_syntax.fullmatch(header):
+                return False            # words in a header: a quote of the markup, not a header
+        elif kind == "text":
+            if state == "expect" and s.strip():
+                return False            # text outside any message
+            if state == "lead" and s.strip():
+                lead = True
+        elif state == "header":
+            if s != MESSAGE:
+                return False            # an end inside a header, or a header within a header
+            state, messages = "body", messages + 1
+        elif s == START or s == fmt.implicit_header:
+            if state == "lead" and lead:
+                return False            # text then a header: a quote of the markup, not a body
+            state, header = "header", (s if s == fmt.implicit_header else "")
+        elif s in fmt.message_end or s in fmt.turn_end:
+            if state == "expect" or (state == "lead" and not lead):
+                return False
+            messages += state == "lead"
+            state = "expect"
+        elif state != "body":
+            return False                # <|message|> (or <|constrain|>) outside a header
+    return messages > 0
 
 
 def _format(**kw) -> MessageFormat:
@@ -210,6 +265,7 @@ HARMONY = _format(
     reasoning_field = "thinking",
     effort_kwarg = "reasoning_effort",
     header_re = _HARMONY_HEADER_RE,
+    header_syntax = _HARMONY_HEADER_SYNTAX,
 )
 
 GLIMMER = _format(
@@ -231,6 +287,7 @@ GLIMMER = _format(
     reasoning_field = "reasoning_content",
     effort_kwarg = "reasoning_strength",
     header_re = _GLIMMER_HEADER_RE,
+    header_syntax = _GLIMMER_HEADER_SYNTAX,
 )
 
 FORMATS = (HARMONY, GLIMMER)
@@ -282,21 +339,32 @@ def looks_like_harmony(text: str) -> bool:
 
 def split_events(text: str, ids = None, control_ids: dict[int, str] | None = None,
                  pieces: list[str] | None = None, injected: list[bool] | None = None,
-                 control_re: re.Pattern = HARMONY.control_re) -> list[tuple[str, str, bool]]:
+                 control_re: re.Pattern = HARMONY.control_re) -> list[tuple[str, str, bool | None]]:
     """Text as ("text", s, injected) / ("ctrl", token, injected) events. With the chunk's token
     pieces (when they add up to the text, i.e. no UTF-8 repair happened in it) the split is exact,
     token by token, and injected marks the tokens an injection forced. Otherwise, with ids, a control
     string counts only when it matches the next control id among them, in order (a control spelled
     with ordinary tokens before a real one of the same kind, in one multi-token chunk, is the one case
-    this misreads), and nothing is marked injected. Without ids every control string counts."""
+    this misreads). The k-th control matched is the k-th control token, so it keeps that token's
+    injected mark, and a text run keeps its tokens' mark when they all agree (the repair changes
+    characters, never which token a control is). With marks that cannot be lined up with the ids
+    (a list of another length), a control's provenance is unknown: injected is None, which never
+    counts as the model's own (see _close). Without ids every control string counts."""
+    flags = None            # per token, lined up with ids
+    unknown = False         # injected marks given that cannot be lined up with the ids
+    if ids is not None and injected is not None:
+        if len(injected) == len(ids):
+            flags = [bool(f) for f in injected]
+        else:
+            unknown = any(injected)
     if pieces is not None and ids is not None and control_ids is not None and \
             len(pieces) == len(ids) and "".join(pieces) == text:
         out = []
         for k, (i, piece) in enumerate(zip(ids, pieces)):
-            inj = bool(injected and k < len(injected) and injected[k])
             if i in control_ids and piece == control_ids[i]:
-                out.append(("ctrl", piece, inj))
+                out.append(("ctrl", piece, flags[k] if flags is not None else (None if unknown else False)))
             elif piece:
+                inj = flags is not None and flags[k]
                 if out and out[-1][0] == "text" and out[-1][2] == inj:
                     out[-1] = ("text", out[-1][1] + piece, inj)
                 else:
@@ -304,20 +372,28 @@ def split_events(text: str, ids = None, control_ids: dict[int, str] | None = Non
         return out
     expected = None
     if ids is not None and control_ids is not None:
-        expected = [control_ids[i] for i in ids if i in control_ids]
-    out, pos, k = [], 0, 0
+        expected = [(k, control_ids[i]) for k, i in enumerate(ids) if i in control_ids]
+
+    def run_mark(lo: int, hi: int) -> bool:
+        # Tokens ids[lo:hi] wrote this text run: injected only if every one of them was
+        return flags is not None and hi > lo and all(flags[lo:hi])
+
+    out, pos, k, tok = [], 0, 0, 0     # tok: the first token after the last matched control
     for m in control_re.finditer(text):
         c = m.group(0)
+        at, inj = tok, False
         if expected is not None:
-            if k >= len(expected) or expected[k] != c:
+            if k >= len(expected) or expected[k][1] != c:
                 continue        # spelled with ordinary tokens: literal text
+            at = expected[k][0]
             k += 1
+            inj = flags[at] if flags is not None else (None if unknown else False)
         if m.start() > pos:
-            out.append(("text", text[pos:m.start()], False))
-        out.append(("ctrl", c, False))
-        pos = m.end()
+            out.append(("text", text[pos:m.start()], run_mark(tok, at)))
+        out.append(("ctrl", c, inj))
+        pos, tok = m.end(), at + 1
     if pos < len(text):
-        out.append(("text", text[pos:], False))
+        out.append(("text", text[pos:], run_mark(tok, len(ids)) if ids is not None else False))
     return out
 
 
@@ -501,8 +577,13 @@ class MessageParser:
         self.raw_pending = raw
         self.expect_ws = ""
 
-    def _event(self, kind: str, s: str, injected: bool = False):
+    def _event(self, kind: str, s: str, injected: bool | None = False):
         f = self.fmt
+        if self.inject_tracked and self.inject_pending and injected is False and \
+                getattr(self, "_event_injected", None) is True:
+            # The injected tokens are one contiguous run: a token of the model's right after them
+            # (same chunk, which the caller could not split after a UTF-8 repair) ends the injection
+            self.injection_done()
         self._event_injected = injected
         if injected and self.state == "body" and self.route == "content":
             # Injected end of reasoning that arrived after the model had moved on to its answer:
@@ -638,11 +719,14 @@ class MessageParser:
     def _close(self, end_token: str | None = None):
         if self.route == "held_tool":
             # Opened while an injection was pending. Cut by the injected message end: discarded. The
-            # job ended at the call's stop token before the injection landed: a complete call
+            # job ended at the call's stop token before the injection landed: a complete call. Only an
+            # end known to be the model's (injected False) counts as its own; an unknown provenance
+            # (None, see split_events) counts as injected, so a call the injection cut is never returned
             call, body = self.call, self.body
             self.call, self.body = None, ""
-            own_end = end_token is not None and self.inject_tracked and not getattr(self, "_event_injected", False) \
-                and end_token in (self.fmt.message_end | self.fmt.call_end)
+            own_end = end_token is not None and self.inject_tracked and \
+                getattr(self, "_event_injected", None) is False and \
+                end_token in (self.fmt.message_end | self.fmt.call_end)
             if (end_token is None and self.eos_token in self.fmt.call_end) or own_end:
                 self.call = {"index": self.calls, "id": f"call_{uuid.uuid4().hex[:24]}",
                              "name": call["name"], "raw_header": call["raw_header"]}
@@ -694,14 +778,15 @@ HarmonyParser = MessageParser
 def parse_history(text: str, fmt: MessageFormat = HARMONY) -> tuple[str, str]:
     """(reasoning, content) of an assistant message stored with its raw output, as clients that keep
     the raw text send it back. Recipient messages (tool calls) are dropped: the client's tool_calls
-    field carries those. Never raises."""
+    field carries those. Text that is not raw output as a whole (MessageFormat.looks_like) comes
+    back unchanged, as content. Never raises."""
     if not fmt.looks_like(text):
         return "", text
     p = MessageParser(history = True, fmt = fmt)
-    t = text.lstrip()
-    if (fmt.implicit_header and t.startswith(fmt.implicit_header)) or t.startswith("to="):
+    prompt = _history_prompt(text.lstrip(), fmt)
+    if prompt:
         # Stored without the "<|start|>assistant" the prompt supplied
-        p.prime(START + "assistant ")
+        p.prime(prompt)
     out = p.feed(text)
     rest = p.flush()
     reasoning = out.get("reasoning_content", "") + rest.get("reasoning_content", "")
