@@ -235,6 +235,38 @@ def test_glimmer_raw_content_is_split():
                                    "tool_calls": [call]}], "glimmer")
     assert msgs[0]["reasoning_content"] == "Plan.\n\nChecking." and msgs[0]["content"] == "", msgs
 
+
+def test_history_answers_about_the_markup_are_kept():
+    """Audit A2 (2026-11-11): answers that start with or quote the markup used to be emptied or
+    stripped of it. Only text that is raw output as a whole is parsed."""
+    kept = {
+        "harmony": ["<|start|> is the token that starts messages",
+                    "to=example is an ordinary assignment",
+                    "Harmony output looks like `<|start|>assistant<|channel|>final<|message|>hi<|end|>` in raw form.",
+                    "```\n<|channel|>final<|message|>hi<|end|>\n```",
+                    "<|channel|>final is how a header ends, then <|message|>",
+                    "<|channel|>analysis<|message|>A<|end|> and then the answer comes"],
+        "glimmer": ["<|start|> is the token that starts messages",
+                    "to=example is an ordinary assignment",
+                    "  to=x",
+                    "Glimmer writes `<|start|>assistant to=user<|message|>hi<|eom|>`.",
+                    " to=self<|message|>R<|eom|>, then the answer"],
+    }
+    for fmt, texts in kept.items():
+        for text in texts:
+            for field in ("content", "reasoning_content"):
+                msgs, _ = normalize_messages([{"role": "assistant", "content": "x", field: text}], fmt)
+                stored = msgs[0].get("thinking" if fmt == "harmony" and field == "reasoning_content" else field)
+                assert stored == text, (fmt, field, text, msgs)
+    # Raw output, whole or with its last header cut, is still split
+    for fmt, raw, want in (
+            ("harmony", RAW + "<|end|><|start|>assistant<|channel|>fin", {"thinking": "Need answer.", "content": "Hi there."}),
+            ("harmony", "  " + RAW + "<|return|>", {"thinking": "Need answer.", "content": "Hi there."}),
+            ("glimmer", GRAW + "<|eom|>\n<|start|>assistant to=us", {"reasoning_content": "Think.", "content": "Paris."}),
+            ("glimmer", GRAW.lstrip(), {"reasoning_content": "Think.", "content": "Paris."})):
+        msgs, _ = normalize_messages([{"role": "assistant", "content": raw}], fmt)
+        assert msgs[0] == {"role": "assistant", **want}, (fmt, raw, msgs)
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     failed = 0
