@@ -282,21 +282,32 @@ def looks_like_harmony(text: str) -> bool:
 
 def split_events(text: str, ids = None, control_ids: dict[int, str] | None = None,
                  pieces: list[str] | None = None, injected: list[bool] | None = None,
-                 control_re: re.Pattern = HARMONY.control_re) -> list[tuple[str, str, bool]]:
+                 control_re: re.Pattern = HARMONY.control_re) -> list[tuple[str, str, bool | None]]:
     """Text as ("text", s, injected) / ("ctrl", token, injected) events. With the chunk's token
     pieces (when they add up to the text, i.e. no UTF-8 repair happened in it) the split is exact,
     token by token, and injected marks the tokens an injection forced. Otherwise, with ids, a control
     string counts only when it matches the next control id among them, in order (a control spelled
     with ordinary tokens before a real one of the same kind, in one multi-token chunk, is the one case
-    this misreads), and nothing is marked injected. Without ids every control string counts."""
+    this misreads). The k-th control matched is the k-th control token, so it keeps that token's
+    injected mark, and a text run keeps its tokens' mark when they all agree (the repair changes
+    characters, never which token a control is). With marks that cannot be lined up with the ids
+    (a list of another length), a control's provenance is unknown: injected is None, which never
+    counts as the model's own (see _close). Without ids every control string counts."""
+    flags = None            # per token, lined up with ids
+    unknown = False         # injected marks given that cannot be lined up with the ids
+    if ids is not None and injected is not None:
+        if len(injected) == len(ids):
+            flags = [bool(f) for f in injected]
+        else:
+            unknown = any(injected)
     if pieces is not None and ids is not None and control_ids is not None and \
             len(pieces) == len(ids) and "".join(pieces) == text:
         out = []
         for k, (i, piece) in enumerate(zip(ids, pieces)):
-            inj = bool(injected and k < len(injected) and injected[k])
             if i in control_ids and piece == control_ids[i]:
-                out.append(("ctrl", piece, inj))
+                out.append(("ctrl", piece, flags[k] if flags is not None else (None if unknown else False)))
             elif piece:
+                inj = flags is not None and flags[k]
                 if out and out[-1][0] == "text" and out[-1][2] == inj:
                     out[-1] = ("text", out[-1][1] + piece, inj)
                 else:
@@ -304,20 +315,28 @@ def split_events(text: str, ids = None, control_ids: dict[int, str] | None = Non
         return out
     expected = None
     if ids is not None and control_ids is not None:
-        expected = [control_ids[i] for i in ids if i in control_ids]
-    out, pos, k = [], 0, 0
+        expected = [(k, control_ids[i]) for k, i in enumerate(ids) if i in control_ids]
+
+    def run_mark(lo: int, hi: int) -> bool:
+        # Tokens ids[lo:hi] wrote this text run: injected only if every one of them was
+        return flags is not None and hi > lo and all(flags[lo:hi])
+
+    out, pos, k, tok = [], 0, 0, 0     # tok: the first token after the last matched control
     for m in control_re.finditer(text):
         c = m.group(0)
+        at, inj = tok, False
         if expected is not None:
-            if k >= len(expected) or expected[k] != c:
+            if k >= len(expected) or expected[k][1] != c:
                 continue        # spelled with ordinary tokens: literal text
+            at = expected[k][0]
             k += 1
+            inj = flags[at] if flags is not None else (None if unknown else False)
         if m.start() > pos:
-            out.append(("text", text[pos:m.start()], False))
-        out.append(("ctrl", c, False))
-        pos = m.end()
+            out.append(("text", text[pos:m.start()], run_mark(tok, at)))
+        out.append(("ctrl", c, inj))
+        pos, tok = m.end(), at + 1
     if pos < len(text):
-        out.append(("text", text[pos:], False))
+        out.append(("text", text[pos:], run_mark(tok, len(ids)) if ids is not None else False))
     return out
 
 
@@ -501,8 +520,13 @@ class MessageParser:
         self.raw_pending = raw
         self.expect_ws = ""
 
-    def _event(self, kind: str, s: str, injected: bool = False):
+    def _event(self, kind: str, s: str, injected: bool | None = False):
         f = self.fmt
+        if self.inject_tracked and self.inject_pending and injected is False and \
+                getattr(self, "_event_injected", None) is True:
+            # The injected tokens are one contiguous run: a token of the model's right after them
+            # (same chunk, which the caller could not split after a UTF-8 repair) ends the injection
+            self.injection_done()
         self._event_injected = injected
         if injected and self.state == "body" and self.route == "content":
             # Injected end of reasoning that arrived after the model had moved on to its answer:
@@ -638,11 +662,14 @@ class MessageParser:
     def _close(self, end_token: str | None = None):
         if self.route == "held_tool":
             # Opened while an injection was pending. Cut by the injected message end: discarded. The
-            # job ended at the call's stop token before the injection landed: a complete call
+            # job ended at the call's stop token before the injection landed: a complete call. Only an
+            # end known to be the model's (injected False) counts as its own; an unknown provenance
+            # (None, see split_events) counts as injected, so a call the injection cut is never returned
             call, body = self.call, self.body
             self.call, self.body = None, ""
-            own_end = end_token is not None and self.inject_tracked and not getattr(self, "_event_injected", False) \
-                and end_token in (self.fmt.message_end | self.fmt.call_end)
+            own_end = end_token is not None and self.inject_tracked and \
+                getattr(self, "_event_injected", None) is False and \
+                end_token in (self.fmt.message_end | self.fmt.call_end)
             if (end_token is None and self.eos_token in self.fmt.call_end) or own_end:
                 self.call = {"index": self.calls, "id": f"call_{uuid.uuid4().hex[:24]}",
                              "name": call["name"], "raw_header": call["raw_header"]}
