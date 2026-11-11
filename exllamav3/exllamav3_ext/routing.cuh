@@ -86,6 +86,13 @@ void routing_sel_norm
     const c10::optional<at::Tensor>& gate_sb
 );
 
+void routing_gemv_f32
+(
+    const at::Tensor& hidden,
+    const at::Tensor& gate_t,
+    at::Tensor scores
+);
+
 void routing_std
 (
     const at::Tensor& hidden,
