@@ -108,6 +108,14 @@ def test_tool_call_typed_by_schema():
                                                                          "tags": ["a", "b"]}}], r
 
 
+def test_nullable_string_parameter_stays_a_string():
+    # Audit A3 (2026-11-11): "12345" for ["string", "null"] used to come back as the number 12345
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object", "properties": {
+        "id": {"type": ["string", "null"]}, "ref": {"type": ["string", "null"]}, "n": {"type": ["integer", "null"]}}}}}]
+    r = run(toks(" to=lookup", MESSAGE, atem("lookup", id = "12345", ref = "null", n = "7")), tools = tools)
+    assert r["tool_calls"] == [{"name": "lookup", "arguments": {"id": "12345", "ref": None, "n": 7}}], r
+
+
 def test_untyped_parameter_parses_as_json_when_it_can():
     body = atem("get_time", zone = "-3", label = "local time")
     r = run(toks(" to=get_time", MESSAGE, body), tools = TOOLS)
