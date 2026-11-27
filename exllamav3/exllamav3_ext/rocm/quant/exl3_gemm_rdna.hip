@@ -670,6 +670,12 @@ int exl3_mgemm_gr
         if (bszm_out > num_indices) bszm_out = num_indices;
     }
 
+    // Range filtering stages the filtered indices and weights in fixed device arrays of MAX_INDICES entries
+    // (exl3_gemm_kernel_rdna.hip.h), written with no bound check. The mgemv routes decline past 128 slots,
+    // so a larger bundle would reach the cooperative kernel and overrun them (upstream 4bd49462)
+    TORCH_CHECK(min_index < 0 || MAX(bszm_in, bszm_out) <= MAX_INDICES,
+                "exl3_mgemm: expert-range filtering supports at most ", MAX_INDICES, " slots");
+
     if (weights)
     {
         TORCH_CHECK_DIM(weights.value(), 2);
