@@ -487,8 +487,12 @@ rocm_tools/build_rocm10.sh` (rc 0). The extension it built differs from the inst
 source, `setup.py` or toolchain package changed since `8f10ad69…` was built (2026-10-27) and
 rebuilt bit-identical (2026-11-10, without those two variables). That build was never run on the
 GPU, so the validated `8f10ad69…` was put back and the new one kept in the work-log folder
-(`install/build-e179286a-not-used/`); the dist-info `RECORD` hash of the `.so` is stale. Cause not
-investigated (candidates: the two variables). With the installed copy and no `PYTHONPATH`:
+(`install/build-e179286a-not-used/`); the dist-info `RECORD` hash of the `.so` is stale. A second
+build as a wheel, without the two variables, gave the same `13e4d909…`: the build is deterministic
+and the variables are not the cause. The system packages the host code compiles against changed
+after 2026-11-10 (pacman log: python 3.14.9 → 3.14.10, gcc and gcc-libs 16.2.1 r23 → r501, glibc,
+clang/llvm 23.1.4 → 23.1.5), the likely cause. The next GPU round should run on the new build, then
+install it. With the installed copy and no `PYTHONPATH`:
 `tok_cut_chat.py` 32695/32696; `gate_min --tiers 1` PASS (13 server scripts, WebUI node 25/25);
 the standalone server's no-GPU suite (outside this repository) 20/20.
 
