@@ -463,7 +463,7 @@ new case was also run against the code before the fix and failed there.
 | `exl3_webui` `node --test` | 25/25 |
 | `check_private_info.py` | clean |
 
-Not run: a live GPU pass on gpt-oss or Muse-Glimmer (the changes are parsing only). The audit's
+Live pass on Muse-Glimmer on 2026-11-27 (section "GPU round, 2026-11-27"): 8/8, API 24/24. The audit's
 B2 (a requeue while the injection drains) was closed on 2026-11-27 as not reachable from the server
 (L-038): `rocm_tools/exl3_server/test_job_contract.py` 3/3, and it fails when `make_job` is given a
 requeue budget.
@@ -491,10 +491,33 @@ GPU, so the validated `8f10ad69…` was put back and the new one kept in the wor
 build as a wheel, without the two variables, gave the same `13e4d909…`: the build is deterministic
 and the variables are not the cause. The system packages the host code compiles against changed
 after 2026-11-10 (pacman log: python 3.14.9 → 3.14.10, gcc and gcc-libs 16.2.1 r23 → r501, glibc,
-clang/llvm 23.1.4 → 23.1.5), the likely cause. The next GPU round should run on the new build, then
-install it. With the installed copy and no `PYTHONPATH`:
+clang/llvm 23.1.4 → 23.1.5), the likely cause. The new build was validated on the GPU and installed
+the same day (next section). With the installed copy and no `PYTHONPATH`:
 `tok_cut_chat.py` 32695/32696; `gate_min --tiers 1` PASS (13 server scripts, WebUI node 25/25);
 the standalone server's no-GPU suite (outside this repository) 20/20.
+
+## GPU round, 2026-11-27 (L-040; L-039's rebuilt extension; L-038 live)
+
+gfx1100 (RX 7900 XT), Python 3.14.10, the ROCm 10 pip SDK. Branch `fix/rocm-mgemm-range-filter-bound`
+`36aea0a2` built as a wheel (`MAX_JOBS=6 PYTORCH_ROCM_ARCH=gfx1100`, the `build_rocm10.sh`
+environment, rc 0, ~15 min); its extension, sha256 `d945bb53…`, is `13e4d909…` (section above)
+plus the L-040 check. Runs with `PYTHONPATH=<extension dir>:<branch tree>` unless noted. CPU
+package power read from RAPL during the round: 85 W on average, 171 W at most (the maintainer's
+200 W ceiling for long runs was not reached). No GPU reset, page fault or MES error in the kernel
+log. Evidence in the work-log folder `rocm_exl3-work-2026-11-27/gpu-round/`.
+
+| Run | Result |
+|---|---|
+| `tests/test_mgemm_range_filter_bound_.py` | 2/2 (1 and 16 tokens): 128 slots match the per-expert GEMMs, 144 are refused with the new message, the device stays usable. Not run against the old extension: there the 144-slot case writes past the staging arrays on the GPU |
+| A/B on the served Qwen3.8-27B config (`-cs 128000 -cq 4 -chunk_size 1024 -mtp -ndt 3`), `ab_run.sh`, 3 alternated runs per arm, installed `8f10ad69…` vs `d945bb53…` | prefill +0.10%, decode +0.04% (43.5 t/s), MTP +0.11% (98.6 t/s), acceptance 0.720 on both: no difference |
+| `gate_min.sh --tiers 234 -m Qwen3.8-27B` | PASS: 65 steps with rc 0 and no failure, `test_dflash2.py` with its listed deselect; the smoke text is byte-identical to the 2026-10-27 gate's |
+| `harmony_live_check.py`, Muse-Glimmer-30B `-cs 16384`, greedy | 8/8 = token-id oracle, the same cases and lengths as on 2026-11-10 |
+| API matrix on a Muse-Glimmer server (the 2026-11-10 script with the format's tokens as an argument: raw `to=self<|message|>`, stop `<|eom|>`, `/props` `glimmer`) | 24/24, decode 42.73 t/s (42.7 on 2026-11-10). With the gpt-oss tokens the three format-specific checks fail as expected (21/24, kept as `api_matrix_muse_gptoss-checks.out`) |
+
+**Installed package.** After the merge (`develop` `b5e367fe`) the wheel was installed
+(`pip install --no-deps --force-reinstall`); its Python is file-for-file the `develop` tree's, and
+the extension is now `d945bb53…` (the replaced `.so` and dist-info are in `gpu-round/install-before/`).
+From the installed package, no `PYTHONPATH`: the MGEMM test 2/2; `gate_min --tiers 1` PASS.
 
 ## Recording results
 

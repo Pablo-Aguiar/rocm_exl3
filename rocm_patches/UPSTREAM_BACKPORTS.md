@@ -586,7 +586,7 @@ it re-checks these when they land. Only the correctness fix that this tree runs 
 same day; the one fix this tree runs into was taken early from it. "Clean" or "conflicts" is
 `git cherry-pick --no-commit` onto `develop` `1d2ae019` plus the tokenizer picks. Files the ROCm
 build replaces (`setup.py` `ROCM_EXCLUDE`) need a port to their `_rdna` sibling. Applied ones are
-L-039.
+L-039 and L-040.
 
 ### Applied (L-039, branch `fix/turboderp-backports-v167`)
 
@@ -595,6 +595,12 @@ L-039.
 | `51040b65` + `641c26f8` (from `dev`) | tokenizer: each long-input cut (inputs past 32768 characters are cut at newline runs and encoded as one parallel batch) is checked against the tokenizer on a window of its own text; a failing cut is dropped | **affects the served models.** A whitespace-only line (`"\n    \n"`, one token to Qwen) at a cut gave chunked ids that differ from the whole text's, so the next turn of a long conversation reused only the prefix before the first bad cut: 7955 of 32697 tokens on Qwen3.8-27B, a chat-shaped 80k-character prompt. Clean; upstream's two tools moved from `tests/tools/` to the flat `tests/` (`bb3344a4`). |
 | `43263f24` | QSA: the indexer's lazily created selection weights are released on unload | clean; Python. Only matters for unload/layer streaming of a QSA model. |
 | `0c325eff` | `examples/chat.py`: aggregate t/s with `/n` | clean (left over from the 2026-11-06 `dev` look) |
+
+### Applied (L-040, branch `fix/rocm-mgemm-range-filter-bound`)
+
+| upstream | change | notes |
+|---|---|---|
+| `4bd49462` | MGEMM: refuse expert-range filtering past the 128-slot index buffer | **the sibling has the same overrun** (`v_indices`/`v_weights[128]` in `exl3_gemm_kernel_rdna.hip.h`, and the RDNA mgemv routes decline past 128 slots, so the cooperative kernel gets them). The check ported to `rocm/quant/exl3_gemm_rdna.hip`, upstream's test adapted as `tests/test_mgemm_range_filter_bound_.py`: 2/2 on gfx1100 (2026-11-27). Reached by `-mcs` only. |
 
 ### Candidates, not applied yet
 
@@ -607,7 +613,6 @@ no CPU-MoE model that runs safely: Mistral-Small-4 with CPU MoE ended in a kerne
 | `494edd29` | MoE routing on the fp32 router projection for qwen4_exp (512 experts: the 10th/11th logit margin is routinely below fp16 resolution) | `routing.cu` is replaced by `rocm/routing_rdna.hip`: port there; `block_sparse_mlp_routing.py` conflicts. Validate with a KL or agreement run on a qwen4_exp model. |
 | `63efe980` | QSA: indexer scores fp32 through the top-k (ties at the `block_topk` boundary otherwise) | `dsa_topk.cu` is compiled as-is, conflicts in it and in `dsa_triton.py`; +16 MiB slab. Same model as above. |
 | `35192fc8` + `045838d3` | CPU-MoE idle workers: 100 us naps for ~50 ms, then 10 ms (upstream: 200% → 2% CPU when idle) | `moe_handoff.cu` → `rocm/cpu/moe_handoff_rdna.hip` (same 50 us loop there, port by hand); `moe_mul1.cpp` as-is (conflicts unless taken with the first); `parallel/` is n/a. Check that the first token after an idle gap is not later. |
-| `4bd49462` | MGEMM: refuse expert-range filtering past the 128-slot index buffer | **the sibling has the same overrun** (`v_indices`/`v_weights[128]` in `exl3_gemm_kernel_rdna.hip.h`, and the RDNA mgemv routes decline past 128 slots, so the cooperative kernel gets them). Ported on branch `fix/rocm-mgemm-range-filter-bound` (not merged): the check in `exl3_gemm_rdna.hip`, upstream's test adapted as `tests/test_mgemm_range_filter_bound_.py`; `hipcc_probe.sh` compiles it. Merge after the test passes on the GPU. Reached by `-mcs` only. |
 
 ### Not applied
 

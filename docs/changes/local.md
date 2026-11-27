@@ -697,6 +697,27 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
     prefix reused 7955/32697 before, 32695/32696 after. Scripts and outputs in the work-log folder
     `rocm_exl3-work-2026-11-27/tokenizer/`.
   - Not run: `43263f24` on a QSA model (none on disk); it is one attribute reset in `unload()`.
+  - The package reinstalled for it rebuilt the extension (`13e4d909…`, system headers changed);
+    that build, with L-040, was validated on the GPU and installed the same day (L-040).
+
+### L-040 MGEMM expert-range filtering bounded to its staging arrays (turboderp `4bd49462`; PLAN F1.9)
+- **Problem:** with expert-range filtering (`min_index >= 0`, the CPU-split expert maps of `-mcs`),
+  a routed bundle of more than 128 slots made `exl3_mgemm` write past two device arrays.
+- **Root cause:** the cooperative kernel stages the filtered indices and weights in
+  `v_indices`/`v_weights[128]`, written up to `max(bszm_in, bszm_out)` with no bound check. The RDNA
+  mgemv routes decline bundles past 128 slots, so such a bundle reaches the cooperative kernel. The
+  RDNA sibling (`rocm/quant/exl3_gemm_rdna.hip`, which the ROCm build compiles instead of
+  `exl3_gemm.cu`) has the same arrays as upstream's.
+- **Solution:** upstream's host-side check, ported to the sibling: range filtering past 128 slots is
+  refused with an error. Upstream's test adapted to this binding as
+  `tests/test_mgemm_range_filter_bound_.py`.
+- **Commits:** `36aea0a2`; branch `fix/rocm-mgemm-range-filter-bound`, merged at `b5e367fe`.
+- **Validation:** **Validated** on gfx1100 (TESTING "GPU round, 2026-11-27").
+  - The test 2/2 (1 and 16 tokens): 128 slots match the per-expert GEMMs, 144 are refused, the
+    device stays usable. Not run against the old extension, where it would overrun on the GPU.
+  - `gate_min --tiers 234` PASS on the rebuilt extension; served Qwen3.8-27B config A/B against
+    the previous extension: no difference (within 0.11%, same MTP acceptance).
+  - Not run: a `-mcs` model reaching more than 128 slots (none on disk that runs safely).
 
 ## Documentation and process
 
