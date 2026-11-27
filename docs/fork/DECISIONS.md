@@ -102,6 +102,13 @@ Status values:
   - a file-by-file diff of turboderp `exllamav3_ext/rocm/` against the fork's siblings;
   - performance and correctness on gfx1100 for both;
   - which C-records upstream already covers.
+- **Evidence so far (2026-11-23, outside this repository):** the bundled server, adapted to run
+  on turboderp's official v1.6.7 ROCm wheels, served Qwen3.8-27B with MTP on gfx1100 at the same
+  decode speed, MTP acceptance and prefill as this fork, with about 365 MiB less VRAM; its API and
+  WebUI checks passed. Two of this fork's library fixes are missing there (L-020 sampling
+  containment, L-004 NaN draft score), so the server recreates a stopped generator instead. Not
+  compared: MoE models with CPU offload, quality (KL), other GPUs. This covers the "performance on
+  gfx1100" input for one dense model only.
 - **Constraint until decided:** keep layer A, and keep backporting.
 
 ### ADR-009 Follow upstream numerics at syncs
