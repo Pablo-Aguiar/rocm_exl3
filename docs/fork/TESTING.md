@@ -463,8 +463,10 @@ new case was also run against the code before the fix and failed there.
 | `exl3_webui` `node --test` | 25/25 |
 | `check_private_info.py` | clean |
 
-Not run: a live GPU pass on gpt-oss or Muse-Glimmer (the changes are parsing only), and the
-audit's B2 (an integrated test forcing a requeue while the injection drains).
+Not run: a live GPU pass on gpt-oss or Muse-Glimmer (the changes are parsing only). The audit's
+B2 (a requeue while the injection drains) was closed on 2026-11-27 as not reachable from the server
+(L-038): `rocm_tools/exl3_server/test_job_contract.py` 3/3, and it fails when `make_job` is given a
+requeue budget.
 
 ## Long-prompt tokenizer cuts, 2026-11-27 (L-039, PLAN F1.9)
 
