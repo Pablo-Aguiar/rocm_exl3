@@ -1,6 +1,6 @@
 """Long-prompt tokenization benchmark: time and correctness of the chunked encode path.
 
-    python tests/tools/bench_chunk.py MODEL_DIR... 262144,1048576 [--traps] [--seed S]
+    python tests/bench_chunk.py MODEL_DIR... 262144,1048576 [--traps] [--seed S]
 
 Builds a prompt of about the given token count, times `Tokenizer.encode` (the feature under test),
 and reports its ids against the single-threaded whole-text encode, which is the oracle: a prompt is
@@ -13,7 +13,7 @@ One line of JSON per (model, size).
 """
 import argparse, json, os, random, statistics, sys, time
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from exllamav3.architecture import architectures
 from exllamav3.tokenizer.tokenizer import Tokenizer
 

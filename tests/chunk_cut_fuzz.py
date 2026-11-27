@@ -7,14 +7,14 @@ field; this walks a whitespace run across the positions the splitter can cut at,
 that class is a failing check instead of a slow session. The special-token mode is covered by
 tests/tokenizer/test_chunking.py, not here.
 
-    python tests/tools/chunk_cut_fuzz.py MODEL_DIR... [--rounds N] [--seed S] [--chars N]
+    python tests/chunk_cut_fuzz.py MODEL_DIR... [--rounds N] [--seed S] [--chars N]
 
 MODEL_DIR is the directory of a model (config.json, tokenizer.json and tokenizer_config.json); the model
 itself is not loaded. Exits non-zero if any case disagrees.
 """
 import argparse, os, random, sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from exllamav3.model.config import Config
 from exllamav3.tokenizer.tokenizer import Tokenizer, _CHUNK_MIN_CHARS, _CHUNK_MAX, _CHUNK_TARGET_CHARS
 
