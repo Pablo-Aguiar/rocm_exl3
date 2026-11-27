@@ -1,7 +1,7 @@
 # Release notes: `develop` against CarouselAether `main`
 
 What this fork (layer B) adds on top of CarouselAether's ROCm port (layer A, `main` at
-`5226de53`, itself on turboderp v1.5.3). Written from the change records on 2026-10-27; each line
+`5226de53`, itself on turboderp v1.5.3). Written from the change records on 2026-10-27, brought up to L-039 on 2026-11-27; each line
 names its record, where the cause, the commits and the evidence are. Nothing here has been
 released or published yet (PLAN F9).
 
@@ -32,6 +32,13 @@ SDK, torch `2.15.0.dev+rocm10.0`. Other parts are untested unless a record says 
   dropped). [L-029]
 - **CPU MoE host affinity** is given back when the last offload model is unloaded, so a reload with
   another `-mct` is placed for its own worker count. [L-028], [R-015]
+- **gpt-oss decoded to garbage**: the ROCm MoE decode route was taken for experts it does not
+  support (bias, `swiglu_oai`, padding); it is now limited to the supported quant paths, and
+  `rocm_tools/moe_decode_route_check.py` checks a new MoE architecture. [L-035]
+- **Long conversations lost their prefix cache**: a prompt past 32k characters with a
+  whitespace-only line (an indented blank line in pasted code) tokenized differently from the
+  whole text, and the next turn re-prefilled most of it (7955 of 32697 tokens reused on
+  Qwen3.8-27B, 32695 after). turboderp's fix, taken from `dev` ahead of a release. [L-039]
 
 ## Performance
 
@@ -41,6 +48,12 @@ Measured on the reference machine with the served configurations (five alternate
   kernel series, prefill +29.7%, decode +8.7%, MTP decode +20.3%. Worker pinning is the default. [L-027]
 - **GatedDeltaNet** b/a projection in one pass for up to 16 rows (Qwen3.8-27B): decode +3.75%, MTP
   +1.6–3.7%. [L-026]
+
+VRAM, measured on the server with the served flags; speed unchanged:
+
+- The load-time chunk size follows `-pcs`: +874 MiB free on Qwen3.8-27B, +740 MiB on
+  Qwen3.8-Flash-Next. [L-033]
+- Empty allocator segments are released after warmup: +276 / +346 MiB free. [L-034]
 
 ## turboderp backports
 
@@ -57,6 +70,11 @@ not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/
 - v1.6.4 and v1.6.5: cache edge for drafting jobs, tokenizer chunking (#545, #564), routing and
   n-gram table validation (#525, #526), static workspaces never destroyed, `-hq` promotion for
   the QSA indexer and Laguna, sampler past-ids flag (#557), `list_tensors()` prefix. [L-025]
+- v1.6.6: split-registry order for `-mcs` with MTP (#573), the new loop detector (primed with the
+  prompt; the server's `-lw` turns it on or off), and an early pick from `dev` of the paged
+  prefill tile key. [L-030], [L-031], [L-032]
+- v1.6.7 and `dev`: long-prompt tokenizer cuts (#599, #601), QSA selection weights released on
+  unload. Four kernel candidates wait for a model to validate them on. [L-039]
 
 ## Server and WebUI (`rocm_tools/`)
 
@@ -70,6 +88,11 @@ not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/
 - **VRAM headroom check** after warmup refuses a configuration that leaves the GPU nearly full.
   [L-023], [R-019]
 - **`/props`** reports the `rocm_py` patch state. [R-012]
+- **OpenAI Harmony (gpt-oss) and Muse-Glimmer**: reasoning, final answer, function tool calls,
+  multi-turn history and streaming for both formats (`-chf`), with the injected end of reasoning
+  tracked by position, so it is never taken for the model's own. An audit's three defects
+  (a held tool call returned after a UTF-8 repair, history that starts with or quotes markup,
+  a `["string", "null"]` argument made a number) are fixed. [L-036], [L-037], [L-038]
 - **llama.cpp WebUI** front end, built from a pinned llama.cpp revision, started with the server
   (`-no_webui` turns it off), with server tools confined to a root folder. [L-007], [L-018]
 
@@ -117,6 +140,16 @@ not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/
 [L-027]: ../changes/local.md
 [L-028]: ../changes/local.md
 [L-029]: ../changes/local.md
+[L-030]: ../changes/local.md
+[L-031]: ../changes/local.md
+[L-032]: ../changes/local.md
+[L-033]: ../changes/local.md
+[L-034]: ../changes/local.md
+[L-035]: ../changes/local.md
+[L-036]: ../changes/local.md
+[L-037]: ../changes/local.md
+[L-038]: ../changes/local.md
+[L-039]: ../changes/local.md
 [R-015]: ../changes/reviews.md
 [R-001]: ../changes/reviews.md
 [R-002]: ../changes/reviews.md
