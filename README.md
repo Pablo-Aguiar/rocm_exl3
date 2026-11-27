@@ -3,7 +3,7 @@
 
 This is a **ROCm fork of [ExLlamaV3](https://github.com/turboderp-org/exllamav3)** by turboderp, built on
 [CarouselAether's ROCm port](https://github.com/CarouselAether/rocm_exl3) and tracking upstream **v1.5.3**, with
-fixes backported from turboderp's later releases (up to v1.6.6; see
+fixes backported from turboderp's later releases (up to v1.6.7, plus early picks from `dev`; see
 [`rocm_patches/UPSTREAM_BACKPORTS.md`](rocm_patches/UPSTREAM_BACKPORTS.md)). Its repository is
 [`Pablo-Aguiar/rocm_exl3`](https://github.com/Pablo-Aguiar/rocm_exl3), branch `develop`. If you are on NVIDIA, you
 want [the upstream repo](https://github.com/turboderp-org/exllamav3): this one builds for CUDA too, but adds
@@ -12,6 +12,27 @@ nothing there.
 The Python package is still named `exllamav3`, so it is a drop-in replacement for code that imports it. For a
 server, use the bundled one (see [Server](#server)).
 Only the repository is renamed.
+
+### This fork or turboderp's own ROCm build?
+
+Since v1.6.0 turboderp's ExLlamaV3 has a ROCm backend of its own, with official ROCm wheels. Measured
+once on this fork's reference machine (RX 7900 XT, gfx1100, ROCm 10; Qwen3.8-27B 3.0 bpw with MTP
+drafting, 2026-11-23), official v1.6.7 matched this fork in decode speed (85.7 vs 83.6 t/s), MTP
+acceptance (0.753 vs 0.763) and prefill, and used about 365 MiB less VRAM. That is one dense model;
+MoE models with CPU offload were not compared. Choosing between the two backends for this fork's
+future is an open decision ([ADR-008](docs/fork/DECISIONS.md), PLAN F8.1).
+
+What this fork adds over the official build today:
+
+- the bundled OpenAI-compatible server with the llama.cpp WebUI ([Server](#server)), including
+  OpenAI Harmony (gpt-oss) and Muse-Glimmer parsing;
+- library fixes the official build does not have: a sampling failure is contained in its job
+  instead of stopping the generator (L-020), and a NaN MTP draft score cuts the draft window
+  instead of raising (L-004);
+- fixes taken from turboderp's `dev` before they reach a release, such as the long-prompt
+  tokenizer cuts that cost long conversations their prefix cache (L-039).
+
+The change records are in [`docs/changes/local.md`](docs/changes/local.md).
 
 > **About this tree.** The repository has three layers:
 >
