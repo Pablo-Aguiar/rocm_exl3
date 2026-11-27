@@ -14,7 +14,7 @@ Kind:
 | **L** | Legacy guard kept for A/B, off by default (the defect it guarded is fixed) |
 | **I** | Informational |
 
-Line numbers are for `develop` `9b296a6c`. Records: [../changes/carouselaether.md](../changes/carouselaether.md)
+Line numbers are for `develop` `906a7929`. Records: [../changes/carouselaether.md](../changes/carouselaether.md)
 (C-…) and [../changes/local.md](../changes/local.md) (L-…).
 
 | Line | Patch | Switch (default) | Kind | Record | Notes |
@@ -23,7 +23,7 @@ Line numbers are for `develop` `9b296a6c`. Records: [../changes/carouselaether.m
 | 196 | `triton.compile` aliases `asm['hsaco']` → `asm['cubin']` | none (always) | C | C-004 | bc_attn reads the NVIDIA spelling; patched at `triton.compile` because bc_mla imports it directly |
 | 235 | attention smem budget from `sharedMemPerBlock` | `EXL3_ROCM_SMEM_LIMIT` (on) | C | C-025 | 64 KB on RDNA |
 | 267 | DSA split kernel `BLOCK_H=8`, 8 warps | `EXL3_ROCM_DSA_TUNE` (on) | P | C-011 | spills 2050 → 438 |
-| ~~312~~ | QSA stale score tail filled with −inf before eager BC steps | ~~`EXL3_ROCM_QSA_TAIL`~~ | — | L-008 | **Retired 2026-10-20** (`17d6d7d4`): the C++ bound (`03d00429` + `96838c94` + `435850ee`) covers it. |
+| ~~312~~ | QSA stale score tail filled with −inf before eager BC steps | ~~`EXL3_ROCM_QSA_TAIL`~~ | — | L-008 | **Retired 2026-10-20** (`a8c9493c`): the C++ bound (`03d00429` + `96838c94` + `435850ee`) covers it. |
 | 380 | DSA decode MQA kernel (`rocm_py/dsa_decode_rdna.py`) | `EXL3_ROCM_DSA_DECODE` (on) + `_DECODE_*` tiling | P | C-017 | Q_SPLIT/OUT_LATENT fall back to upstream |
 | 404 | DSA prefill MQA kernel (`rocm_py/dsa_prefill_rdna.py`) | `EXL3_ROCM_DSA_PREFILL` (on) + `_PREFILL_*` | P | C-020 | |
 | 425 | MLA LDS fit (unfold `BLOCK_K`, MHA-prefill kv tile / stages) | `EXL3_ROCM_MLA_LDS_FIT` (on) | **C** | C-027 | GLM-5.3-Flash fails to load without it |

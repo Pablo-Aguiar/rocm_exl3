@@ -1,6 +1,6 @@
 # Divergences from upstream
 
-This page compares `develop` (`9b296a6c`) with two upstreams:
+This page compares `develop` (`906a7929`) with two upstreams:
 
 - the turboderp tag it derives from (**v1.5.3**);
 - turboderp's current `master` (**`a3bfbfd0`, v1.6.3**, fetched 2026-10-17).
@@ -16,7 +16,7 @@ git log --format=%b v1.5.3..develop | grep 'cherry picked from'               # 
 
 ## 1. Size of the surface
 
-At `9b296a6c` the diff touches 328 files (+77,688 / −933). Most of it is in fork-owned
+At `906a7929` the diff touches 328 files (+77,688 / −933). Most of it is in fork-owned
 directories that do not exist upstream:
 
 | Path | Files | Lines added |
@@ -109,7 +109,7 @@ remains, for example `glm4v.py`, `qwen3_5.py`, `stloader.*`, `q_cache_kernels.cu
 | **Features added or changed** | Server and WebUI (C-031, L-006, L-007, L-009); n-gram table lock (C-023); `-pcs` and warmup; DFlash draft rows (C-029) |
 | **Behaviour changes vs upstream** | HIP graphs off on ROCm (L-002; upstream did the same in `96838c94`); server-only defaults `EXL3_MOE_CPU_PIN=1` and one worker per physical core; server sets `EXL3_ROCM_HIP_GRAPHS=0`; `ROCPROFILER_REGISTER_ENABLED=0` (backport); JIT on ROCm to become an error (ADR-006, planned) |
 | **Workarounds and limits** | QSA tail patch (to be replaced by C++); `os._exit` at server exit (teardown segfault); `-asnf` must not be used; TP unavailable; RDNA4 compile-only; WMMA GEMM untested on gfx1100 hardware (C-016) |
-| **Redundant or likely redundant after upstream updates** | `EXL3_ROCM_PREFILL_SPLITS`/`KV_UPDATE_ROWS` vs `79d0b817`; `93e2f589` vs `96d4db13`; the server's pin override vs `b28e19da`; the server's `image_token_id` fallback (`7b8b95aa`), redundant on `develop` since `cc29deed` was applied (2026-10-21) and kept on purpose; the whole of layer A vs turboderp's native ROCm backend (ADR-008, not audited). (`EXL3_ROCM_QSA_TAIL`, superseded by the applied C++ fix, was retired on 2026-10-20.) |
+| **Redundant or likely redundant after upstream updates** | `EXL3_ROCM_PREFILL_SPLITS`/`KV_UPDATE_ROWS` vs `79d0b817`; `93e2f589` vs `96d4db13`; the server's pin override vs `b28e19da`; the server's `image_token_id` fallback (`c080e6e9`), redundant on `develop` since `cc29deed` was applied (2026-10-21) and kept on purpose; the whole of layer A vs turboderp's native ROCm backend (ADR-008, not audited). (`EXL3_ROCM_QSA_TAIL`, superseded by the applied C++ fix, was retired on 2026-10-20.) |
 
 ## 4. State against turboderp `master` (v1.6.3)
 

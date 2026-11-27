@@ -95,8 +95,8 @@ and is readable with `git show 847eab47^:rocm_tools/ROCM_PORT_MAP.md`.
 ## Phase B2 (2026-10-08 to 10-12): reformat, backports, serving tune-up
 
 - **2026-10-08.** The machine was reformatted.
-  - The repo moved to a new local path; `fix/local-paths` (`a08a974a`, L-015).
-  - The first `develop` merge of that branch (`bdae0248`) was reset and redone as `7e9286f1`.
+  - The repo moved to a new local path; `fix/local-paths` (`37677bd4`, L-015).
+  - The first `develop` merge of that branch (`bdae0248`) was reset and redone as `e048fabd`.
 - **2026-10-09.**
   - Comparison with turboderp v1.6.0, which now has native ROCm.
   - The QSA/MLA fix was written for the maintainer's private copy of upstream (outside this
@@ -111,7 +111,7 @@ and is readable with `git show 847eab47^:rocm_tools/ROCM_PORT_MAP.md`.
   Branches were rebased onto `5226de53` and amended, and `develop` was rebuilt by merges. Earlier
   merge commits (`3e6d8b89`, `e3ccbb21`, `a4147551`, `be59ea2f`, `bd99a7bb`, `6f13ef59`,
   `02f390b9`) were discarded by `reset: moving to origin/develop`.
-- **2026-10-11.** `feat/hwlog` (`192e2a4c`) and doc commit `b1565631` were merged into
+- **2026-10-11.** `feat/hwlog` (`192e2a4c`) and doc commit `adf6ae5f` were merged into
   `develop`. They were removed on 10-12 by a reset to `origin/develop`, at the maintainer's
   request (L-016).
 - **2026-10-12.**
@@ -119,14 +119,14 @@ and is readable with `git show 847eab47^:rocm_tools/ROCM_PORT_MAP.md`.
     first pick on a short-lived `fix/cpu-moe-frac` was abandoned.
   - The prefill drop was traced to the host-core reservation, fixed with one worker per physical
     core (L-011).
-  - Last push: `origin/develop` = `ff9a490e`. `develop` was then 2 commits ahead (`1f5decb7`,
-    `9b296a6c`), and still is.
+  - Last push: `origin/develop` = `6c0caa0d`. `develop` was then 2 commits ahead (`6aefe660`,
+    `906a7929`), and still is.
 - **2026-10-13/14.** The server was integrated into an external agent harness (DSH). This is the
   source of the serving numbers in [OVERVIEW.md](OVERVIEW.md); none of it is in this repo.
 
 ## Phase B3 (2026-10-16 to 10-17): reviews and consolidation
 
-- **2026-10-16.** A review of `9b296a6c` (run by another agent):
+- **2026-10-16.** A review of `906a7929` (run by another agent):
   - eight findings;
   - ~1000 tests run on adapted copies;
   - documented outside the repo.
@@ -175,6 +175,15 @@ and is readable with `git show 847eab47^:rocm_tools/ROCM_PORT_MAP.md`.
 - PLAN F1.5: 11 latent turboderp fixes picked with tests (L-019); the old fractional trellis kernel
   hung the GPU at K = 5.5. F1.6 (`cf15c604`) found not applicable to this fork's GEMM grids.
 - PLAN F5: a sampling failure in one job no longer stops the generator (L-020).
+
+## Publication preparation (2026-11-27)
+
+Before the repository was made ready to publish, this fork's own commits were rewritten to drop
+the machine paths early commits had carried (the maintainer's home and data-disk directories),
+with `git filter-repo --replace-text` limited to the commits not in CarouselAether's `main`,
+turboderp's branches or the release tags, so those keep their hashes and signatures. The trees
+are unchanged; commit messages and the hashes cited in the docs were updated to the new
+commits. The old-to-new map is kept with the maintainer's notes.
 
 ## Gaps in the record
 

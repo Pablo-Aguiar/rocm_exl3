@@ -2,7 +2,7 @@
 
 - **Status:** approved by the maintainer on 2026-11-10 ("make a plan for these problems and go
   ahead with it") and implemented the same day (L-037), branch `feat/server-glimmer` based on
-  `develop` `e38bf069`. §6 records the implementation against this plan.
+  `develop` `ba7cffa2`. §6 records the implementation against this plan.
 - **Follows:** [harmony-integration.md](harmony-integration.md) (L-036). That plan left two items
   open:
   - Muse-Glimmer, out of scope;

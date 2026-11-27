@@ -1,6 +1,6 @@
 # Change records: open findings from the 2026-10 reviews
 
-Two reviews of `develop` at `9b296a6c` found defects that are **not fixed yet**. Each one is
+Two reviews of `develop` at `906a7929` found defects that are **not fixed yet**. Each one is
 recorded here so the plan ([../fork/PLAN.md](../fork/PLAN.md)) can cite it:
 
 - the 2026-10-16 review, with eight findings (R-001…R-008). Its recommendations and stated
@@ -40,21 +40,21 @@ repository, in the maintainer's work-log folder (`rocm_exl3-work-2026-10-17/`).
 | ID | State | Fix | Validation |
 |---|---|---|---|
 | R-001, R-002 | **Fixed** | `677a1bda`, `6584919d` (fix/turboderp-backports-v163) | **Validated**: `tests/test_cpu_moe_reload_state_.py` (fails 2 of 3 cases on the old code) |
-| R-003, R-009, R-010, R-011 | **Fixed** | `25c42f6f` (fix/server-dry-robustness) | **Validated**: `rocm_tools/exl3_server/test_dry.py` (8 of 10 cases fail on the old code); server and WebUI suites green |
+| R-003, R-009, R-010, R-011 | **Fixed** | `a31239b7` (fix/server-dry-robustness) | **Validated**: `rocm_tools/exl3_server/test_dry.py` (8 of 10 cases fail on the old code); server and WebUI suites green |
 | R-003, generator side (PLAN F5) | **Fixed** 2026-10-20 | `c69d1cd9` (fix/generator-sampling-containment) | **Validated**: `rocm_tools/sampling_containment_check.py` on Qwen3.8-27B, 6 of 6 cases (sampler, background and sync filter, n-gram speculative, async, device error stays fatal); on the old code 5 of 6 fail, with `AsyncGenerator.error` latched and 3 pages and 3 recurrent slots leaked. `tests/test_sampling_error_class_.py`. |
 | R-004 | **Fixed** | `b995f660` | **Validated**: `tests/test_dsv4_checkpoint_size_.py` (fails 4 of 4 on the old code) |
 | R-005 | **Fixed**, after R-018 | `03d00429`, `74d48b7a`, `ef55f38b`, `96838c94` + `435850ee` | **Validated**: `tests/test_bc_sparse_selection_bounds_.py`, 19 cases incl. graphs off; **Proven** on Qwen3.8-Flash-Next with `EXL3_ROCM_QSA_TAIL=0`: 3468 sparse steps, all selections inside the context |
 | R-006 | **Fixed** | `d0398fb8` (fix/rocm-import-guards) | **Validated**: `tests/test_rocm_import_guards_.py` (the old code reaches the JIT) |
 | R-008 | **Fixed** | `e6871da4` (+ `rope_rdna.hip` regenerated) | **Validated**: `tests/test_rope_long_positions_.py`, 38 cases up to 1M positions; PPL on 34 local 8K-token rows, Qwen3.8-27B: 5.406462 → 5.406321 |
-| R-012 | **Fixed** (`/props` since 2026-10-21) | `99b11a15`, `4c9c5f42` (`rocm_py.status()`), `476c52d6` (`/props` `rocm_patches`) | **Validated**: `tests/test_rocm_import_guards_.py`, `rocm_tools/exl3_server/test_props.py` |
+| R-012 | **Fixed** (`/props` since 2026-10-21) | `99b11a15`, `4c9c5f42` (`rocm_py.status()`), `5229567a` (`/props` `rocm_patches`) | **Validated**: `tests/test_rocm_import_guards_.py`, `rocm_tools/exl3_server/test_props.py` |
 | R-017 | **Fixed** | `cd3fa172` (fix/hipcc-probe-lds) | script check |
 | R-018 | **Fixed** | `435850ee` | see R-018 |
 | R-014 | **Closed, not affected** (2026-10-20) | — (hint as optimization: PLAN F7.8) | **Validated**: absorb variants against fp32 on gfx1100 / Triton 3.8 (see R-014) |
 | R-016 | **Partly fixed** (2026-10-20) | `bench/gate_min.sh` (L-017); WMMA golden on gfx1100 (L-021) | **Validated**: reproduces the 2026-10-17 counts; WMMA golden bit-identical on gfx1100 and run by tier 2 since 2026-10-20 (F6.2). Only `mgemv_check` remains (needs the DS4 model) |
-| R-019 | **Mitigated** 2026-10-21: expandable segments off on ROCm (R-013) removes the trigger; the server checks the VRAM left after warmup | `886794a9`, `09a6b9c6` + `85cbbe14` (fix/server-vram-headroom) | **Validated**: the garbage config is refused at startup with segments on (135 MiB free) and the served config starts (1187 MiB free); `rocm_tools/exl3_server/test_headroom.py` (10 cases) |
+| R-019 | **Mitigated** 2026-10-21: expandable segments off on ROCm (R-013) removes the trigger; the server checks the VRAM left after warmup | `886794a9`, `c875e974` + `3ee39855` (fix/server-vram-headroom) | **Validated**: the garbage config is refused at startup with segments on (135 MiB free) and the served config starts (1187 MiB free); `rocm_tools/exl3_server/test_headroom.py` (10 cases) |
 | R-007 | **Closed, not worth porting** 2026-10-27 | — (PLAN F7.2) | **Measured**: the 1-thread flag kernels cost about 11 µs of GPU time per offloaded layer (up to four per layer), 0.45 ms per token at `-mcl 41`, 1.3% of a Flash-Next decode token; that is the ceiling of what stream memops could save |
 | R-015 | **Fixed** 2026-10-27 | `f85f33d1` (fix/cpu-moe-host-affinity-restore, L-028) | **Validated**: 4 cases in `tests/test_moe_cpu_host_affinity_.py` |
-| R-013 | **Fixed** 2026-10-21 (expandable segments off on ROCm, upstream `da7983bc`) | `886794a9` (fix/rocm-expandable-segments-off), `5bf0f16f` (server note) | **Validated**: `tests/test_rocm_allocator_default_.py` (2 of 4 cases fail on the old code); `rocm_tools/expandable_oom_check.py` 3/4 trials corrupt on, 0/4 off; served config fits off (A/B below) |
+| R-013 | **Fixed** 2026-10-21 (expandable segments off on ROCm, upstream `da7983bc`) | `886794a9` (fix/rocm-expandable-segments-off), `e97a6ce4` (server note) | **Validated**: `tests/test_rocm_allocator_default_.py` (2 of 4 cases fail on the old code); `rocm_tools/expandable_oom_check.py` 3/4 trials corrupt on, 0/4 off; served config fits off (A/B below) |
 
 ## Findings
 
@@ -113,7 +113,7 @@ repository, in the maintainer's work-log folder (`rocm_exl3-work-2026-10-17/`).
   - keep text behaviour.
 - **Live check (2026-10-21):** the forcing request above against a `-vision` server returns 200
   and the server keeps serving (TESTING "Results of 2026-10-20/21").
-- **Fixed:** the DRY side in `25c42f6f` (2026-10-17). The generator side in `c69d1cd9`
+- **Fixed:** the DRY side in `a31239b7` (2026-10-17). The generator side in `c69d1cd9`
   (2026-10-20, PLAN F5): any ordinary exception in one job's masks or sampling now reaches that
   job only, through `reap_failed_job`; device errors stay fatal.
 - **Evidence:** **Proven.** The sequence `[10,20,1000000000,10,20]` with vocabulary 128 and
@@ -152,7 +152,7 @@ repository, in the maintainer's work-log folder (`rocm_exl3-work-2026-10-17/`).
   - `03d00429` + `74d48b7a`. Both apply cleanly and verbatim, because
     `libtorch/attention.cpp` and `libtorch/mla_attention.cpp` are compiled as-is on ROCm.
   - **Plus `ef55f38b`**, which fixes a workspace regression introduced by `74d48b7a`.
-  - Then retire `EXL3_ROCM_QSA_TAIL` (done 2026-10-20, `17d6d7d4`).
+  - Then retire `EXL3_ROCM_QSA_TAIL` (done 2026-10-20, `a8c9493c`).
 - **Evidence:**
   - **Upstream-confirmed.**
   - Static analysis only: not validated end-to-end on a quantized sparse-MLA model.
@@ -383,7 +383,7 @@ repository, in the maintainer's work-log folder (`rocm_exl3-work-2026-10-17/`).
   expandable_segments on HIP Torch"), allocator hunk only (`886794a9`).
   - `EXL3_EXPANDABLE_SEGMENTS` no longer enables them on ROCm (as upstream);
     `PYTORCH_HIP_ALLOC_CONF=expandable_segments:True` still opts in, with both failures above.
-  - The server keeps loading the vision encoder first, for that opt-in (`5bf0f16f`).
+  - The server keeps loading the vision encoder first, for that opt-in (`e97a6ce4`).
   - Re-enable criterion: `rocm_tools/expandable_oom_check.py` reports 0 bad trials on a new torch
     or ROCm, and the four-line `empty_cache` reproducer above passes.
   - The `free_mem()` guard was not taken: it would hide the first failure and not the second.
@@ -414,7 +414,7 @@ repository, in the maintainer's work-log folder (`rocm_exl3-work-2026-10-17/`).
   - Decode/prefill speed: see the A/B in `docs/fork/TESTING.md`.
 - **Consequence:** the rocm_py `EXL3_ROCM_QSA_TAIL` patch is now redundant with the C++ fix. It
   stayed on as a safety net until the installed extension was rebuilt; it was retired on
-  2026-10-20 (`17d6d7d4`) after `qsa_select_check.py` passed with it off and on (PLAN F1.3).
+  2026-10-20 (`a8c9493c`) after `qsa_select_check.py` passed with it off and on (PLAN F1.3).
 
 ### R-019 A nearly full GPU with expandable segments on returns garbage or faults (High; found 2026-10-21)
 - **Problem:** Swift-Qwen3.8-Flash-Next 3.25 bpw with `-vision -cs 128000 -cq 6 -mcl 41 -mtp -ndt 2
@@ -452,7 +452,7 @@ repository, in the maintainer's work-log folder (`rocm_exl3-work-2026-10-17/`).
   1.2 GiB free and was correct throughout.
 - **Fix:** R-013's default removes the trigger. The server now prints the VRAM left free after
   warmup and warns below 256 MiB (`EXL3_SERVER_MIN_FREE_VRAM_MB`, 0 disables); with expandable
-  segments on under ROCm it refuses to start instead (`09a6b9c6`). The check reads
+  segments on under ROCm it refuses to start instead (`c875e974`). The check reads
   `torch.cuda.mem_get_info` right after warmup, which on the failing config gave 135 MiB (the
   14–30 MiB above is `rocm-smi` once requests ran). The 256 MiB floor is a margin above that
   reading, not a measured threshold.
@@ -496,7 +496,7 @@ repository, in the maintainer's work-log folder (`rocm_exl3-work-2026-10-17/`).
   No non-finite values. The miscompile is specific to Triton 3.7.1. `6b3d0fe8` cannot be
   cherry-picked as is: its `pointer_range_32` parameter comes from `f8807350`, turboderp's native
   ROCm backend (ADR-008). The lower LDS and spill count of the hinted compile is PLAN F7.8.
-  Script and log: `absorb_triage_5a6848b1.log` in the log folder.
+  Script and log: `absorb_triage_b0d8a283.log` in the log folder.
 
 ### R-015 CPU MoE host affinity is per-process and never restored (Low)
 

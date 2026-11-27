@@ -2,8 +2,8 @@
 
 What this fork (layer B) adds on top of CarouselAether's ROCm port (layer A, `main` at
 `5226de53`, itself on turboderp v1.5.3). Written from the change records on 2026-10-27, brought up to L-040 on 2026-11-27; each line
-names its record, where the cause, the commits and the evidence are. Nothing here has been
-released or published yet (PLAN F9).
+names its record, where the cause, the commits and the evidence are. No release has been
+tagged yet; these notes describe `develop`.
 
 Reference machine for every measurement: RX 7900 XT (gfx1100, 20 GB), i9-9980XE, ROCm 10 pip
 SDK, torch `2.15.0.dev+rocm10.0`. Other parts are untested unless a record says otherwise.

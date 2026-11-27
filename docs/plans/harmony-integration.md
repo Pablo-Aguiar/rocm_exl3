@@ -1,7 +1,7 @@
 # Plan: native OpenAI Harmony support in exl3_server
 
 - **Status:** implemented on 2026-11-10 (L-036), branch `feat/server-harmony` based on `develop`
-  `ae16bf9b`. §13 records what the implementation changed against this plan and the results; the
+  `0531ce25`. §13 records what the implementation changed against this plan and the results; the
   rest of this file is the plan as approved.
 - **Index:** linked from [../fork/PLAN.md](../fork/PLAN.md) ("Harmony").
 

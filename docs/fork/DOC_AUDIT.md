@@ -33,7 +33,7 @@ are stale, to be fixed in PLAN F4, because this consolidation changed documentat
 | 22 | `rocm_tools/README.md:114`, `UPSTREAM_PY_CHANGES.md` | Cite branch `opt/dflash-drafter`, which exists only on CarouselAether's side | Left as historical names (the branch's result is commit `3a4502d5`) |
 | 23 | `docs/RDNA_WMMA.md` | Line citations pinned to `97063b3`; `setup.py:288` moved | Note added at the top |
 | 24 | `rocm/README.md` Status | "regression suite green on six models" vs `REGRESS.md` listing metrics without reference (thermal-killed) | **Open**: both are layer A's gfx1151 statements; not verifiable here |
-| 25 | `README.md` Install | Clone URL `CarouselAether/rocm_exl3`, while this fork's origin is `Pablo-Aguiar/rocm_exl3` | **Open, PLAN F9**: depends on how the public fork is published |
+| 25 | `README.md` Install | Clone URL `CarouselAether/rocm_exl3`, while this fork's origin is `Pablo-Aguiar/rocm_exl3` | **Closed 2026-11-27**: the README clones `Pablo-Aguiar/rocm_exl3` at `develop`, the repository's default branch |
 | 26 | `rocm_tools/exl3_webui/UPSTREAM.md:6` | Named the maintainer's original llama.cpp checkout path | **Corrected 2026-10-21** (L-024): no path; `prepare.sh` takes the checkout from its argument, `LLAMA_CPP_DIR` or `~/llama.cpp` |
 | 27 | `RDNA_NOTES.md` QSA section | "Not audited" for the MLA/DSA full-width top-k | Updated: confirmed for MLA (R-005), with the upstream fix |
 | 28 | `rocm_tools/hipcc_probe.sh:47–55` | Says it mirrors setup.py's LDS table but uses 90 KB for gfx110x/gfx120x | **Script, PLAN F6** (R-017) |
@@ -71,7 +71,7 @@ Things that must **not** be deleted:
 - the maintainer's `dsh` serving logs (the only gfx1100 serving numbers; outside the repo);
 - the private `exllamav3` validation artefacts (outside the repo).
 
-The opposite risk: `feat/hwlog` (`192e2a4c`) and `b1565631` exist only in the reflog and will be
+The opposite risk: `feat/hwlog` (`192e2a4c`) and `adf6ae5f` exist only in the reflog and will be
 garbage-collected eventually. Tag them if they should survive (PLAN F0).
 
 ## 4. Documentation gaps that remain
