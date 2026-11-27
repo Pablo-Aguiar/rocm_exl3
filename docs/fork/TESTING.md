@@ -83,7 +83,7 @@ python -c 'import exllamav3, exllamav3_ext; print(exllamav3.__file__, exllamav3_
 
 ## Last recorded results
 
-From the 2026-10-16 review on `9b296a6c`. Logs are outside the repo, listed in
+From the 2026-10-16 review on `906a7929`. Logs are outside the repo, listed in
 [../history/reviews.md](../history/reviews.md).
 
 | Run | Result |
@@ -116,7 +116,7 @@ exclusions.
 
 Build: `integration/2026-10-17` (`develop` plus the five fix branches), compiled in isolation
 into `build/iso-integ`. The baseline is the installed extension (built 2026-10-12 from
-`1edda544`). Logs are in the work-log folder (`rocm_exl3-work-2026-10-17/`, outside the repo).
+`0b46612a`). Logs are in the work-log folder (`rocm_exl3-work-2026-10-17/`, outside the repo).
 
 **New tests:**
 
@@ -191,12 +191,12 @@ All differences are within ±0.2%.
 
 ## Results of 2026-10-20 (installed rebuild, QSA_TAIL retired, portable gate)
 
-The installed extension was rebuilt from `develop` `c1a0a3b5` (sha256 `ba4be63f…`, identical
-when rebuilt again at `1826e867`). Logs are in the work-log folder (`rocm_exl3-work-2026-10-17/`).
+The installed extension was rebuilt from `develop` `a858f1dd` (sha256 `ba4be63f…`, identical
+when rebuilt again at `dc7776c9`). Logs are in the work-log folder (`rocm_exl3-work-2026-10-17/`).
 
 - `qsa_select_check.py`, Qwen3.8-Flash-Next `-mcl 40`: PASS with `EXL3_ROCM_QSA_TAIL=0` and with it
   on, 3468 sparse steps each. The patch was then retired (L-008).
-- `bench/gate_min.sh --browser` on `develop` `1826e867` (installed package, QSA_TAIL removed):
+- `bench/gate_min.sh --browser` on `develop` `dc7776c9` (installed package, QSA_TAIL removed):
   - tier 1: server 10 + 6 + 13 + 8 + 17, WebUI node 25;
   - tier 2: `hipcc_probe.sh --all` 134/134 for gfx1100, `gen_det_siblings --check` ok;
   - tier 3: every module matches the 2026-10-17 per-module counts. `test_ext_norm_.py` failed its
@@ -204,7 +204,7 @@ when rebuilt again at `1826e867`). Logs are in the work-log folder (`rocm_exl3-w
   - tier 4: both scripts ALL PASS.
 - `browser.mjs` failed its API-key step on every Brave run and 1 in 4 Chromium runs (a race in the
   test, L-018). With the fix, 6/6 Brave runs pass, and `gate_min.sh --tiers 1 --browser` passes
-  on `develop` `c5e6dfac`. Brave is the only Chromium browser installed here; the gate uses
+  on `develop` `018b8161`. Brave is the only Chromium browser installed here; the gate uses
   Playwright's own Chromium (`~/.cache/ms-playwright/chromium-*`) instead.
 - R-014 triage (`_mla_absorb_kernel`, Triton 3.8.0): bare, div16 and div16 + `pointer_range_32`
   compiles all within 1.2e-4 of fp32 at GLM-5.3 shapes and 6.1e-5 at Mistral-Small-4 shapes, no
@@ -222,7 +222,7 @@ Logs in the work-log folder (`rocm_exl3-work-2026-10-17/`).
   2026-10-20 counts except `test_gated_delta_rule.py`, where the two OOM cases ran because
   `TMPDIR` pointed inside the worktree (pytest took the worktree as rootdir and the
   `--deselect` ids missed); tier 1's WebUI tests failed for the same reason and for the missing
-  `.cache/ui`. Fixed in the gate (`c975b357`), reproduced and checked.
+  `.cache/ui`. Fixed in the gate (`050528ac`), reproduced and checked.
 - **Coherence**, Qwen3.8-27B, chat-formatted prompt, `DefaultSampler` (seed 1234) and argmax, 160
   tokens: installed `develop` build and the integration build give identical, coherent text
   (`chat_smoke_*.log`). `gen_smoke.py`'s raw completion prompt makes this chat model repeat `A:`
@@ -232,8 +232,8 @@ Logs in the work-log folder (`rocm_exl3-work-2026-10-17/`).
 - **WMMA gate on gfx1100**: 27/27 math, bit-identical to the gfx1151 golden
   (`wmma_gate_gfx1100_vs_gfx1151golden.log`).
 - **R-013**: `r013_2026-10-20/` (logs and reproducers).
-- **`develop` `2766f925`, installed rebuild** (sha256 `ec74a119…`; before: `ba4be63f…`),
-  `gate_min.sh --browser -m Qwen3.8-27B` (`gate_min_develop_2766f925/`): **PASS**.
+- **`develop` `1735bb50`, installed rebuild** (sha256 `ec74a119…`; before: `ba4be63f…`),
+  `gate_min.sh --browser -m Qwen3.8-27B` (`gate_min_develop_1735bb50/`): **PASS**.
   - Tier 1: server 10 + 6 + 13 + 8 + 17, WebUI 25, browser 16 checks.
   - Tier 2: `hipcc_probe` 134/134, `gen_det_siblings` ok, WMMA gate 27/27.
   - Tier 3: every module as on 2026-10-20, plus `test_dsv4_compressor_state_` 13,
@@ -271,7 +271,7 @@ outside any git checkout: the WebUI `grep_search` test lists files with `git ls-
 
 ## Results of 2026-10-27 (PLAN F1.5 second group, F1.7: v1.6.4–v1.6.5)
 
-Build: `integration/2026-10-27` (`ecfba613`, `develop` plus `fix/turboderp-backports-f15b` and
+Build: `integration/2026-10-27` (`62848102`, `develop` plus `fix/turboderp-backports-f15b` and
 `fix/turboderp-backports-v165`), compiled in isolation (sha256 `899be34a…`, 16 min at
 `MAX_JOBS=16`). Logs in the work-log folder (`rocm_exl3-work-2026-10-27/`). L-025.
 
@@ -294,7 +294,7 @@ for `--browser`.
 
 Build: `integration/2026-10-27b` (`develop` plus `perf/gdn-ba-gemv-rows`, `perf/cpu-moe-paired-avx`,
 `fix/cpu-moe-host-affinity-restore` and `fix/gate-dflash2-topk-ties`), extension built in isolation
-(sha256 `bbe1dc3a…`; the same C++ as `perf-int/B`). The installed extension is `develop` `a67fb116`
+(sha256 `bbe1dc3a…`; the same C++ as `perf-int/B`). The installed extension is `develop` `04eeb588`
 (sha256 `73c1aa54…`), rebuilt the same day. Logs and bench scripts in `rocm_exl3-work-2026-10-27/`.
 
 | Run | Result |
@@ -324,7 +324,7 @@ in LLVM's `DenseMap` before a CPU-offload model loaded; no device wedge followed
 Tree: `integration/2026-11-06` (`develop` plus `fix/turboderp-backports-v166`,
 `fix/turboderp-loop-detect`, `fix/cpu-moe-split-registry-order`, `fix/server-test-shared-state` and
 the docs branch), first on `PYTHONPATH`. Every change is Python, so the installed extension
-(`develop` `c8bbb701`, sha256 `8f10ad69…`) was used and no build was made. Tier 2 (hipcc probe,
+(`develop` `dc189f0d`, sha256 `8f10ad69…`) was used and no build was made. Tier 2 (hipcc probe,
 WMMA), tier 4 (`test_reconstruct_had.py`, `test_dsa_kernels.py`) and tier 3's kernel modules were
 not rerun: no compiled source or kernel-facing Python changed, and on this desktop GPU a faulting
 kernel can reset the session.
@@ -362,7 +362,7 @@ On `develop` with the installed extension (no build). Scripts and logs: maintain
 ## Other EXL3 models, 2026-11-10 (L-035)
 
 The local work since 2026-10 was tuned on Qwen3.8-27B and Qwen3.8-Flash-Next. This sweep runs
-the maintainer's other EXL3 models on `develop` `666e4914` (installed extension, no build) through
+the maintainer's other EXL3 models on `develop` `b25aceb0` (installed extension, no build) through
 the real server (`-no_webui`, one process per model): 3 coherence prompts, 4k-token prefill x2,
 256-token decode x2, one long prompt, `timings_per_token` on; free VRAM after warmup and
 `rocm-smi` peak recorded, kernel log checked. No GPU fault in any run. Scripts and logs:
@@ -400,7 +400,7 @@ on cost 380 MiB on gemma-4-31b for no gain.
 
 ## Harmony (gpt-oss) on exl3_server, 2026-11-10 (L-036)
 
-Branch `feat/server-harmony` (based on `develop` `ae16bf9b`), installed extension, the tree first on
+Branch `feat/server-harmony` (based on `develop` `0531ce25`), installed extension, the tree first on
 `PYTHONPATH`. Plan of record and test matrix: [../plans/harmony-integration.md](../plans/harmony-integration.md).
 Scripts and logs: maintainer notes, `rocm_exl3-work-2026-11-10/harmony`.
 
@@ -417,7 +417,7 @@ Scripts and logs: maintainer notes, `rocm_exl3-work-2026-11-10/harmony`.
 | Qwen3.8-27B `-cs 32768 -cq 6 -mtp -ndt 3`, new vs `develop`, alternated x2 | same answers and tool arguments, draft acceptance 215/555 both, decode 66.87 / 66.78 vs 66.80 / 66.82 t/s |
 | Laguna-S-2.1 `-cq 6 -mcl 35`, Muse-Glimmer-30B | answer; `/props` `chat_format: plain`; Muse output as before |
 
-After the merge (`develop` `f90a62ed`), with the package reinstalled from it (`build_rocm10.sh`,
+After the merge (`develop` `e7b620f7`), with the package reinstalled from it (`build_rocm10.sh`,
 1077 s; Python identical to the tree, extension sha256 unchanged at `8f10ad69…` since only Python
 changed after 2026-10-27), the server started **without** `PYTHONPATH`, WebUI on:
 
@@ -443,11 +443,11 @@ notes, `rocm_exl3-work-2026-11-10/harmony`.
 | API matrix, Muse-Glimmer | 24/24 (budget cut at 49 tokens, control at 24, tool round trip, raw and `reasoning_content` history over three turns, n=2, `<|eom|>` stop → 400); decode 42.95 t/s; again after the review fixes: 24/24, 42.72 t/s |
 | gpt-oss-120b `-mcl 26` | live check 8/8 (also with the independent oracle, after the review), API matrix 24/24, decode 22.98 t/s |
 | `gate_min.sh --tiers 1` | PASS |
-| `exl3_webui/tests/real-browser.mjs`, Muse-Glimmer, after the merge (`develop` `594ce51a`; library unchanged since `f90a62ed`, so the installed package needed no rebuild), server without `PYTHONPATH` | PASS: two turns with reasoning in its block, history resent with `reasoning_content`, `get_datetime` browser tool call and answer, no markup; decode 42.7 t/s |
+| `exl3_webui/tests/real-browser.mjs`, Muse-Glimmer, after the merge (`develop` `2ee84a83`; library unchanged since `e7b620f7`, so the installed package needed no rebuild), server without `PYTHONPATH` | PASS: two turns with reasoning in its block, history resent with `reasoning_content`, `get_datetime` browser tool call and answer, no markup; decode 42.7 t/s |
 
 ## Fixes from the 2026-11-11 audit (L-038)
 
-Branch `fix/server-format-robustness` (based on `develop` `70ea6061`), CPU only, the tree first on
+Branch `fix/server-format-robustness` (based on `develop` `8ff8c347`), CPU only, the tree first on
 `PYTHONPATH`. Audit report and its addendum: maintainer notes, `rocm_exl3-work-2026-11-11`. Every
 new case was also run against the code before the fix and failed there.
 
@@ -472,7 +472,7 @@ requeue budget.
 
 CPU only, tree first on `PYTHONPATH`. Evidence in the work-log folder `rocm_exl3-work-2026-11-27/tokenizer/`.
 
-| Check | Before (`develop` `1d2ae019`) | After (`fix/turboderp-backports-v167`) |
+| Check | Before (`develop` `7238fe86`) | After (`fix/turboderp-backports-v167`) |
 |---|---|---|
 | `tests/tokenizer/test_chunking.py` + `test_tokenizer_decode_specials.py` | — | 97 passed |
 | `tests/chunk_cut_fuzz.py`, Qwen3.8-27B / Muse-Glimmer-30B / Mistral-Small-4 | — | 0 disagree on each |
@@ -481,13 +481,13 @@ CPU only, tree first on `PYTHONPATH`. Evidence in the work-log folder `rocm_exl3
 | `tok_cut_chat.py`: chat-shaped 80k-char prompt, next turn's reused prefix | 7955 of 32697 | 32695 of 32696 |
 | `tok_cut.py`: 74k-char code prompt, Qwen3.8-27B / Muse-Glimmer-30B | 6329 / 5518 reused | 25289 / 21799 (all but the last token) |
 
-**Installed package.** Reinstalled from `develop` `e179286a` with `MAX_JOBS=8 PYTORCH_ROCM_ARCH=gfx1100
+**Installed package.** Reinstalled from `develop` `df6c4547` with `MAX_JOBS=8 PYTORCH_ROCM_ARCH=gfx1100
 rocm_tools/build_rocm10.sh` (rc 0). The extension it built differs from the installed one
 (sha256 `13e4d909…` vs `8f10ad69…`, 304 bytes larger, code layout differs) although no extension
 source, `setup.py` or toolchain package changed since `8f10ad69…` was built (2026-10-27) and
 rebuilt bit-identical (2026-11-10, without those two variables). That build was never run on the
 GPU, so the validated `8f10ad69…` was put back and the new one kept in the work-log folder
-(`install/build-e179286a-not-used/`); the dist-info `RECORD` hash of the `.so` is stale. A second
+(`install/build-df6c4547-not-used/`); the dist-info `RECORD` hash of the `.so` is stale. A second
 build as a wheel, without the two variables, gave the same `13e4d909…`: the build is deterministic
 and the variables are not the cause. The system packages the host code compiles against changed
 after 2026-11-10 (pacman log: python 3.14.9 → 3.14.10, gcc and gcc-libs 16.2.1 r23 → r501, glibc,
@@ -499,7 +499,7 @@ the standalone server's no-GPU suite (outside this repository) 20/20.
 ## GPU round, 2026-11-27 (L-040; L-039's rebuilt extension; L-038 live)
 
 gfx1100 (RX 7900 XT), Python 3.14.10, the ROCm 10 pip SDK. Branch `fix/rocm-mgemm-range-filter-bound`
-`36aea0a2` built as a wheel (`MAX_JOBS=6 PYTORCH_ROCM_ARCH=gfx1100`, the `build_rocm10.sh`
+`7311de93` built as a wheel (`MAX_JOBS=6 PYTORCH_ROCM_ARCH=gfx1100`, the `build_rocm10.sh`
 environment, rc 0, ~15 min); its extension, sha256 `d945bb53…`, is `13e4d909…` (section above)
 plus the L-040 check. Runs with `PYTHONPATH=<extension dir>:<branch tree>` unless noted. CPU
 package power read from RAPL during the round: 85 W on average, 171 W at most (the maintainer's
@@ -514,7 +514,7 @@ log. Evidence in the work-log folder `rocm_exl3-work-2026-11-27/gpu-round/`.
 | `harmony_live_check.py`, Muse-Glimmer-30B `-cs 16384`, greedy | 8/8 = token-id oracle, the same cases and lengths as on 2026-11-10 |
 | API matrix on a Muse-Glimmer server (the 2026-11-10 script with the format's tokens as an argument: raw `to=self<|message|>`, stop `<|eom|>`, `/props` `glimmer`) | 24/24, decode 42.73 t/s (42.7 on 2026-11-10). With the gpt-oss tokens the three format-specific checks fail as expected (21/24, kept as `api_matrix_muse_gptoss-checks.out`) |
 
-**Installed package.** After the merge (`develop` `b5e367fe`) the wheel was installed
+**Installed package.** After the merge (`develop` `dbe7b2ba`) the wheel was installed
 (`pip install --no-deps --force-reinstall`); its Python is file-for-file the `develop` tree's, and
 the extension is now `d945bb53…` (the replaced `.so` and dist-info are in `gpu-round/install-before/`).
 From the installed package, no `PYTHONPATH`: the MGEMM test 2/2; `gate_min --tiers 1` PASS.

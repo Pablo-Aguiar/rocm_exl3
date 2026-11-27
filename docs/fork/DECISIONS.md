@@ -59,7 +59,7 @@ Status values:
   `graph == nullptr` (R-018).
 
 ### ADR-005 Machine-tuned CPU MoE defaults live in the server, not the library
-- **Date / status:** 2026-10-10/12 (`893babe7`, `66cd66a7`) / Accepted.
+- **Date / status:** 2026-10-10/12 (`5c7fe156`, `9004b3d0`) / Accepted.
 - **Decision:**
   - The library keeps upstream's CPU MoE defaults.
   - `exl3_server` pins workers (`EXL3_MOE_CPU_PIN=1`) and, without `-mct`, runs one worker per

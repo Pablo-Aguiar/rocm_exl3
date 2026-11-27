@@ -294,7 +294,7 @@ On branch `fix/turboderp-image-token-id`, based on `fix/turboderp-backports-f15`
 
 | upstream | change | notes |
 |---|---|---|
-| `cc29deed` | `Config` reads `image_token_id` (or `image_token_index`) in the base class | clean. Qwen3.5/3.8 dense (`Qwen3_5VLConfig`) had no `image_token_id`, so `Tokenizer.hf_chat_template(..., embeddings=...)` raised `AttributeError` there; Qwen3.8-27B now reads 248056. The server's fallback (`7b8b95aa`) becomes redundant on `develop` but stays: it keeps `feat/exl3-server-webui` working against a library without this commit, and it reports a missing id as a 500. |
+| `cc29deed` | `Config` reads `image_token_id` (or `image_token_index`) in the base class | clean. Qwen3.5/3.8 dense (`Qwen3_5VLConfig`) had no `image_token_id`, so `Tokenizer.hf_chat_template(..., embeddings=...)` raised `AttributeError` there; Qwen3.8-27B now reads 248056. The server's fallback (`c080e6e9`) becomes redundant on `develop` but stays: it keeps `feat/exl3-server-webui` working against a library without this commit, and it reports a missing id as a 500. |
 
 ## Applied on 2026-10-21 (R-013)
 
@@ -351,7 +351,7 @@ The range holds 114 non-merge commits. Nothing in it is applied yet. Each verdic
 input to `docs/fork/PLAN.md`, and phase numbers (F1…F8) refer to that plan.
 
 "Clean" or "conflicts" records the result of `git cherry-pick --no-commit` onto `develop`
-`9b296a6c`, followed by a reset, on 2026-10-17. A file "compiled as-is" is not in
+`906a7929`, followed by a reset, on 2026-10-17. A file "compiled as-is" is not in
 `ROCM_EXCLUDE`. Per ADR-001 such a fix is picked verbatim, without a sibling port.
 
 ### Apply: correctness fixes that affect this fork (PLAN F1/F2)
@@ -429,8 +429,8 @@ Status 2026-10-20: the first 13 rows are done; see "Applied on 2026-10-20". The 
 | `8048567a` | drop the top-K tail when the K-th token is 32 nats below the max |
 | `3ef546ea` | YaRN scale handling matches transformers 5.17 (except Mistral-4) |
 | `02446529`, `b87823e6` | GDN/KDA recurrent state stored in fp16 by default (and the earlier opt-in) |
-| `b28e19da` | CPU MoE: restore default pinning on Linux, no topology subprocess (#471); interacts with the server override `893babe7` |
-| `cc29deed` | Qwen3-VL: read `image_token_id` in the base config; **applied 2026-10-21** (PLAN F8.6), the server fallback `7b8b95aa` kept |
+| `b28e19da` | CPU MoE: restore default pinning on Linux, no topology subprocess (#471); interacts with the server override `5c7fe156` |
+| `cc29deed` | Qwen3-VL: read `image_token_id` in the base config; **applied 2026-10-21** (PLAN F8.6), the server fallback `c080e6e9` kept |
 
 ### Features and performance: evaluate separately (PLAN F7)
 
@@ -458,7 +458,7 @@ Status 2026-10-20: the first 13 rows are done; see "Applied on 2026-10-20". The 
 
 The range holds 58 non-merge commits (`5705f07b` is dated 2026-08-21 but reached `master` in this
 range). Applied ones are listed in "Applied on 2026-10-27 (v1.6.4 and v1.6.5)". "Clean" or
-"conflicts" is `git cherry-pick --no-commit` onto `develop` `b9b50313`.
+"conflicts" is `git cherry-pick --no-commit` onto `develop` `c0cf4029`.
 
 ### Not applied: follow-ups of commits not taken
 
@@ -507,7 +507,7 @@ range). Applied ones are listed in "Applied on 2026-10-27 (v1.6.4 and v1.6.5)". 
 The range holds 57 non-merge commits. 26 of them belong to PR 449 (DeepSeek-V4.1), which reached
 `master` through `ce26f33b`, a merge with `-s ours` whose tree is the first parent's: none of their
 content is on `master`. Turboderp ported V4.1 separately in `a720b3aa`. "Clean" or "conflicts" is
-`git cherry-pick --no-commit` onto `develop` `c8bbb701`. Applied ones are listed in "Applied on 2026-11-06
+`git cherry-pick --no-commit` onto `develop` `dc189f0d`. Applied ones are listed in "Applied on 2026-11-06
 (v1.6.6)".
 
 ### Applied
@@ -568,7 +568,7 @@ and the registry half of `394e4d8b` (below).
 
 Not on `master` yet (`master` is still `bd1f5191`), so the next triage still starts at `bd1f5191`;
 it re-checks these when they land. Only the correctness fix that this tree runs was taken early.
-"Clean" or "conflicts" is `git cherry-pick --no-commit` onto `develop` `3f4ab648`.
+"Clean" or "conflicts" is `git cherry-pick --no-commit` onto `develop` `453b7c7a`.
 
 | upstream | change | verdict |
 |---|---|---|
@@ -584,7 +584,7 @@ it re-checks these when they land. Only the correctness fix that this tree runs 
 
 28 non-merge commits; `89c35cea` among them was applied early on 2026-11-06 (L-032, section above). `turboderp/dev` past v1.6.7 (to `2d79ab55`, 23 commits) was looked at the
 same day; the one fix this tree runs into was taken early from it. "Clean" or "conflicts" is
-`git cherry-pick --no-commit` onto `develop` `1d2ae019` plus the tokenizer picks. Files the ROCm
+`git cherry-pick --no-commit` onto `develop` `7238fe86` plus the tokenizer picks. Files the ROCm
 build replaces (`setup.py` `ROCM_EXCLUDE`) need a port to their `_rdna` sibling. Applied ones are
 L-039 and L-040.
 
@@ -592,7 +592,7 @@ L-039 and L-040.
 
 | upstream | change | notes |
 |---|---|---|
-| `51040b65` + `641c26f8` (from `dev`) | tokenizer: each long-input cut (inputs past 32768 characters are cut at newline runs and encoded as one parallel batch) is checked against the tokenizer on a window of its own text; a failing cut is dropped | **affects the served models.** A whitespace-only line (`"\n    \n"`, one token to Qwen) at a cut gave chunked ids that differ from the whole text's, so the next turn of a long conversation reused only the prefix before the first bad cut: 7955 of 32697 tokens on Qwen3.8-27B, a chat-shaped 80k-character prompt. Clean; upstream's two tools moved from `tests/tools/` to the flat `tests/` (`bb3344a4`). |
+| `51040b65` + `641c26f8` (from `dev`) | tokenizer: each long-input cut (inputs past 32768 characters are cut at newline runs and encoded as one parallel batch) is checked against the tokenizer on a window of its own text; a failing cut is dropped | **affects the served models.** A whitespace-only line (`"\n    \n"`, one token to Qwen) at a cut gave chunked ids that differ from the whole text's, so the next turn of a long conversation reused only the prefix before the first bad cut: 7955 of 32697 tokens on Qwen3.8-27B, a chat-shaped 80k-character prompt. Clean; upstream's two tools moved from `tests/tools/` to the flat `tests/` (`318679b4`). |
 | `43263f24` | QSA: the indexer's lazily created selection weights are released on unload | clean; Python. Only matters for unload/layer streaming of a QSA model. |
 | `0c325eff` | `examples/chat.py`: aggregate t/s with `/n` | clean (left over from the 2026-11-06 `dev` look) |
 
