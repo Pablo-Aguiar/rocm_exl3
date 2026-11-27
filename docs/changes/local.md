@@ -659,8 +659,15 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
     scripts, the WebUI node tests 25/25.
   - The header syntax accepts every assistant message the real gpt-oss and Muse-Glimmer templates
     render (reasoning, answer and tool call messages).
-- **Not done:** the audit's B2 (an integrated test that forces a requeue while the injection drains)
-  and a live run on the GPU.
+- **B2 (2026-11-27): closed, not reachable.** The audit asked for an integrated test forcing a
+  requeue while the injection drains. A server job cannot requeue: a job requeues only past its
+  `max_rq_tokens` budget, `make_job` passes none, and the default budget (`max_new_tokens + 1 +`
+  the draft window, `rq_margin` = the window) is never exceeded before the job ends at
+  `max_new_tokens`. The other mechanism that moves sample positions, a banned-string rewind, cannot
+  cross an injection either: `constrain_output_now()` accepts the held text and drops the rewind
+  checkpoint. `test_job_contract.py` (3 tests) pins both facts; a mutated `make_job` with
+  `max_rq_tokens = 512` fails it.
+- **Not done:** a live run on the GPU.
 - **Status:** active.
 
 ### L-039 turboderp v1.6.7 picks; long-prompt tokenizer cuts (turboderp `51040b65`, `641c26f8`, from `dev`; PLAN F1.9)
