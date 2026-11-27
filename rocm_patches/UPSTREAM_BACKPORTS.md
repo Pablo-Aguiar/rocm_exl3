@@ -13,9 +13,10 @@ were left out. It was triaged on 2026-10-10 against CarouselAether `main` at `52
 | `v1.5.3..151539c` (v1.6.0) | 2026-10-10 | Applied / Not applied below |
 | `151539c..a3bfbfd0` (v1.6.3) | 2026-10-17 | "After v1.6.0" near the end of this file |
 | `a3bfbfd0..cdc785db` (v1.6.5) | 2026-10-27 | "After v1.6.3" near the end of this file |
-| `cdc785db..bd1f5191` (v1.6.6) | 2026-11-06 | "After v1.6.5" at the end of this file |
+| `cdc785db..bd1f5191` (v1.6.6) | 2026-11-06 | "After v1.6.5" near the end of this file |
+| `bd1f5191..8c593e4e` (v1.6.7), and `turboderp/dev` to `2d79ab55` | 2026-11-27 | "After v1.6.6" at the end of this file |
 
-The next triage starts at `bd1f5191`. Its procedure is in `docs/fork/DEVELOPMENT.md`.
+The next triage starts at `8c593e4e` (v1.6.7); `dev` was looked at up to `2d79ab55`. Its procedure is in `docs/fork/DEVELOPMENT.md`.
 
 The upstream remote is fetch-only:
 
@@ -578,3 +579,47 @@ it re-checks these when they land. Only the correctness fix that this tree runs 
 | `56aac68f` | `convert.py`: scaled Hessians by default | conversion behaviour; conflicts (needs the v1.6.6 conversion series) |
 | `d5d7a924` | qbench API arguments, noise injection fix | eval; conflicts (needs `775ca254`) |
 | `0c325eff` | `chat.py`: aggregate t/s with `/n` | clean; `examples/` only, take with the next triage |
+
+## After v1.6.6: `bd1f5191..8c593e4e` (v1.6.7), triaged 2026-11-27
+
+28 non-merge commits; `89c35cea` among them was applied early on 2026-11-06 (L-032, section above). `turboderp/dev` past v1.6.7 (to `2d79ab55`, 23 commits) was looked at the
+same day; the one fix this tree runs into was taken early from it. "Clean" or "conflicts" is
+`git cherry-pick --no-commit` onto `develop` `1d2ae019` plus the tokenizer picks. Files the ROCm
+build replaces (`setup.py` `ROCM_EXCLUDE`) need a port to their `_rdna` sibling. Applied ones are
+L-039.
+
+### Applied (L-039, branch `fix/turboderp-backports-v167`)
+
+| upstream | change | notes |
+|---|---|---|
+| `51040b65` + `641c26f8` (from `dev`) | tokenizer: each long-input cut (inputs past 32768 characters are cut at newline runs and encoded as one parallel batch) is checked against the tokenizer on a window of its own text; a failing cut is dropped | **affects the served models.** A whitespace-only line (`"\n    \n"`, one token to Qwen) at a cut gave chunked ids that differ from the whole text's, so the next turn of a long conversation reused only the prefix before the first bad cut: 7955 of 32697 tokens on Qwen3.8-27B, a chat-shaped 80k-character prompt. Clean; upstream's two tools moved from `tests/tools/` to the flat `tests/` (`bb3344a4`). |
+| `43263f24` | QSA: the indexer's lazily created selection weights are released on unload | clean; Python. Only matters for unload/layer streaming of a QSA model. |
+| `0c325eff` | `examples/chat.py`: aggregate t/s with `/n` | clean (left over from the 2026-11-06 `dev` look) |
+
+### Candidates, not applied yet
+
+They need a rebuild, and a model that this machine no longer has on disk (no qwen4_exp EXL3 model,
+no CPU-MoE model that runs safely: Mistral-Small-4 with CPU MoE ended in a kernel panic on
+2026-11-23).
+
+| upstream | change | what it needs |
+|---|---|---|
+| `494edd29` | MoE routing on the fp32 router projection for qwen4_exp (512 experts: the 10th/11th logit margin is routinely below fp16 resolution) | `routing.cu` is replaced by `rocm/routing_rdna.hip`: port there; `block_sparse_mlp_routing.py` conflicts. Validate with a KL or agreement run on a qwen4_exp model. |
+| `63efe980` | QSA: indexer scores fp32 through the top-k (ties at the `block_topk` boundary otherwise) | `dsa_topk.cu` is compiled as-is, conflicts in it and in `dsa_triton.py`; +16 MiB slab. Same model as above. |
+| `35192fc8` + `045838d3` | CPU-MoE idle workers: 100 us naps for ~50 ms, then 10 ms (upstream: 200% → 2% CPU when idle) | `moe_handoff.cu` → `rocm/cpu/moe_handoff_rdna.hip` (same 50 us loop there, port by hand); `moe_mul1.cpp` as-is (conflicts unless taken with the first); `parallel/` is n/a. Check that the first token after an idle gap is not later. |
+| `4bd49462` | MGEMM: refuse expert-range filtering past the 128-slot index buffer | `exl3_gemm.cu` → `rocm/quant/exl3_gemm_rdna.hip`: check whether the sibling stages the filtered indices in the same unchecked array. Reached by `-mcs` only. |
+
+### Not applied
+
+| reason | upstream commits |
+|---|---|
+| CUDA register allocation (ptxas, sm_86/89); the ROCm GEMV is `rocm/quant/exl3_gemv_rdna.hip` | `ff88a8de`, `b85c615a` |
+| Feature not in this tree: pipelined prefill, rolling checkpoints (evaluate together with F7; rolling checkpoints would let a GDN model resume a conversation from its last page instead of its last 2048-token checkpoint) | `85c27f0a`, `2f663dab`, `1806631c`, `346d4c0a`; `dev`: `f001dea1` (their fixes) |
+| Requeue budget of MTP jobs: only with `max_rq_tokens`, which `exl3_server` never sets (default budget = whole response) | `dev`: `b7818454`, `2e5cf6b8`, `8d7d4672`, `45f9857e` |
+| Regression of the sliced staging window (`56ffdaea`), which this tree does not have | `dev`: `627c8710` |
+| Code not in this tree: disk cache tier, SharedKVAttention, Gemma4 assistant, CPU-MoE promote-on-miss | `27dbad01`, `22413280`, `dce3ebe8`, `366614db`, `2bd99700`; `dev`: `2d79ab55`, `12027944`, `c9818079`, `a2b0e036`, `250464d6`, `ae786698`, `de36bb9f`, `6eb5d633`, `77129aa6` |
+| Muse-Glimmer DFlash assistant (bidirectional draft block): no assistant model here; `sliding_attn.py` conflicts | `777740cd` |
+| Architectures not in this tree | `10575f40` (Gemma2 config key); `dev`: `3e9ead26`, `8b55acdc` (Hy4-Flash) |
+| Conversion (evaluate separately) | `2770ae98`, `56aac68f`, `315bdcbf`, `3c0e8223`; `dev`: `b3356e85` |
+| Eval and bumps | `d5d7a924`, `f5675ccf`, `8c593e4e`; `dev`: `f31c4204`, `db26d5d8`, `40d3fc1e` |
+

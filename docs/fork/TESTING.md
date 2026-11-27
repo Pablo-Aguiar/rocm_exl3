@@ -466,6 +466,19 @@ new case was also run against the code before the fix and failed there.
 Not run: a live GPU pass on gpt-oss or Muse-Glimmer (the changes are parsing only), and the
 audit's B2 (an integrated test forcing a requeue while the injection drains).
 
+## Long-prompt tokenizer cuts, 2026-11-27 (L-039, PLAN F1.9)
+
+CPU only, tree first on `PYTHONPATH`. Evidence in the work-log folder `rocm_exl3-work-2026-11-27/tokenizer/`.
+
+| Check | Before (`develop` `1d2ae019`) | After (`fix/turboderp-backports-v167`) |
+|---|---|---|
+| `tests/tokenizer/test_chunking.py` + `test_tokenizer_decode_specials.py` | — | 97 passed |
+| `tests/chunk_cut_fuzz.py`, Qwen3.8-27B / Muse-Glimmer-30B / Mistral-Small-4 | — | 0 disagree on each |
+| `tests/bench_chunk.py --traps`, Qwen3.8-27B, 32k / 128k tokens | 25164 / 118868 mismatched ids | 0 / 0 |
+| `bench_chunk.py` encode time at 128k (happy path / traps) | 54 / 44 ms | 56 / 43 ms |
+| `tok_cut_chat.py`: chat-shaped 80k-char prompt, next turn's reused prefix | 7955 of 32697 | 32695 of 32696 |
+| `tok_cut.py`: 74k-char code prompt, Qwen3.8-27B / Muse-Glimmer-30B | 6329 / 5518 reused | 25289 / 21799 (all but the last token) |
+
 ## Recording results
 
 Every validation claimed in a change record or PR should come with:

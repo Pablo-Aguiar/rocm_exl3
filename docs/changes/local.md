@@ -663,6 +663,34 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   and a live run on the GPU.
 - **Status:** active.
 
+### L-039 turboderp v1.6.7 picks; long-prompt tokenizer cuts (turboderp `51040b65`, `641c26f8`, from `dev`; PLAN F1.9)
+- **Problem:** in a long conversation the server re-prefilled most of the prompt at every turn
+  when the text held a whitespace-only line (an indented blank line in pasted code). A chat-shaped
+  80k-character prompt on Qwen3.8-27B reused 7955 of its 32697 tokens on the next turn, so about
+  25k tokens were prefilled again.
+- **Root cause:** inputs past 32768 characters are cut at newline runs about every 16k characters
+  and encoded as one parallel batch. A cut after `"\n"` inside `"\n    \n"` (one token to the Qwen
+  tokenizers) gives ids that differ from the whole text's. The cut points move as the prompt
+  grows, so the prefix cache stops matching at the first bad cut. The per-tokenizer probe text
+  (#564) could not foresee every whitespace kind. Present in v1.6.7 too; fixed on `turboderp/dev`.
+- **Solution:** upstream's fix, picked early: each candidate cut is checked on a 256-character
+  window of its own text and dropped if the window's ids change; `641c26f8` adds a whitespace
+  guard. With them: `43263f24` (QSA selection weights released on unload) and `0c325eff`
+  (`chat.py` aggregate t/s). Triage of the rest: `UPSTREAM_BACKPORTS.md` "After v1.6.6".
+- **Commits:** `dcd2a94e`, `5a3b1f32`, `bb3344a4` (upstream's tools moved to the flat `tests/`),
+  `3b6e228e`, `361d9d73`; branch `fix/turboderp-backports-v167` (based on `develop`).
+- **Validation:** **Validated** (CPU; the change is tokenization only, no GPU run).
+  - `tests/tokenizer/test_chunking.py` (upstream's, extended by the pick) and
+    `test_tokenizer_decode_specials.py`: 97 passed.
+  - `tests/chunk_cut_fuzz.py` on Qwen3.8-27B, Muse-Glimmer-30B and Mistral-Small-4: 0 of the
+    corpus disagree.
+  - `tests/bench_chunk.py` on Qwen3.8-27B, 32k and 128k tokens: `--traps` 25164 and 118868
+    mismatched ids before, 0 after; encode time 43-56 ms at 128k before and after.
+  - Server-shaped reproducer (chat template text, `encode_special_tokens=True`, one more turn):
+    prefix reused 7955/32697 before, 32695/32696 after. Scripts and outputs in the work-log folder
+    `rocm_exl3-work-2026-11-27/tokenizer/`.
+  - Not run: `43263f24` on a QSA model (none on disk); it is one attribute reset in `unload()`.
+
 ## Documentation and process
 
 ### L-015 Contributor documentation and local paths
