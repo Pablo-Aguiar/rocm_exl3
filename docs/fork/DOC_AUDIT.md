@@ -60,7 +60,7 @@ Overlapping documents were kept on purpose. Each one points to a single owner of
 | `rocm_tools/exl3_webui/test-results/` | ignored test evidence (2026-10-02..05) | Old browser-test output | It is the evidence behind `VALIDATION.md` |
 | branch `backup/feat-exl3-server-webui-2026-10-05` | git branch | Its content is on `develop` (8/10 commits patch-equivalent; the other two split or moved, L-016) | Cheap to keep; deleting is irreversible once the reflog expires |
 | `bench/regress_ref/ref.json`, `REF.md` | tracked | Reference values from gfx1151, with ~60 `/home/carousel` paths, unusable here | They document layer A's acceptance thresholds; a new gfx1100 reference should be added beside them, not replace them |
-| `CLAUDE.md` (in a public repo) | tracked | Agent-specific, with machine paths | Useful contributor guide; PLAN F9 decides |
+| `CLAUDE.md` (in a public repo) | tracked | Agent-specific, with machine paths | Useful contributor guide. **Decided 2026-11-27: kept** (machine notes stay in the ignored `CLAUDE.local.md`) |
 | the review folder's `scratch/` (`rocm_exl3-review-2026-10-16/`, outside the repo) | adapted test copies with symlinks into the live checkout | Not a frozen copy, so misleading as evidence | Shows how the 2026-10-16 suite was adapted (TESTING reproduces the recipe) |
 
 Things that must **not** be deleted:

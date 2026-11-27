@@ -74,7 +74,7 @@ Exception (verbatim backports): a fix taken from turboderp is applied with `git 
   - Test against an isolated build (`python setup.py build_ext --build-temp build/iso-temp-X --build-lib build/iso-X`, then `PYTHONPATH=$PWD/build/iso-X`) so that the installed extension the server uses stays untouched.
 - `develop`: `main` plus a `merge --no-ff` of every topic branch. It is what gets built and run; never commit to it directly.
 - New work: `git switch -c feat/<subject> main` (or `fix/`), one commit per logical change with tests passing, then merge into `develop`. After `main` moves, rebase unpublished topic branches onto it (or merge `main` into published ones) and rebuild `develop`.
-- Remotes: `origin` is the private `Pablo-Aguiar/rocm_exl3`; `upstream` is fetch-only (its push URL is disabled), as is `turboderp` (`turboderp-org/exllamav3`, the original project; v1.6.0 has its own ROCm backend). Backport turboderp fixes with `git cherry-pick -x` and record each in `rocm_patches/UPSTREAM_BACKPORTS.md`; fixes to sources the ROCm build replaces go to the `_rdna` sibling too.
+- Remotes: `origin` is `Pablo-Aguiar/rocm_exl3`; `upstream` is fetch-only (its push URL is disabled), as is `turboderp` (`turboderp-org/exllamav3`, the original project; v1.6.0 has its own ROCm backend). Backport turboderp fixes with `git cherry-pick -x` and record each in `rocm_patches/UPSTREAM_BACKPORTS.md`; fixes to sources the ROCm build replaces go to the `_rdna` sibling too.
 - Commit subjects: `component: summary` in English, as upstream does; the body says why.
 
 ## Build
