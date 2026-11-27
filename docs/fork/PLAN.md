@@ -276,7 +276,8 @@ If an item fails these, record it as tried, with the numbers, and keep the basel
   - the platform matrix;
   - performance numbers labelled by machine.
 - **Repository hygiene:**
-  - decide what to do with `CLAUDE.md` in a public repository;
+  - decide what to do with `CLAUDE.md` in a public repository (decided 2026-11-27: kept as the
+    contributor guide; machine notes stay in the ignored `CLAUDE.local.md`);
   - remove the WebUI's local paths;
   - write release notes from the change records.
 - **Acceptance:** a grep for personal paths and e-mail addresses in tracked files comes back clean
