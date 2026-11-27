@@ -1,7 +1,7 @@
 # Release notes: `develop` against CarouselAether `main`
 
 What this fork (layer B) adds on top of CarouselAether's ROCm port (layer A, `main` at
-`5226de53`, itself on turboderp v1.5.3). Written from the change records on 2026-10-27, brought up to L-039 on 2026-11-27; each line
+`5226de53`, itself on turboderp v1.5.3). Written from the change records on 2026-10-27, brought up to L-040 on 2026-11-27; each line
 names its record, where the cause, the commits and the evidence are. Nothing here has been
 released or published yet (PLAN F9).
 
@@ -39,6 +39,8 @@ SDK, torch `2.15.0.dev+rocm10.0`. Other parts are untested unless a record says 
   whitespace-only line (an indented blank line in pasted code) tokenized differently from the
   whole text, and the next turn re-prefilled most of it (7955 of 32697 tokens reused on
   Qwen3.8-27B, 32695 after). turboderp's fix, taken from `dev` ahead of a release. [L-039]
+- **MGEMM with `-mcs`**: expert-range filtering past 128 slots wrote past two device arrays in
+  the ROCm kernel; it is now refused with an error. turboderp's fix, ported to the RDNA sibling. [L-040]
 
 ## Performance
 
@@ -74,7 +76,8 @@ not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/
   prompt; the server's `-lw` turns it on or off), and an early pick from `dev` of the paged
   prefill tile key. [L-030], [L-031], [L-032]
 - v1.6.7 and `dev`: long-prompt tokenizer cuts (#599, #601), QSA selection weights released on
-  unload. Four kernel candidates wait for a model to validate them on. [L-039]
+  unload; the MGEMM slot bound. Three kernel candidates wait for a model to validate them on.
+  [L-039], [L-040]
 
 ## Server and WebUI (`rocm_tools/`)
 
@@ -150,6 +153,7 @@ not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/
 [L-037]: ../changes/local.md
 [L-038]: ../changes/local.md
 [L-039]: ../changes/local.md
+[L-040]: ../changes/local.md
 [R-015]: ../changes/reviews.md
 [R-001]: ../changes/reviews.md
 [R-002]: ../changes/reviews.md
