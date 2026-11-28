@@ -519,6 +519,33 @@ log. Evidence in the work-log folder `rocm_exl3-work-2026-11-27/gpu-round/`.
 the extension is now `d945bb53…` (the replaced `.so` and dist-info are in `gpu-round/install-before/`).
 From the installed package, no `PYTHONPATH`: the MGEMM test 2/2; `gate_min --tiers 1` PASS.
 
+## Speed against the parent repositories, 2026-11-28
+
+Question: is this fork slower than turboderp's official ROCm build or CarouselAether's port? The
+2026-11-23 comparison (one run per side, eleven short requests: 85.7 against 83.6 t/s) could not
+tell. Qwen3.8-27B 3.0 bpw, `-cs 128000 -cq 4 -chunk_size 1024 -mtp -ndt 3`; `ab_bench.py` (ADR-011),
+arms alternated, three runs each, medians, one process per run. Arms: this fork as installed
+(`develop`, extension `d945bb53…`, torch 2.15.0.dev); official v1.6.7 from its ROCm wheel (torch
+2.13.0, the standalone server's venv); official v1.6.7 built from the tag against this fork's torch;
+CarouselAether `main` `5226de53` built against this fork's torch; this fork with the decode
+attention at 8 warps / 1 stage (turboderp `a8fe5980`'s ROCm setting). Evidence in the work-log
+folder `rocm_exl3-work-2026-11-28/speed/`.
+
+| Arm | prefill t/s | decode t/s | MTP t/s | MTP acceptance |
+|---|---|---|---|---|
+| this fork | 7030 | 43.36 | 97.74 | 0.720 |
+| this fork, decode attention 8 warps / 1 stage | 7032 | 43.37 | 97.50 | 0.720 |
+| official v1.6.7, torch 2.13 | 7017 | 44.40 (+2.4%) | 97.10 | 0.695 |
+| official v1.6.7, torch 2.15 | 7046 | 44.48 (+2.6%) | 98.76 | 0.695 |
+| CarouselAether `main` (separate run of three arms) | 7089 | 41.97 (-3.2%) | 91.80 (-6.0%) | 0.683 |
+
+The spreads do not overlap: the official build decodes ~2.5% faster without drafting, on either
+torch, so the cause is in v1.6.7's code, not in the torch build or the flags. The attention launch
+shape is not it either (head_dim 256 at a 512-token context). With MTP, this fork's higher
+acceptance makes up the gap. Which kernel or host path accounts for it is not known: torch's
+profiler records no device activity with this torch build, and `rocprofv3` (1.3.5) crashes the
+process at start-up (SIGSEGV in LLVM). The README no longer compares speeds with the official build.
+
 ## Recording results
 
 Every validation claimed in a change record or PR should come with:

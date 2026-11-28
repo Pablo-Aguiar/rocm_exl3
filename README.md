@@ -52,12 +52,9 @@ Only the repository is renamed.
 
 ### This fork or turboderp's own ROCm build?
 
-Since v1.6.0 turboderp's ExLlamaV3 has a ROCm backend of its own, with official ROCm wheels. Measured
-once on this fork's reference machine (RX 7900 XT, gfx1100, ROCm 10; Qwen3.8-27B 3.0 bpw with MTP
-drafting, 2026-11-23), official v1.6.7 matched this fork in decode speed (85.7 vs 83.6 t/s), MTP
-acceptance (0.753 vs 0.763) and prefill, and used about 365 MiB less VRAM. That is one dense model;
-MoE models with CPU offload were not compared. Choosing between the two backends for this fork's
-future is an open decision ([ADR-008](docs/fork/DECISIONS.md), PLAN F8.1).
+Since v1.6.0 turboderp's ExLlamaV3 has a ROCm backend of its own, with official ROCm wheels. Choosing
+between the two backends for this fork's future is an open decision ([ADR-008](docs/fork/DECISIONS.md),
+PLAN F8.1).
 
 What this fork adds over the official build today:
 
@@ -140,7 +137,19 @@ kernels; `rocm_patches/UPSTREAM_PY_CHANGES.md` logs the Python edits. The real w
 and hooks whose upstream originals changed: see `RDNA_NOTES.md` → "Syncing to a new upstream release" and
 [`docs/fork/DEVELOPMENT.md`](docs/fork/DEVELOPMENT.md).
 
-### Performance (gfx1151, 2026-09-30)
+### Performance
+
+**RX 7900 XT (gfx1100, 20 GB), this fork, 2026-11-28.** Qwen3.8-27B 3.0 bpw at the served
+configuration (`-cs 128000 -cq 4 -mtp -ndt 3`), bsz 1, greedy; tok/s, the median of 3 runs, each in
+its own process after a warmup. Prefill = a 4096-token natural-text prompt. Decode = 256 tokens
+after 512. MTP = the median of three chat prompts, up to 256 tokens each, drafted by the model's own
+MTP head.
+
+| Model | prefill | decode | decode, MTP | MTP acceptance |
+|---|---|---|---|---|
+| Qwen3.8-27B 3.0 bpw | 7030 | 43.4 | 97.7 | 0.72 |
+
+**Strix Halo (gfx1151), CarouselAether, 2026-09-30.**
 
 > Measured by CarouselAether on a Strix Halo APU. These numbers have **not** been re-measured on the
 > discrete gfx1100 card used by the `develop` layer. For serving figures measured there, see
@@ -149,21 +158,14 @@ and hooks whose upstream originals changed: see `RDNA_NOTES.md` → "Syncing to 
 Ryzen AI Max+ 395, ROCm 10.0, bsz 1, CPU boost off. Figures are tok/s, the median of 3 runs after a warmup, all
 from one session on the final code (the regression suite's full check at `3a4502d`). pp = random-token prompt.
 Decode = 128 tokens after a 1024-token natural-text prompt (chat template around a wikitext-2 slice). The last
-column is speculative decoding with greedy sampling, `-ndt 2`: the model's own MTP head, or for Laguna an
-external drafter.
+column is speculative decoding with greedy sampling, `-ndt 2`, using the model's own MTP head.
 
 | Model | pp512 | pp2048 | decode | decode, MTP / draft |
 |---|---|---|---|---|
 | DeepSeek-V4-Flash 2.04 bpw | 348 | 516 | 29.9 | 37.5 |
 | Qwen 3.8-Flash-Next 4 bpw (`-ngr`) | 626 | 867 | 28.9 | 38.3 |
 | GLM-5.3-Flash 2.05 bpw | 258 | 358 | 20.0 | 24.0 |
-| Laguna-S-2.1 4 bpw | 581 | 853 | 34.2 | 40.4 (DFlash drafter at 4 bpw)¹ |
 | MiMo-V2.6-Flash 2.27 bpw | 336 | 473 | 30.0 | 35.4 |
-| Gemma-4-31B ~6 bpw (dense) | 248 | 329 | 8.2 | n/a |
-
-¹ Laguna has no MTP head. Its row uses the external DFlash drafter, quantized to **4.0 bpw EXL3**
-(`genevera/Laguna-S-2.1-DFlash-exl3`), not the BF16 release: 40.4 / 35.7 t/s at d1024 / d2048, 53% / 44%
-acceptance (same-day drafter A/B on the same code). The BF16 drafter measures 35.4 / 31.8 at ndt 3.
 
 The speculative column moves with the text: each timed run uses a different wikitext slice, so acceptance, and
 with it speed, can vary by up to ~10% from run to run. The other columns repeat within ~1–2%.
@@ -328,8 +330,8 @@ python rocm_tools/exl3_server/server.py -m ~/models/<model>-exl3 -cs 32768 -ngra
 # serves on http://127.0.0.1:3953
 ```
 
-For models with an MTP head, `-mtp -ndt 2` is the fastest speculative setting on this GPU (the MTP column above);
-for Laguna, the 4 bpw DFlash drafter with `-dm <dir> -ndt 2`. For other models, `-ngram 2 -dds` (n-gram drafting,
+For models with an MTP head, `-mtp` is the fastest speculative setting (the MTP column above); for models
+with a published drafter, `-dm <dir>`. For other models, `-ngram 2 -dds` (n-gram drafting,
 skipped while acceptance is low) needs no extra model. Endpoints: `GET /health`, `GET /props`, `GET /v1/models`, `POST /v1/chat/completions` (prompt built with the
 model's own chat template), `POST /v1/completions` (prompt used verbatim, for clients that apply their own instruct
 template), `POST /tokenize`, `POST /detokenize`. Streaming uses standard OpenAI SSE chunks ending in `data: [DONE]`.
@@ -411,7 +413,7 @@ Implementation: `exllamav3/rocm_py/ngram_lock.py`.
 
 | flag | what it does |
 |---|---|
-| `-dm DIR` | separate draft model, like llama.cpp's `--model-draft`; DFlash / EAGLE-3-style drafters load directly (e.g. `-dm ~/models/Laguna-S-2.1-DFlash`). A quantized EXL3 drafter is faster than the BF16 one on this GPU (Laguna: 40.4 vs 35.4 t/s, see the performance table) |
+| `-dm DIR` | separate draft model, like llama.cpp's `--model-draft`; DFlash / EAGLE-3-style drafters load directly. A drafter quantized to EXL3 is faster than its BF16 release |
 | `-mtp` | draft with the model's own MTP head (DeepSeek V4, Qwen3.8-Flash-Next, ...); not with `-dm` |
 | `-ndt N` | draft tokens per step (default: the draft model's own default, else 4) |
 | `-ngram N` | n-gram drafting from repeats already in the context, minimum match length N; no extra model. `-ngram 2` is the cheap default |

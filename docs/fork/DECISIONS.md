@@ -109,6 +109,13 @@ Status values:
   containment, L-004 NaN draft score), so the server recreates a stopped generator instead. Not
   compared: MoE models with CPU offload, quality (KL), other GPUs. This covers the "performance on
   gfx1100" input for one dense model only.
+- **Speed, measured properly (2026-11-28, TESTING "Speed against the parent repositories"):** on
+  Qwen3.8-27B, alternated runs, three per arm, official v1.6.7 decodes 2.4-2.6% faster without
+  drafting (44.4 against 43.4 t/s), on its own torch 2.13 and on this fork's torch 2.15 alike, so the
+  gap is in its newer code, not in the torch build or the flags. With MTP the two are level (fork
+  97.7, official 97.1-98.8 t/s): this fork's MTP acceptance is higher (0.720 against 0.695). This
+  fork is 3% faster than CarouselAether's `main` without drafting and 6% faster with MTP. The kernel
+  behind the gap is not identified: neither torch's profiler nor `rocprofv3` traces this torch build.
 - **Constraint until decided:** keep layer A, and keep backporting.
 
 ### ADR-009 Follow upstream numerics at syncs
