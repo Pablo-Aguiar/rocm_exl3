@@ -1,5 +1,42 @@
 
-# <img src="doc/cat.png" width="40"> ExLlamaV3 — ROCm / RDNA fork
+# <img src="doc/cat.png" width="40"> ExLlamaV3 for AMD ROCm, with a built-in chat UI
+
+**Chat with EXL3 models on an AMD Radeon GPU from your browser, with one command.** This fork of
+[ExLlamaV3](https://github.com/turboderp-org/exllamav3) runs on ROCm and bundles a server that
+loads the model, serves an OpenAI-compatible API and opens
+[llama.cpp](https://github.com/ggml-org/llama.cpp)'s web UI next to it.
+
+```sh
+./rocm_tools/exl3_webui/prepare.sh        # once: builds the WebUI (Node.js 22+, a llama.cpp checkout)
+python rocm_tools/exl3_server/server.py -m /path/to/models/<model>-exl3 -cs 32768
+# chat: http://127.0.0.1:3954    API: http://127.0.0.1:3953/v1
+```
+
+### Why this fork
+
+- **The server and the chat UI start together.** ExLlamaV3 is usually served with
+  [TabbyAPI](https://github.com/theroyallab/tabbyAPI), an API server: to chat, you install a
+  separate front end and connect it. Here `server.py` starts the WebUI once the model is loaded and
+  stops it when it exits. The UI reads the model's name, context size and chat template from the
+  server, so there is nothing to configure. Any OpenAI client (SillyTavern, Open WebUI, coding
+  agents) can still use the API directly.
+- **The model's output arrives parsed.** Reasoning shows in its own collapsible block, for
+  `<think>` models (Qwen) as well as gpt-oss (OpenAI Harmony) and Muse-Glimmer, whose markup
+  never reaches the chat. Tool calls come back as OpenAI `tool_calls`.
+- **The UI does more than chat.** It runs tools (browser tools, file tools confined to one
+  directory, MCP servers), takes images with `-vision`, sets a reasoning budget per message
+  (Off, Low, Medium, High) and can end the reasoning mid-way.
+- **Fast decoding is a flag away.** Speculative decoding with the model's own MTP head (`-mtp`),
+  a draft model such as a DFlash drafter (`-dm`), or n-gram matches from the context (`-ngram`,
+  no extra model).
+- **ROCm, tested.** Built and used on an RX 7900 XT (gfx1100, RDNA3). It adds fixes and
+  backports on top of [CarouselAether's ROCm port](https://github.com/CarouselAether/rocm_exl3),
+  each with its evidence ([`docs/changes/local.md`](docs/changes/local.md)).
+
+Details: [Server](#server), and the WebUI's own guide,
+[`rocm_tools/exl3_webui/README.en.md`](rocm_tools/exl3_webui/README.en.md).
+
+### What it is built on
 
 This is a **ROCm fork of [ExLlamaV3](https://github.com/turboderp-org/exllamav3)** by turboderp, built on
 [CarouselAether's ROCm port](https://github.com/CarouselAether/rocm_exl3) and tracking upstream **v1.5.3**, with
@@ -143,6 +180,7 @@ rationale for each change is in `exllamav3/exllamav3_ext/rocm/RDNA_NOTES.md`.
 | GPU | RDNA3 / RDNA3.5: `gfx1100`, `gfx1101`, `gfx1102`, `gfx1150`, `gfx1151`. The port was developed and validated on gfx1151; the `develop` layer is used daily on gfx1100 (RX 7900 XT). RDNA4 (`gfx1200`, `gfx1201`): builds and should run, but MoE models take a slower per-expert path (the fused MoE kernel's WMMA has no gfx12 encoding) and no RDNA4 hardware has validated the port. Reports welcome. |
 | Python | 3.10+ (whatever the ROCm torch index publishes a wheel for) |
 | Torch | A ROCm build matching your ROCm version. See Install. |
+| Node.js | 22+, only for the chat UI, plus a local llama.cpp checkout that `rocm_tools/exl3_webui/prepare.sh` builds it from once. Without them the server runs, API only. |
 
 **ROCm 7.2.4** (system install, torch 2.13.0+rocm7.2, triton-rocm 3.7.1) remains supported. It builds cleanly,
 passes the gate suite and matches ROCm 10 output (perplexity within 0.03%), but it is slower:
