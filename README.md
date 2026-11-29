@@ -13,6 +13,10 @@ python rocm_tools/exl3_server/server.py -m /path/to/models/<model>-exl3 -cs 3276
 # chat: http://127.0.0.1:3954    API: http://127.0.0.1:3953/v1
 ```
 
+<p align="center">
+  <img src="doc/webui.png" width="720" alt="The chat UI served by server.py: a coding question answered by Qwen3.8-27B (EXL3, 3.0 bpw) on an RX 7900 XT, reasoning collapsed, 86 t/s with MTP">
+</p>
+
 ### Why this fork
 
 - **The server and the chat UI start together.** ExLlamaV3 is usually served with
