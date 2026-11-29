@@ -2,8 +2,9 @@
 # <img src="doc/cat.png" width="40"> ExLlamaV3 for AMD ROCm, with a built-in chat UI
 
 **Chat with EXL3 models on an AMD Radeon GPU from your browser, with one command.** This fork of
-[ExLlamaV3](https://github.com/turboderp-org/exllamav3) runs on ROCm and bundles a server that
-loads the model, serves an OpenAI-compatible API and opens
+[ExLlamaV3](https://github.com/turboderp-org/exllamav3), based on
+[CarouselAether's ROCm port](https://github.com/CarouselAether/rocm_exl3), runs on ROCm and bundles
+a server that loads the model, serves an OpenAI-compatible API and opens
 [llama.cpp](https://github.com/ggml-org/llama.cpp)'s web UI next to it.
 
 ```sh
