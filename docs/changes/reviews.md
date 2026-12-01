@@ -60,8 +60,11 @@ changes since `906a7929`. Reports are kept outside the repository with the banca
   `apply()`; a stop string leaking back after the Unicode repair of held pieces).
 - **HIP:** one finding, older than the reviewed range: `dsa_topk` shares its candidate/count
   workspace across calls on the same device; two calls on different streams could overwrite each
-  other (`dsa_topk.cu`). Open as R-028 until it is settled whether concurrent streams are a
-  supported use.
+  other (`dsa_topk.cu`). R-028, **accepted, not changed**: the file is upstream's (turboderp,
+  `7d82b7db` onwards), and in this fork `dsa_topk` runs only on the compute stream (the other
+  streams are the CPU-MoE copy streams in `moe_cpu_host.py`), so two concurrent calls on different
+  streams do not happen. Its comment ("stream-ordered, so sharing one buffer is safe") holds for
+  one stream only. Revisit if a caller starts using several compute streams.
 - The reviewer confirmed R-010 fixed (`/health` returns 503 since `a31239b7`).
 
 ## Status (2026-10-17)
