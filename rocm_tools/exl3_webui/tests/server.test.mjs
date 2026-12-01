@@ -125,7 +125,15 @@ test('MCP CORS proxy: off by default, same-origin only, explicit headers, stream
  assert.equal((await fetch(proxied('http://u:p@127.0.0.1/'))).status,400);
  assert.equal((await fetch(proxied(targetUrl+'/'),{method:'DELETE'})).status,405);
  assert.equal((await fetch(proxied('http://127.0.0.1:1/'))).status,502);
+ // review 2026-12-01: a navigation (pasted link) must not render remote HTML as a page of this origin
+ for(const h of [{'sec-fetch-mode':'navigate','sec-fetch-dest':'document'},{'sec-fetch-dest':'iframe'}])
+  assert.equal((await fetch(proxied(targetUrl+'/'),{headers:h})).status,403);
  assert.equal(seen.length,1,'rejected requests never reach the target');
+ r=await fetch(proxied(targetUrl+'/'),{headers:{'sec-fetch-mode':'cors','sec-fetch-dest':'empty'}});
+ assert.equal(r.status,201);await r.text();
+ assert.match(r.headers.get('content-security-policy'),/^sandbox/);
+ assert.equal(r.headers.get('x-content-type-options'),'nosniff');
+ assert.equal(r.headers.get('content-disposition'),'attachment');
 });
 test('oversized request: body read to the end, then a 413 that names the image setting',async t=>{
  const f=await setup(t);

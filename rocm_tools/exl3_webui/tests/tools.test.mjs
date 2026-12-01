@@ -2,7 +2,7 @@ import http from 'node:http';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createWebui } from '../server.mjs';
@@ -160,6 +160,36 @@ test('exec_shell_command: output, exit code, timeout, working directory', async 
   assert.ok(Date.now() - t0 < 4000, 'the whole process group is killed');
   r = await tools.invoke('exec_shell_command', {command:'head -c 40000 /dev/zero | tr "\\0" a', max_output_size:100});
   assert.match(r.plain_text_response, /^a{100}\n\[output truncated\]\n\[exit code: 0\]$/);
+  // the stream gets the same marker (review 2026-12-01: it used to end with the exit code only)
+  const pushed = [];
+  await tools.invoke('exec_shell_command', {command:'printf 123456789', max_output_size:4}, {push:c => pushed.push(c)});
+  assert.equal(pushed.join(''), '1234\n[output truncated]\n[exit code: 0]');
+});
+
+test('write_file and edit_file refuse a hard link, whose content is shared with a name outside the root', async t => {
+  const {root, outside, tools} = await sandbox(t);
+  await link(join(outside, 'secret.txt'), join(root, 'hard.txt'));
+  const err = r => r.error ?? '';
+  assert.match(err(await tools.invoke('write_file', {path:'hard.txt', content:'changed'})), /hard links/);
+  assert.match(err(await tools.invoke('edit_file', {path:'hard.txt', edits:[{old_text:'SECRET', new_text:'X'}]})), /hard links/);
+  assert.equal(await readFile(join(outside, 'secret.txt'), 'utf8'), 'SECRET MARKER\n');
+  assert.match((await tools.invoke('read_file', {path:'hard.txt'})).plain_text_response ?? '', /SECRET MARKER/);
+});
+
+test('grep_search: a catastrophic pattern ends at the deadline and never blocks the event loop', async t => {
+  const {root} = await sandbox(t);
+  const tools = createTools({enabled:TOOL_NAMES, root, grepTimeoutMs:1500});
+  await writeFile(join(root, 'evil.txt'), 'a'.repeat(35) + '!\n');
+  let ticks = 0;
+  const timer = setInterval(() => ticks++, 50);
+  const t0 = Date.now();
+  const r = await tools.invoke('grep_search', {pattern:'^(a+)+$', path:'evil.txt'});
+  clearInterval(timer);
+  assert.match(r.error ?? '', /took longer than 1.5 s/);
+  assert.ok(Date.now() - t0 < 5000);
+  assert.ok(ticks >= 15, `event loop kept running (${ticks} ticks)`);
+  const ok = await tools.invoke('grep_search', {pattern:'MARKER', path:'src'});
+  assert.match(ok.plain_text_response, /main\.cpp:.*MARKER/);
 });
 
 // --- HTTP surface of the auxiliary
@@ -236,4 +266,17 @@ test('/tools streams exec_shell_command as llama-server (chunk events, then done
   const text = events.slice(0, -1).map(e => e.chunk).join('');
   assert.equal(text, 'hello\nção\n\n[exit code: 0]');
   assert.ok(events.length >= 3, 'output arrives in pieces');
+});
+
+test('grep_search works when the host process runs with --input-type=module, and a dead worker is an error', async t => {
+  const {root} = await sandbox(t);
+  // 2026-12-01 re-review: the worker inherited --input-type=module, its require() failed, and the
+  // tool answered "Total matches: 0" as if the search had run
+  const script = `
+    const { createTools, TOOL_NAMES } = await import(${JSON.stringify(new URL('../tools.mjs', import.meta.url).href)});
+    const tools = createTools({enabled:TOOL_NAMES, root:${JSON.stringify(root)}});
+    const r = await tools.invoke('grep_search', {pattern:'MARKER', path:'src'});
+    process.stdout.write(JSON.stringify(r));`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {encoding:'utf8'});
+  assert.match(JSON.parse(out).plain_text_response, /main\.cpp:.*MARKER/);
 });

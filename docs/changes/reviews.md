@@ -32,6 +32,41 @@ The environment for both reviews was the same:
 
 Each heading carries the severity agreed after the re-review.
 
+## 2026-12-01 review (Codex, through the maintainer's bancada)
+
+An adversarial review of `develop` at `5dc04e71` by OpenAI Codex, in its own clone, with no GPU runs
+(CPU tests only). Scope: `rocm_tools/exl3_webui`, `rocm_tools/exl3_server`, and the Python and HIP
+changes since `906a7929`. Reports are kept outside the repository with the bancada's agent logs.
+
+- **WebUI:** fixed in L-041 (proxy navigation, hard links, catastrophic regex, stream truncation
+  marker, browser-test assertion). Finding 3 (a path swapped for a link between check and open) is
+  an accepted limit, written in L-041.
+- **Server:** fixed in L-042 (decisions by the maintainer: a global generator failure ends the
+  process with an error code; late Harmony system/developer messages are merged into the opening
+  instructions):
+  - R-020 a device error during prefill or page allocation is reaped as one failed job, and the
+    generator keeps serving on possibly invalid state (High);
+  - R-021 `n` has no bound: a large `n` creates that many jobs synchronously (High);
+  - R-022 Harmony drops `system`/`developer` messages after the first turn with only a log line
+    (High);
+  - R-023 a failure while building `ChatOutput` leaves an enqueued job with no consumer (Medium);
+  - R-024 Harmony matches a single tool result to its call without checking the id (Medium);
+  - R-025 `n=0`, `max_tokens<=0`, `max_completion_tokens=0` and empty token prompts reach asserts
+    or return empty successes (Medium);
+  - R-026 `usage` counts only the last choice when `n > 1` (Medium);
+  - R-027 with `include_usage`, usage rides on the last choice chunk instead of a final chunk with
+    `choices: []` (Low).
+- **Python:** two findings, fixed in L-042 (a fatal `rocm_py` patch failure hidden on a repeat
+  `apply()`; a stop string leaking back after the Unicode repair of held pieces).
+- **HIP:** one finding, older than the reviewed range: `dsa_topk` shares its candidate/count
+  workspace across calls on the same device; two calls on different streams could overwrite each
+  other (`dsa_topk.cu`). R-028, **accepted, not changed**: the file is upstream's (turboderp,
+  `7d82b7db` onwards), and in this fork `dsa_topk` runs only on the compute stream (the other
+  streams are the CPU-MoE copy streams in `moe_cpu_host.py`), so two concurrent calls on different
+  streams do not happen. Its comment ("stream-ordered, so sharing one buffer is safe") holds for
+  one stream only. Revisit if a caller starts using several compute streams.
+- The reviewer confirmed R-010 fixed (`/health` returns 503 since `a31239b7`).
+
 ## Status (2026-10-17)
 
 Fixed on branches merged into `develop` on 2026-10-17. Validation logs are outside the

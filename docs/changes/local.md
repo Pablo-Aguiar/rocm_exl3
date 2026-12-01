@@ -123,8 +123,8 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
   `adapt.mjs` applies anchor-checked edits that fail loudly on a mismatched revision, `server.mjs`
   is a dependency-free Node proxy with a request-field whitelist. Tools and agentic loop
   (`52a96301`), JS sandbox and nerdamer (`a77afa47`), remote MCP with an opt-in, same-origin-only
-  CORS proxy (`94f972b1`), server tools confined to `--tools-root` with real-path checks and the
-  shell excluded from "all" (`462e45d4`), image caps and quota errors (`06d768ca`, `90faf0a0`),
+  CORS proxy (`94f972b1`), server tools confined to `--tools-root` with real-path checks (against paths the model gets
+  wrong; limits in L-041) and the shell excluded from "all" (`462e45d4`), image caps and quota errors (`06d768ca`, `90faf0a0`),
   autostart with the server and `--parent-pid` (`9cefe142`, `44b36bd8`), mid-stream error display
   (`172109f3`), startup errors (`46ac93ce`).
 - **Validation:** **Validated**: `node --test` proxy suite and Playwright browser suite (25 tests on
@@ -718,6 +718,85 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   - `gate_min --tiers 234` PASS on the rebuilt extension; served Qwen3.8-27B config A/B against
     the previous extension: no difference (within 0.11%, same MTP acceptance).
   - Not run: a `-mcs` model reaching more than 128 slots (none on disk that runs safely).
+
+### L-041 WebUI: fixes from the 2026-12-01 review (Codex, `docs/changes/reviews.md`)
+- **Problem:** five defects in `rocm_tools/exl3_webui` found by the 2026-12-01 review of `develop`
+  (`5dc04e71`):
+  - with `--mcp-proxy`, a navigation to `/cors-proxy?url=…` (a pasted link) rendered remote HTML
+    as a page of the UI origin, whose script could call `/tools` and, when enabled, the shell;
+  - a hard link inside `--tools-root` let `write_file` change a file whose other name is outside it
+    (reproduced by the reviewer);
+  - a catastrophic `grep_search` pattern from the model (`^(a+)+$` on 35 `a` and `!`) blocked the
+    event loop, and every other request with it;
+  - a truncated shell output looked complete in the stream (the marker was only in the
+    non-stream answer);
+  - the real-browser test passed without the history resending `reasoning_content`, which the
+    README promises.
+- **Solution:** the proxy refuses navigations (`Sec-Fetch-Mode: navigate`, or a destination other
+  than `empty`) and sends `Content-Security-Policy: sandbox`, `nosniff` and `attachment` on proxied
+  responses, for browsers without `Sec-Fetch-*` too; `write_file`/`edit_file` refuse a file with
+  more than one hard link (reading stays allowed); `grep_search` matches in a worker thread that is
+  ended at a 20 s deadline; the stream ends with `[output truncated]` like the plain answer; the
+  test asserts the resent reasoning.
+- **Commits:** `789f9e30`; branch `fix/webui-review-2026-12-01`.
+- **Validation:** **Validated**: `node --test tests/server.test.mjs tests/tools.test.mjs` 27/27 on
+  2026-12-01 (two new tests, two extended). Against the previous `server.mjs`/`tools.mjs` the new
+  checks fail (proxy, stream marker, hard link) and the grep test hangs until the runner's timeout.
+  Not run: the browser suites (`browser.mjs`, `real-browser.mjs`) and a real browser following a
+  pasted proxy link.
+- **Risks / limits:** the tools root guards against paths the model gets wrong. A process that swaps
+  a checked directory for a link between the check and the open (review finding 3) is out of
+  scope: with `exec_shell_command` enabled, as in the maintainer's served config, nothing is
+  confined anyway. L-007's "confined to `--tools-root`" reads with this limit.
+- **Re-check (2026-12-01):** the reviewer confirmed the five fixes and found that a failing grep
+  worker answered as a search with 0 matches (e.g. a host started with `--input-type=module`,
+  inherited by the worker). The worker now gets `execArgv: []` and any failure or early exit is an
+  error (`0bc09c87`); `node --test` server + tools 28/28, the new test fails on the previous
+  `tools.mjs`.
+- **Status:** active.
+
+### L-042 Server and Python fixes from the 2026-12-01 review (R-020..R-027 and two more)
+- **Problem:** the 2026-12-01 review of `develop` (`5dc04e71`) found, in the server: R-020..R-027
+  (`docs/changes/reviews.md`); in the Python changes: a fatal `rocm_py` patch failure that stopped
+  being fatal on a repeat `apply()`, and a stop string that leaked back into the completion when
+  the final emit repaired a character split across held pieces (`"\ufffdSTOP"` → `"STOP"` in the
+  text; the repair came from upstream `7c2f08db`).
+- **Solution:**
+  - R-020: device errors in prefill and page allocation propagate like those of sampling
+    (`_is_job_local_error`); the server then exits with code 3 after a 2 s grace, for a supervisor
+    to restart it clean (maintainer's decision); `-kof` keeps the previous 503 behaviour;
+  - R-021/R-025: `n` in 1..`-maxn` (default 16), `max_tokens` and `max_completion_tokens` >= 1,
+    checked before any job exists; `max_completion_tokens=0` no longer dropped by `or`; empty
+    prompts refused;
+  - R-022: late Harmony system/developer messages are appended to the opening instructions,
+    marked as sent later (maintainer's decision);
+  - R-023: a failure while building `ChatOutput` cancels the jobs already enqueued;
+  - R-024: a single tool call's result is matched by id like several calls';
+  - R-026/R-027: usage sums all choices; with `include_usage`, a final chunk with `choices: []`;
+  - `rocm_py.apply()` raises the fatal failure again on repeat calls; `repair_held_text()` cuts the
+    repaired text at the stop string again.
+- **Commits:** `811d16ab` (Python), `80d3bbd2` (server, generator); branch
+  `fix/server-python-review-2026-12-01`.
+- **Validation:** **Validated** on CPU: `rocm_tools/exl3_server/test_review_2026_12_01.py` 15/15
+  (14 fail on the previous code), `tests/test_review_2026_12_01_.py` 2/2 (both fail on the
+  previous code); the server's CPU suites (Harmony, Glimmer, messages, chat output, tool calls,
+  reasoning, props, DRY) 146/147 in one run, the failure being `test_dry_ranges`, which fails the
+  same way on `develop` in that order (it reads `state.args` fields that `test_chat_output` leaves
+  out; it passes alone). Not run: anything on the GPU, so the R-020 path (a real device error in
+  prefill) is checked by reading only.
+- **Re-check (2026-12-01):** the reviewer confirmed R-020..R-027 and the two Python fixes, and
+  found two Harmony edges, now refused with 400: an image in a system/developer message whose
+  instructions have to be merged (it vanished from the prompt while still counted; gpt-oss reads
+  no images), and two tool results for one `tool_call_id`. Accepted limit: no global cap on
+  pending jobs across requests (`-maxn` bounds one request); a single-user server.
+- **GPU smoke (2026-12-01):** Qwen3.8-27B 3.00 bpw with the maintainer's served flags (`-vision
+  -cs 128000 -pcs 1024 -cq 6 -ambs 1 -mcl 41 -mtp -ndt 2 -dds`) on gfx1100: 11/11 checks (chat,
+  `n=2` with summed usage, stream with the final usage chunk, the four refused counts, empty
+  prompt, completions `n=2`, `/health` ok before and after); MTP drafts accepted; no amdgpu
+  fault in the kernel log. Script and log in the maintainer's work folder
+  (`rocm_exl3-work-2026-12-01/`). The R-020 path itself (a real device error in prefill) was not
+  provoked.
+- **Status:** active.
 
 ## Documentation and process
 

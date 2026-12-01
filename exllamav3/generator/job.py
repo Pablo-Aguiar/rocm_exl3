@@ -42,6 +42,21 @@ def _strings_to_utf32(strings: tuple[str]) -> tuple[np.ndarray, np.ndarray] | No
     return concat_strings, offsets
 
 
+
+def repair_held_text(held_text: str, decoded: str, stop_string: str | None) -> str:
+    """Held text for the final emit, from the held tokens decoded together (repairs characters split
+    across pieces).
+
+    The held tokens still include a stop string that ended the job, while `held_text` was already
+    cut before it: the repaired text is cut at the stop string again, or the cut text is kept when
+    the stop string is not found in it (2026-12-01 review: "\ufffdSTOP" leaked "STOP" into the
+    completion).
+    """
+    if stop_string is None:
+        return decoded
+    cut = decoded.find(stop_string)
+    return decoded[:cut] if cut >= 0 else held_text
+
 class Job:
 
     def __init__(
@@ -769,10 +784,14 @@ class Job:
                     # The job ends with pieces still held (max_new_tokens, a filter, a stop string): characters
                     # split across those pieces are repaired by decoding them together; a character the last
                     # token left incomplete stays as it is, nothing more is coming
-                    self.held_text = self.generator.tokenizer.decode(
-                        self.held_tokens.torch(),
-                        decode_special_tokens = self.decode_special_tokens
-                    )[0]
+                    self.held_text = repair_held_text(
+                        self.held_text,
+                        self.generator.tokenizer.decode(
+                            self.held_tokens.torch(),
+                            decode_special_tokens = self.decode_special_tokens
+                        )[0],
+                        stop_string if eos_reason == "stop_string" else None
+                    )
                 if self.held_text != "":
                     self.full_completion += self.held_text
                     r.update({ "text": self.held_text })
