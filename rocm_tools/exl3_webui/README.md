@@ -113,7 +113,10 @@ quando iniciado com `--tools` e uma raiz obrigatória:
 e `get_info`. Os caminhos ficam presos à raiz: `~` é a raiz, caminhos relativos partem
 do diretório de trabalho da conversa (seletor **Set working directory**, abaixo da
 caixa de texto) ou da raiz, e `..`, caminhos absolutos de fora e links simbólicos que
-saem dela são recusados. A UI também passa a oferecer menções `@arquivo` e anexos lidos
+saem dela são recusados. `write_file` e `edit_file` recusam arquivos com mais de um
+link físico (hard link), cujo outro nome pode estar fora da raiz; a leitura continua
+permitida. `grep_search` roda numa thread separada com prazo de 20 s, para que um
+padrão catastrófico vindo do modelo não trave o auxiliar. A UI também passa a oferecer menções `@arquivo` e anexos lidos
 da raiz. `exec_shell_command` roda `sh -c` com as suas permissões e **não** fica preso à
 raiz (um shell vai a qualquer lugar), por isso fica fora de `all` e precisa ser
 nomeado. Como no llama.cpp, cada chamada pede permissão na primeira vez (Allow once /
@@ -129,7 +132,10 @@ com `--mcp-proxy` e marque **Use proxy** no servidor: as requisições passam po
 `/cors-proxy` do auxiliar (como `--webui-mcp-proxy` do llama.cpp). O proxy só aceita
 GET/POST para `http(s)`, repassa apenas os cabeçalhos `x-llama-server-proxy-header-*`
 e recusa requisições de outra origem, para que páginas abertas no navegador não o
-usem para alcançar a rede local. Prompts MCP aparecem no seletor de prompts.
+usem para alcançar a rede local. Ele também recusa navegação (um link de
+`/cors-proxy?url=…` colado na barra de endereço) e entrega as respostas com
+`Content-Security-Policy: sandbox`, `nosniff` e `attachment`, para que uma página remota
+nunca rode como página da UI. Prompts MCP aparecem no seletor de prompts.
 
 Imagens: com o servidor iniciado com `-vision`, a UI oferece anexar imagens
 (`/props` informa `modalities.vision`). Ao anexar, imagens acima de 2 MP são

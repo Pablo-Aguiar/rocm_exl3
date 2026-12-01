@@ -456,6 +456,8 @@ Keep the penalty range bounded: unbounded frequency/presence penalties over a lo
 | `-key KEY` | require this API key (`Authorization: Bearer` or `x-api-key` header) |
 | `-smn NAME` | model name reported by the API, default: the model directory name |
 | `-maxr N` | server-side cap on tokens per response, default: fill the remaining context |
+| `-maxn N` | (`develop`) largest `n` (choices per request) accepted, default 16; `n`, `max_tokens` and `max_completion_tokens` below 1 are refused with 400 |
+| `-kof` | (`develop`) keep the process up after a generator failure that is not contained to one request (decode, drafting, a device error); it then answers 503 until restarted. By default the server exits with code 3, so a supervisor (systemd `Restart=on-failure`) restarts it clean |
 | `-ctk JSON` | default chat-template kwargs, e.g. `'{"enable_thinking": false}'` |
 | `-lw N`, `-lmr N` | loop detection: any `-lw` above 0 ends a response, with `finish_reason` `stop`, once the output settles into repeating the same text (turboderp's detector, no fixed window: 1024 tokens of exact repetition, or 8192 tokens and 8 copies of near repetition); `-lw 0` disables it (default). `-lmr` is accepted and ignored |
 | `-pcs N` | prompt tokens per prefill forward (Generator chunk size), default 2048. On MoE models every forward streams the whole expert set, so larger chunks prefill faster (DS4 pp2048: 137 / 163 / 181 t/s at 512 / 1024 / 2048). `-chunk_size` only sizes load-time buffers and is raised to match |

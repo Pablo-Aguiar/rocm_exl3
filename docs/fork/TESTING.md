@@ -78,6 +78,7 @@ python -c 'import exllamav3, exllamav3_ext; print(exllamav3.__file__, exllamav3_
 | `test_triton_paged_overflow.py` (two cases) | `empty_cache()` → `hipErrorInvalidValue` / `HIPCachingAllocator` assert after a long sequence; pass in a fresh process in both allocator modes | **R-013**, fixed 2026-10-21: PyTorch expandable-segments bug (`.item()` then `empty_cache()`); expandable segments are now off on ROCm |
 | `test_mla_dsa.py::test_dsa_cached_quant_decode[4]`, `[8]`, `test_dsa_cached_quant_prefill[4]` | relative error just above the tolerance (2.6–4.5e-2 against 2.5e-2 at 4 bits, 6.6e-3 against 6e-3 at 8), about one module run in five | known (2026-10-27): same rate on `develop` and on the 2026-10-27 integration; split-K non-determinism against a fixed tolerance |
 | `test_ext_norm_.py::test_rms_norm_rows_times_dim_beyond_int32` | fails whenever a 4096-wide case runs first in the same process (`hipErrorInvalidValue` in its final `empty_cache()`), passes alone | R-013, fixed 2026-10-21 (expandable segments off on ROCm); 3/3 passed with them off before the fix |
+| `rocm_tools/exl3_server/test_dry.py::test_dry_ranges` | fails when it runs after `test_chat_output.py` in one process (it reads `state.args` fields that module leaves out); passes alone | known (2026-12-01), same on `develop` before the review fixes; a test-isolation defect, not a server bug |
 | `TypeError: incompatible function arguments` | upstream test staleness, not a port bug | known (RDNA_NOTES) |
 | Native teardown SIGSEGV after a model load | process exits after its work is done; tools use `os._exit` | known, harmless, not validated as clean unload |
 
@@ -545,6 +546,24 @@ shape is not it either (head_dim 256 at a 512-token context). With MTP, this for
 acceptance makes up the gap. Which kernel or host path accounts for it is not known: torch's
 profiler records no device activity with this torch build, and `rocprofv3` (1.3.5) crashes the
 process at start-up (SIGSEGV in LLVM). The README no longer compares speeds with the official build.
+
+## Review fixes, 2026-12-01 (L-041, L-042)
+
+The fixes from the 2026-12-01 review of `develop` `5dc04e71` (WebUI, server, Python; findings in
+[../changes/reviews.md](../changes/reviews.md) "2026-12-01"), each re-checked by the reviewer.
+gfx1100 (RX 7900 XT), the installed extension `d945bb53…`; the server runs from the tree.
+Evidence in the work-log folder `rocm_exl3-work-2026-12-01/`.
+
+| Run | Result |
+|---|---|
+| WebUI, `node --test tests/server.test.mjs tests/tools.test.mjs` | 28/28; the new checks fail on the previous `server.mjs`/`tools.mjs` (proxy, stream marker, hard link) and the grep test hangs there |
+| `rocm_tools/exl3_server/test_review_2026_12_01.py` (CPU) | 17/17; 14 of the first 15 fail on the previous code |
+| `tests/test_review_2026_12_01_.py` (CPU) | 2/2; both fail on the previous code |
+| Server CPU suites (Harmony, Glimmer, messages, chat output, tool calls, reasoning, props, DRY) | all pass except `test_dry_ranges` in the combined order (known, above) |
+| GPU smoke, Qwen3.8-27B 3.00 bpw with the served flags (`-vision -cs 128000 -pcs 1024 -cq 6 -ambs 1 -mcl 41 -mtp -ndt 2 -dds`) | 11/11: chat; `n=2` with summed usage; stream with the final usage chunk; `n=0`, `n=99`, `max_tokens=0`, `max_completion_tokens=0` and an empty prompt refused with 400; completions `n=2`; `/health` ok before and after. MTP drafts accepted, no amdgpu fault in the kernel log |
+
+Not run: the browser suites, and a real device error in prefill (the R-020 exit path is
+checked on CPU with a stub generator).
 
 ## Recording results
 

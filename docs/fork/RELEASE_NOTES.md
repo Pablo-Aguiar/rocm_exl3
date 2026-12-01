@@ -1,7 +1,7 @@
 # Release notes: `develop` against CarouselAether `main`
 
 What this fork (layer B) adds on top of CarouselAether's ROCm port (layer A, `main` at
-`5226de53`, itself on turboderp v1.5.3). Written from the change records on 2026-10-27, brought up to L-040 on 2026-11-27; each line
+`5226de53`, itself on turboderp v1.5.3). Written from the change records on 2026-10-27, brought up to L-040 on 2026-11-27 and to L-042 on 2026-12-01; each line
 names its record, where the cause, the commits and the evidence are. No release has been
 tagged yet; these notes describe `develop`.
 
@@ -96,8 +96,23 @@ not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/
   tracked by position, so it is never taken for the model's own. An audit's three defects
   (a held tool call returned after a UTF-8 repair, history that starts with or quotes markup,
   a `["string", "null"]` argument made a number) are fixed. [L-036], [L-037], [L-038]
+- **Request checks and usage** (2026-12-01 review): `n` is limited to 1..`-maxn` (default 16),
+  `max_tokens` and `max_completion_tokens` below 1 and empty prompts are refused before any job
+  starts; usage sums every choice, and `stream_options.include_usage` ends the stream with a
+  usage-only chunk (`choices: []`); a failure while building the response cancels the jobs
+  already queued. [L-042], [R-021], [R-023], [R-025], [R-026], [R-027]
+- **Device errors in prefill** are no longer taken for one request's error: they fail the
+  generator, and the server exits with code 3 for a supervisor to restart it (`-kof` keeps it up,
+  answering 503). [L-042], [R-020]
+- **Harmony history**: system/developer messages sent after the first turn are merged into the
+  opening instructions (they used to be dropped by the template); a tool result is matched to its
+  call by id, also for a single call. [L-042], [R-022], [R-024]
 - **llama.cpp WebUI** front end, built from a pinned llama.cpp revision, started with the server
   (`-no_webui` turns it off), with server tools confined to a root folder. [L-007], [L-018]
+- **WebUI hardening** (2026-12-01 review): the MCP CORS proxy refuses browser navigations and
+  sandboxes what it returns, so a proxied page cannot run as the UI and reach `/tools`; file
+  writes refuse hard-linked files; `grep_search` runs in a worker with a 20 s deadline; a
+  truncated shell output is marked in the stream too. [L-041]
 
 ## Tooling and process
 
@@ -116,6 +131,8 @@ not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/
 - CPU MoE stream memops (R-007) were measured and left out: the handoff kernels they would replace
   cost 1.3% of a decode token.
 - Only gfx1100 is validated by this fork; layer A's numbers are from gfx1151.
+- `exl3_server` is meant for one user: `-maxn` bounds one request, but nothing caps the jobs
+  queued across requests.
 
 [L-001]: ../changes/local.md
 [L-002]: ../changes/local.md
@@ -154,6 +171,8 @@ not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/
 [L-038]: ../changes/local.md
 [L-039]: ../changes/local.md
 [L-040]: ../changes/local.md
+[L-041]: ../changes/local.md
+[L-042]: ../changes/local.md
 [R-015]: ../changes/reviews.md
 [R-001]: ../changes/reviews.md
 [R-002]: ../changes/reviews.md
@@ -169,3 +188,11 @@ not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/
 [R-013]: ../changes/reviews.md
 [R-018]: ../changes/reviews.md
 [R-019]: ../changes/reviews.md
+[R-020]: ../changes/reviews.md
+[R-021]: ../changes/reviews.md
+[R-022]: ../changes/reviews.md
+[R-023]: ../changes/reviews.md
+[R-024]: ../changes/reviews.md
+[R-025]: ../changes/reviews.md
+[R-026]: ../changes/reviews.md
+[R-027]: ../changes/reviews.md
