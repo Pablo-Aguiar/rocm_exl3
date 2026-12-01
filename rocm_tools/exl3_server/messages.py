@@ -230,10 +230,12 @@ def harmony_history(messages: list[dict]) -> list[dict]:
         i += 1
     rest: list[dict] = []
     late: list[str] = []
+    late_msgs: list[dict] = []
     while i < len(messages):
         m = messages[i]
         i += 1
         if m["role"] in ("system", "developer"):
+            late_msgs.append(m)
             text = text_of(m["content"])
             if text:
                 late.append(text)
@@ -252,9 +254,15 @@ def harmony_history(messages: list[dict]) -> list[dict]:
             rest += results
         else:
             rest += _interleave_calls(m, calls, results)
-    texts = [t for t in (text_of(m["content"]) for m in lead) if t]
-    texts += [f"(Instruction sent later in the conversation:)\n{t}" for t in late]
     if len(lead) > 1 or late:
+        # Merging keeps text only: an image in an instruction would vanish from the prompt while
+        # still counted among the request's images (2026-12-01 re-check). gpt-oss reads no images
+        if any(not isinstance(m["content"], str) and any(p.get("type") != "text" for p in m["content"])
+               for m in lead + late_msgs):
+            raise HTTPException(400, "images in system/developer messages are not supported with "
+                                     "Harmony (gpt-oss) when instructions have to be merged")
+        texts = [t for t in (text_of(m["content"]) for m in lead) if t]
+        texts += [f"(Instruction sent later in the conversation:)\n{t}" for t in late]
         role = lead[0]["role"] if lead else "system"
         out.append({"role": role, "content": "\n\n".join(texts)})
     else:
@@ -279,6 +287,9 @@ def _match_results(calls: list[dict], results: list[dict]) -> tuple[bool, dict]:
             if r["tool_call_id"] not in known:
                 raise HTTPException(400, f"tool result {r['tool_call_id']!r} matches no tool call of the "
                                          f"preceding assistant message")
+        seen = [r["tool_call_id"] for r in results]
+        if len(set(seen)) < len(seen):
+            raise HTTPException(400, "more than one tool result for the same tool_call_id")
         return True, {cid: [r for r in results if r["tool_call_id"] == cid] for cid in ids}
     if len(results) > len(calls):
         raise HTTPException(400, f"{len(results)} tool results for {len(calls)} tool calls")

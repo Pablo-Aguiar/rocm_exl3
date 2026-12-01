@@ -784,7 +784,12 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   same way on `develop` in that order (it reads `state.args` fields that `test_chat_output` leaves
   out; it passes alone). Not run: anything on the GPU, so the R-020 path (a real device error in
   prefill) is checked by reading only.
-- **Status:** active on the branch; integration after the reviewer re-checks it.
+- **Re-check (2026-12-01):** the reviewer confirmed R-020..R-027 and the two Python fixes, and
+  found two Harmony edges, now refused with 400: an image in a system/developer message whose
+  instructions have to be merged (it vanished from the prompt while still counted; gpt-oss reads
+  no images), and two tool results for one `tool_call_id`. Accepted limit: no global cap on
+  pending jobs across requests (`-maxn` bounds one request); a single-user server.
+- **Status:** active on the branch; integration after a GPU smoke run.
 
 ## Documentation and process
 

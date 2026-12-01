@@ -157,3 +157,23 @@ def test_fatal_generator_error_exits(monkeypatch):
     finally:
         S.state.generator = saved
     assert codes == [3]
+
+
+# --- re-check of 2026-12-01: merged instructions with an image; two results for one id
+
+def test_merging_instructions_with_an_image_is_refused():
+    dev = {"role": "developer", "content": [{"type": "text", "text": "look"},
+                                            {"type": "image_url", "image_url": {"url": "data:,"}}]}
+    with pytest.raises(HTTPException) as e:
+        harmony_history([dev, {"role": "user", "content": "q"}, {"role": "system", "content": "later"}])
+    assert e.value.status_code == 400 and "images" in e.value.detail
+    # a single opening message is passed through as sent (nothing merged)
+    assert harmony_history([dev, {"role": "user", "content": "q"}])[0] is dev
+
+
+def test_two_results_for_one_call_id_are_refused():
+    with pytest.raises(HTTPException) as e:
+        harmony_history([{"role": "user", "content": "q"}, call("a"),
+                         {"role": "tool", "tool_call_id": "a", "content": "1"},
+                         {"role": "tool", "tool_call_id": "a", "content": "2"}])
+    assert "more than one tool result" in e.value.detail
