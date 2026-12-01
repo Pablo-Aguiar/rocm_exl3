@@ -753,7 +753,7 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   inherited by the worker). The worker now gets `execArgv: []` and any failure or early exit is an
   error (`0bc09c87`); `node --test` server + tools 28/28, the new test fails on the previous
   `tools.mjs`.
-- **Status:** active on the branch; integration after the reviewer re-checks it.
+- **Status:** active.
 
 ### L-042 Server and Python fixes from the 2026-12-01 review (R-020..R-027 and two more)
 - **Problem:** the 2026-12-01 review of `develop` (`5dc04e71`) found, in the server: R-020..R-027
@@ -789,7 +789,14 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   instructions have to be merged (it vanished from the prompt while still counted; gpt-oss reads
   no images), and two tool results for one `tool_call_id`. Accepted limit: no global cap on
   pending jobs across requests (`-maxn` bounds one request); a single-user server.
-- **Status:** active on the branch; integration after a GPU smoke run.
+- **GPU smoke (2026-12-01):** Qwen3.8-27B 3.00 bpw with the maintainer's served flags (`-vision
+  -cs 128000 -pcs 1024 -cq 6 -ambs 1 -mcl 41 -mtp -ndt 2 -dds`) on gfx1100: 11/11 checks (chat,
+  `n=2` with summed usage, stream with the final usage chunk, the four refused counts, empty
+  prompt, completions `n=2`, `/health` ok before and after); MTP drafts accepted; no amdgpu
+  fault in the kernel log. Script and log in the maintainer's work folder
+  (`rocm_exl3-work-2026-12-01/`). The R-020 path itself (a real device error in prefill) was not
+  provoked.
+- **Status:** active.
 
 ## Documentation and process
 
