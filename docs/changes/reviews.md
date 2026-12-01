@@ -41,9 +41,9 @@ changes since `906a7929`. Reports are kept outside the repository with the banca
 - **WebUI:** fixed in L-041 (proxy navigation, hard links, catastrophic regex, stream truncation
   marker, browser-test assertion). Finding 3 (a path swapped for a link between check and open) is
   an accepted limit, written in L-041.
-- **Server, open** (to be fixed next; decisions by the maintainer: a global generator failure ends
-  the process with an error code; late Harmony system/developer messages are merged into the
-  opening instructions):
+- **Server:** fixed in L-042 (decisions by the maintainer: a global generator failure ends the
+  process with an error code; late Harmony system/developer messages are merged into the opening
+  instructions):
   - R-020 a device error during prefill or page allocation is reaped as one failed job, and the
     generator keeps serving on possibly invalid state (High);
   - R-021 `n` has no bound: a large `n` creates that many jobs synchronously (High);
@@ -56,6 +56,12 @@ changes since `906a7929`. Reports are kept outside the repository with the banca
   - R-026 `usage` counts only the last choice when `n > 1` (Medium);
   - R-027 with `include_usage`, usage rides on the last choice chunk instead of a final chunk with
     `choices: []` (Low).
+- **Python:** two findings, fixed in L-042 (a fatal `rocm_py` patch failure hidden on a repeat
+  `apply()`; a stop string leaking back after the Unicode repair of held pieces).
+- **HIP:** one finding, older than the reviewed range: `dsa_topk` shares its candidate/count
+  workspace across calls on the same device; two calls on different streams could overwrite each
+  other (`dsa_topk.cu`). Open as R-028 until it is settled whether concurrent streams are a
+  supported use.
 - The reviewer confirmed R-010 fixed (`/health` returns 503 since `a31239b7`).
 
 ## Status (2026-10-17)
