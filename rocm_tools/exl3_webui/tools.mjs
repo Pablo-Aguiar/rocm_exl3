@@ -12,6 +12,7 @@ import { realpathSync } from 'node:fs';
 import { lstat, mkdir, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { Worker } from 'node:worker_threads';
 
 export const TOOL_NAMES = ['read_file','file_glob_search','grep_search','exec_shell_command','write_file','edit_file','get_info'];
 const UNCONFINED = new Set(['exec_shell_command']);
@@ -146,14 +147,50 @@ function run(args, {cwd, maxOutput, timeoutMs, onChunk, signal}) {
       signal?.removeEventListener('abort', onAbort);
       let output = Buffer.concat(chunks).toString();
       if (truncated) output += '\n[output truncated]';
-      done({output, code:code ?? (sig ? -1 : 0), timedOut});
+      done({output, code:code ?? (sig ? -1 : 0), timedOut, truncated});
     };
     child.on('error', e => { chunks.push(Buffer.from(`failed to spawn process: ${e.message}`)); finish(-1); });
     child.on('close', finish);
   });
 }
 
-export function createTools({enabled, root}) {
+const GREP_TIMEOUT_MS = 20000;
+const GREP_WORKER = `
+const { parentPort, workerData:w } = require('node:worker_threads');
+const { readFileSync } = require('node:fs');
+const regex = new RegExp(w.source, w.flags);
+let text = '', total = 0, limited = false;
+for (const [file, display] of w.files) {
+  if (limited) break;
+  let data;
+  try { data = readFileSync(file); } catch { continue; }
+  if (data.subarray(0, 8192).includes(0)) continue;
+  const lines = data.toString().split('\\n');
+  if (lines.at(-1) === '') lines.pop();
+  for (let i = 0; i < lines.length; i++) {
+    if (total >= w.maxResults) { limited = true; break; }
+    if (!regex.test(lines[i])) continue;
+    const a = w.ctxLines ? Math.max(0, i - w.ctxLines) : i, b = w.ctxLines ? Math.min(lines.length - 1, i + w.ctxLines) : i;
+    for (let j = a; j <= b; j++) {
+      const m = j === i ? ':' : '-';
+      text += display + m + (w.showNum ? (j + 1) + m : '') + lines[j] + '\\n';
+    }
+    if (w.ctxLines) text += '--\\n';
+    total++;
+  }
+}
+parentPort.postMessage({text, total, limited});
+`;
+function grepInWorker(data, timeoutMs) {
+  return new Promise(done => {
+    const worker = new Worker(GREP_WORKER, {eval:true, workerData:data});
+    const timer = setTimeout(() => { worker.terminate(); done({timedOut:true}); }, timeoutMs);
+    worker.once('message', m => { clearTimeout(timer); worker.terminate(); done(m); });
+    worker.once('error', e => { clearTimeout(timer); done({text:`grep failed: ${e.message}\n`, total:0, limited:false}); });
+  });
+}
+
+export function createTools({enabled, root, grepTimeoutMs = GREP_TIMEOUT_MS}) {
   const realRoot = realpathSync(resolve(root));
   const tools = enabled.map(name => ({name, ...DEFINITIONS[name]}));
   const byName = new Map(tools.map(t => [t.name, t]));
@@ -186,6 +223,14 @@ export function createTools({enabled, root}) {
     return resolve(cwd ?? realRoot, p);
   }
   const resolvePath = (path, cwd) => confine(lexical(path, cwd));
+  // A hard link inside the root shares its content with a name that may be outside it: writing
+  // through it would change that file too. Reading stays allowed. The root guards against paths
+  // the model gets wrong; a process racing to swap a checked directory for a link between the
+  // check and the open is out of scope (with exec_shell_command enabled, nothing is confined).
+  async function refuseSharedFile(file, shown) {
+    const info = await lstat(file).catch(() => null);
+    if (info?.isFile() && info.nlink > 1) throw new ToolError(`refusing to write a file with ${info.nlink} hard links: ${shown}`);
+  }
 
   async function listEntries(base, maxDepth, kind) {
     const info = await stat(base).catch(() => null);
@@ -289,30 +334,20 @@ export function createTools({enabled, root}) {
           if (pathGlobMatch(include, e.rel) && !(exclude && pathGlobMatch(exclude, e.rel))) files.push([join(target, e.rel), e.rel]);
       } else return {error:`path does not exist: ${p.path}`};
       const showNum = p.return_line_numbers || ctxLines > 0;
-      let text = '', total = 0, limited = false;
+      // listed files can be links out of the root; binary and huge files are skipped
+      const readable = [];
       for (const [file, display] of files) {
-        if (limited) break;
-        // listed files can be links out of the root; binary and huge files are skipped
         const real = await confine(file).catch(() => null);
-        if (!real || ((await stat(real).catch(() => null))?.size ?? Infinity) > GREP_MAX_FILE) continue;
-        const data = await readFile(real).catch(() => null);
-        if (!data || data.subarray(0, 8192).includes(0)) continue;
-        const lines = data.toString().split('\n');
-        if (lines.at(-1) === '') lines.pop();
-        for (let i = 0; i < lines.length; i++) {
-          if (total >= GREP_MAX_RESULTS) { limited = true; break; }
-          if (!regex.test(lines[i])) continue;
-          const a = ctxLines ? Math.max(0, i - ctxLines) : i, b = ctxLines ? Math.min(lines.length - 1, i + ctxLines) : i;
-          for (let j = a; j <= b; j++) {
-            const m = j === i ? ':' : '-';
-            text += display + m + (showNum ? (j + 1) + m : '') + lines[j] + '\n';
-          }
-          if (ctxLines) text += '--\n';
-          total++;
-        }
+        if (real && ((await stat(real).catch(() => null))?.size ?? Infinity) <= GREP_MAX_FILE) readable.push([real, display]);
       }
-      text += `\n---\nTotal matches: ${total}\n`;
-      if (limited) text += `[${GREP_MAX_RESULTS} matches limit reached. Narrow the path/pattern/include to see more.]\n`;
+      // The pattern comes from the model: a catastrophic one ("^(a+)+$") would block the event loop,
+      // and every other request with it. Matching runs in a worker that is ended at the deadline.
+      const found = await grepInWorker({source:regex.source, flags:regex.flags, files:readable, ctxLines, showNum,
+        maxResults:GREP_MAX_RESULTS}, grepTimeoutMs);
+      if (found.timedOut) return {error:`grep_search took longer than ${grepTimeoutMs / 1000} s (pattern too slow?); nothing returned`};
+      let text = found.text;
+      text += `\n---\nTotal matches: ${found.total}\n`;
+      if (found.limited) text += `[${GREP_MAX_RESULTS} matches limit reached. Narrow the path/pattern/include to see more.]\n`;
       return {plain_text_response:text};
     },
     async exec_shell_command(p, ctx) {
@@ -322,12 +357,14 @@ export function createTools({enabled, root}) {
       const res = await run(['sh', '-c', p.command], {cwd:ctx.cwd ?? realRoot, maxOutput, timeoutMs:timeout * 1000,
         onChunk:ctx.push, signal:ctx.signal});
       const tail = `\n[exit code: ${res.code}]` + (res.timedOut ? ' [exit due to timed out]' : '');
-      if (ctx.push) { ctx.push(tail); return null; }
+      // the non-stream output already ends with the marker; the stream got only the kept bytes
+      if (ctx.push) { ctx.push((res.truncated ? '\n[output truncated]' : '') + tail); return null; }
       return {plain_text_response:res.output + tail};
     },
     async write_file(p, ctx) {
       if (typeof p.content !== 'string') throw new ToolParamError('"content" must be a string');
       const file = await resolvePath(p.path, ctx.cwd);
+      await refuseSharedFile(file, p.path);
       try { await mkdir(dirname(file), {recursive:true}); await writeFile(file, p.content); }
       catch { return {error:`failed to write file: ${p.path}`}; }
       return {result:'file written successfully', path:p.path, bytes:Buffer.byteLength(p.content)};
@@ -341,6 +378,7 @@ export function createTools({enabled, root}) {
       const i0 = edits.findIndex(e => !e.old_text);
       if (i0 >= 0) return {error:`edits[${i0}].old_text must not be empty`};
       const file = await resolvePath(p.path, ctx.cwd);
+      await refuseSharedFile(file, p.path);
       const original = await readFile(file, 'utf8').catch(() => null);
       if (original === null) return {error:`failed to open file: ${p.path}`};
       const result = applyEdits(original, edits, p.path);
