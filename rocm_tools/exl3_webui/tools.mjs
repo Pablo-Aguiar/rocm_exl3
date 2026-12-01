@@ -183,10 +183,13 @@ parentPort.postMessage({text, total, limited});
 `;
 function grepInWorker(data, timeoutMs) {
   return new Promise(done => {
-    const worker = new Worker(GREP_WORKER, {eval:true, workerData:data});
+    // execArgv [] : the worker must not inherit options such as --input-type=module, under which
+    // its CommonJS code fails (2026-12-01 re-review)
+    const worker = new Worker(GREP_WORKER, {eval:true, workerData:data, execArgv:[]});
     const timer = setTimeout(() => { worker.terminate(); done({timedOut:true}); }, timeoutMs);
     worker.once('message', m => { clearTimeout(timer); worker.terminate(); done(m); });
-    worker.once('error', e => { clearTimeout(timer); done({text:`grep failed: ${e.message}\n`, total:0, limited:false}); });
+    worker.once('error', e => { clearTimeout(timer); done({failed:e.message}); });
+    worker.once('exit', code => { clearTimeout(timer); done({failed:`worker exited with code ${code}`}); });
   });
 }
 
@@ -345,6 +348,7 @@ export function createTools({enabled, root, grepTimeoutMs = GREP_TIMEOUT_MS}) {
       const found = await grepInWorker({source:regex.source, flags:regex.flags, files:readable, ctxLines, showNum,
         maxResults:GREP_MAX_RESULTS}, grepTimeoutMs);
       if (found.timedOut) return {error:`grep_search took longer than ${grepTimeoutMs / 1000} s (pattern too slow?); nothing returned`};
+      if (found.failed) return {error:`grep_search failed: ${found.failed}`};
       let text = found.text;
       text += `\n---\nTotal matches: ${found.total}\n`;
       if (found.limited) text += `[${GREP_MAX_RESULTS} matches limit reached. Narrow the path/pattern/include to see more.]\n`;

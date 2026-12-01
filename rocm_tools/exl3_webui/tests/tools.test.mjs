@@ -267,3 +267,16 @@ test('/tools streams exec_shell_command as llama-server (chunk events, then done
   assert.equal(text, 'hello\nção\n\n[exit code: 0]');
   assert.ok(events.length >= 3, 'output arrives in pieces');
 });
+
+test('grep_search works when the host process runs with --input-type=module, and a dead worker is an error', async t => {
+  const {root} = await sandbox(t);
+  // 2026-12-01 re-review: the worker inherited --input-type=module, its require() failed, and the
+  // tool answered "Total matches: 0" as if the search had run
+  const script = `
+    const { createTools, TOOL_NAMES } = await import(${JSON.stringify(new URL('../tools.mjs', import.meta.url).href)});
+    const tools = createTools({enabled:TOOL_NAMES, root:${JSON.stringify(root)}});
+    const r = await tools.invoke('grep_search', {pattern:'MARKER', path:'src'});
+    process.stdout.write(JSON.stringify(r));`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', script], {encoding:'utf8'});
+  assert.match(JSON.parse(out).plain_text_response, /main\.cpp:.*MARKER/);
+});
