@@ -215,43 +215,55 @@ def harmony_history(messages: list[dict]) -> list[dict]:
     system/developer instructions and only the first tool call of an assistant message:
 
     - leading system/developer messages are merged into one (the template drops all but the
-      first); a later one is still dropped by the template, with a warning in the log;
+      first); a later one is appended to that opening block, marked as sent later in the
+      conversation (the maintainer's decision on the 2026-12-01 review, R-022: the template would
+      drop it silently);
     - an assistant message with several tool_calls becomes one message per call, each followed
       by its tool result (by tool_call_id, else in order), so every result is attributed to its
-      own function. A result that matches no call is an error (HTTP 400)."""
+      own function. A result that matches no call is an error (HTTP 400), with one call too
+      (R-024: a single call took any result)."""
     out: list[dict] = []
     i = 0
     lead = []
     while i < len(messages) and messages[i]["role"] in ("system", "developer"):
         lead.append(messages[i])
         i += 1
-    if len(lead) > 1:
-        text = "\n\n".join(t for t in (text_of(m["content"]) for m in lead) if t)
-        out.append({"role": lead[0]["role"], "content": text})
-    else:
-        out += lead
-    late = 0
+    rest: list[dict] = []
+    late: list[str] = []
     while i < len(messages):
         m = messages[i]
         i += 1
         if m["role"] in ("system", "developer"):
-            late += 1
+            text = text_of(m["content"])
+            if text:
+                late.append(text)
+            continue
         calls = m.get("tool_calls") or []
-        if m["role"] != "assistant" or len(calls) < 2:
-            out.append(m)
+        if m["role"] != "assistant" or not calls:
+            rest.append(m)
             continue
         results = []
         while i < len(messages) and messages[i]["role"] == "tool":
             results.append(messages[i])
             i += 1
-        out += _interleave_calls(m, calls, results)
-    if late:
-        print(f" !! Harmony: {late} system/developer message(s) after the first turn are ignored by the "
-              f"chat template; put instructions in the leading system message", flush = True)
-    return out
+        if len(calls) == 1:
+            _match_results(calls, results)   # validation only: the message stays as sent
+            rest.append(m)
+            rest += results
+        else:
+            rest += _interleave_calls(m, calls, results)
+    texts = [t for t in (text_of(m["content"]) for m in lead) if t]
+    texts += [f"(Instruction sent later in the conversation:)\n{t}" for t in late]
+    if len(lead) > 1 or late:
+        role = lead[0]["role"] if lead else "system"
+        out.append({"role": role, "content": "\n\n".join(texts)})
+    else:
+        out += lead
+    return out + rest
 
 
-def _interleave_calls(m: dict, calls: list[dict], results: list[dict]) -> list[dict]:
+def _match_results(calls: list[dict], results: list[dict]) -> tuple[bool, dict]:
+    """Check tool results against the calls of one assistant message; (by_id, matched)."""
     ids = [c.get("id") for c in calls]
     with_id = [bool(r.get("tool_call_id")) for r in results]
     if any(with_id) and not all(with_id):
@@ -267,11 +279,15 @@ def _interleave_calls(m: dict, calls: list[dict], results: list[dict]) -> list[d
             if r["tool_call_id"] not in known:
                 raise HTTPException(400, f"tool result {r['tool_call_id']!r} matches no tool call of the "
                                          f"preceding assistant message")
-        matched = {cid: [r for r in results if r["tool_call_id"] == cid] for cid in ids}
-    else:
-        if len(results) > len(calls):
-            raise HTTPException(400, f"{len(results)} tool results for {len(calls)} tool calls")
-        matched = {k: [results[k]] if k < len(results) else [] for k in range(len(calls))}
+        return True, {cid: [r for r in results if r["tool_call_id"] == cid] for cid in ids}
+    if len(results) > len(calls):
+        raise HTTPException(400, f"{len(results)} tool results for {len(calls)} tool calls")
+    return False, {k: [results[k]] if k < len(results) else [] for k in range(len(calls))}
+
+
+def _interleave_calls(m: dict, calls: list[dict], results: list[dict]) -> list[dict]:
+    ids = [c.get("id") for c in calls]
+    by_id, matched = _match_results(calls, results)
     out = []
     for k, call in enumerate(calls):
         msg = {"role": "assistant", "content": "", "tool_calls": [call]}

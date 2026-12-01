@@ -567,6 +567,10 @@ class Generator:
             try:
                 job.prefill(results)
             except Exception as e:
+                # A device error may leave the stream or the cache unusable: never contained to one
+                # job (2026-12-01 review, R-020), as in sampling
+                if not _is_job_local_error(e):
+                    raise
                 self.reap_failed_job(job, e, results)
 
         # Recurrent checkpoints
@@ -1568,6 +1572,8 @@ class Generator:
                 try:
                     job.allocate_pages()
                 except Exception as e:
+                    if not _is_job_local_error(e):  # R-020, as in prefill
+                        raise
                     self.reap_failed_job(job, e, results)
                     continue
                 current_max_batch += len(job.sequences)

@@ -410,6 +410,17 @@ def stop_conditions_for(req_stop: str | list[str] | None, ignore_eos: bool = Fal
     return conds
 
 
+def check_request_counts(n: int, *limits: tuple[str, int | None]):
+    """400 before any job exists (2026-12-01 review, R-021/R-025): n within 1..-max_n, and every
+    explicit length limit at least 1 (0 or less reached an assert, or the `or` dropped it)."""
+    max_n = getattr(state.args, "max_n", None) or 16
+    if not 1 <= n <= max_n:
+        raise HTTPException(400, f"n must be between 1 and {max_n} (-max_n)")
+    for name, value in limits:
+        if value is not None and value < 1:
+            raise HTTPException(400, f"{name} must be at least 1")
+
+
 def token_budget(prompt_len: int, requested: int | None) -> int:
     """Largest completion length that still fits the cache (jobs occupy whole pages).
     The job reserves max_new + 1 + num_draft_tokens past the prompt (one speculative window
@@ -539,6 +550,21 @@ def usage_dict(final: dict, completion_tokens_hint: int = 0) -> dict:
     return {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
 
 
+def usage_for_choices(finals: list[dict]) -> dict:
+    """One prompt (shared by the n choices), and the completion tokens of every choice summed
+    (R-026: only the last choice was counted)."""
+    pt = max((f.get("prompt_tokens", 0) for f in finals), default = 0)
+    ct = sum(f.get("new_tokens", 0) for f in finals)
+    return {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
+
+
+def usage_chunk(cmpl_id: str, obj: str, created: int, usage: dict) -> str:
+    """With stream_options.include_usage, OpenAI sends the usage in one extra chunk with
+    `choices: []` just before [DONE] (R-027: it rode on the last choice chunk)."""
+    return sse({"id": cmpl_id, "object": obj, "created": created, "model": state.model_name,
+                "choices": [], "usage": usage})
+
+
 def log_request(kind: str, final: dict, detail: str = ""):
     if not final:
         return
@@ -566,9 +592,9 @@ def log_request(kind: str, final: dict, detail: str = ""):
 
 def generation_error(e: BaseException, kind: str) -> dict:
     """Log a failed generation once and build the client's error body (llama-server / OpenAI
-    shape). The generator has already contained the failure to this job (reap_failed_job), so
-    the server keeps serving; a streamed request gets this as its last event instead of a
-    stream that just stops."""
+    shape). A failure contained to this job (reap_failed_job) leaves the server serving; one the
+    generator could not contain ends the process (exit_on_fatal_generator_error, unless -kof). A
+    streamed request gets this as its last event instead of a stream that just stops."""
     print(f" !! {kind}: generation failed: {type(e).__name__}: {e}", flush = True)
     traceback.print_exception(e)
     return {"error": {"code": 500, "message": f"{type(e).__name__}: {e}", "type": "server_error"}}
@@ -734,8 +760,10 @@ def continued_field(messages: list[dict]) -> bool | str:
 def completion_prompt_ids(req: CompletionRequest) -> torch.Tensor:
     prompt = req.prompt
     if isinstance(prompt, list):
-        if all(isinstance(t, int) for t in prompt):
+        if prompt and all(isinstance(t, int) and not isinstance(t, bool) for t in prompt):
             return torch.tensor([prompt], dtype = torch.long)
+        if not prompt:
+            raise HTTPException(400, "prompt must not be empty")
         if len(prompt) == 1 and isinstance(prompt[0], str):
             prompt = prompt[0]
         else:
@@ -747,6 +775,8 @@ def completion_prompt_ids(req: CompletionRequest) -> torch.Tensor:
         add_bos = req.add_bos,
         encode_special_tokens = req.parse_special,
     )
+    if ids.shape[-1] == 0:
+        raise HTTPException(400, "prompt must not be empty")
     # If the client's template already begins with BOS (some SillyTavern instruct templates
     # do), don't double it
     bos = state.tokenizer.bos_token_id
@@ -1156,6 +1186,8 @@ async def lifespan(app: FastAPI):
     webui = start_webui(a)
     if webui is not None:
         asyncio.create_task(watch_webui_start(webui, a.webui_port))
+    if not a.keep_on_fatal:
+        asyncio.create_task(exit_on_fatal_generator_error())
     try:
         yield
     finally:
@@ -1169,6 +1201,22 @@ app.add_middleware(
     allow_methods = ["*"],
     allow_headers = ["*"],
 )
+
+
+async def exit_on_fatal_generator_error(poll: float = 1.0, grace: float = 2.0):
+    """The generator loop latched an error that was not contained to one job (decode, drafting, a
+    device error): every later request would fail, and the GPU state may be invalid. End the process
+    with an error code so a supervisor restarts it clean (maintainer's decision, 2026-12-01 review);
+    -kof keeps the old behaviour (503 on /health until restarted by hand). The grace period lets the
+    failed requests receive their error first."""
+    while True:
+        await asyncio.sleep(poll)
+        error = getattr(state.generator, "error", None) if state.generator is not None else None
+        if error is not None:
+            print(f" !! Generator failed and cannot serve: {type(error).__name__}: {error}", flush = True)
+            print(" !! Exiting with code 3 (-kof keeps the server up, answering 503)", flush = True)
+            await asyncio.sleep(grace)
+            os._exit(3)          # no teardown: the device may be unusable (RDNA_NOTES)
 
 
 @app.get("/health")
@@ -1272,9 +1320,11 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
         if bad:
             raise HTTPException(400, f"stop {bad!r}: {fmt.name.capitalize()} control tokens end messages, not the response")
         body.stop = stops or None
+    check_request_counts(body.n, ("max_tokens", body.max_tokens),
+                         ("max_completion_tokens", body.max_completion_tokens))
     ids, embs = chat_prompt_ids(body)
     prompt_len = ids.shape[-1]
-    requested = body.max_completion_tokens or body.max_tokens
+    requested = body.max_completion_tokens if body.max_completion_tokens is not None else body.max_tokens
     max_new = token_budget(prompt_len, requested)
     cmpl_id = f"chatcmpl-{uuid.uuid4().hex}"
     created = int(time.time())
@@ -1285,7 +1335,11 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
         job = make_job(body, ids, max_new, body.stop, embeddings = embs, special = state.msg_format is not None)
         include_usage = bool((body.stream_options or {}).get("include_usage"))
 
-        out = ChatOutput(body, ids, job)
+        try:
+            out = ChatOutput(body, ids, job)
+        except BaseException:
+            await job.cancel()   # enqueued already: never leave it without a consumer (R-023)
+            raise
 
         async def stream():
             def chunk(delta: dict, fin: str | None = None, usage: dict | None = None,
@@ -1328,8 +1382,9 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
                     done = True
                     return
                 yield chunk({}, fin = finish_reason(final.get("eos_reason"), out.made_tool_calls),
-                            usage = usage_dict(final) if include_usage else None,
                             timings = timings_from_final(final, prompt_len) if body.timings_per_token else None)
+                if include_usage:
+                    yield usage_chunk(cmpl_id, "chat.completion.chunk", created, usage_dict(final))
                 yield "[DONE]"
                 log_request("chat (stream)", final, out.describe())
             except Exception as e:
@@ -1350,16 +1405,26 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
         return CancellingStreamResponse(stream())
 
     # Non-streaming, n completions
-    outs = [ChatOutput(body, ids, make_job(body, ids, max_new, body.stop, identifier = i, embeddings = embs,
-                                           special = state.msg_format is not None))
-            for i in range(body.n)]
+    jobs = []
+    try:
+        outs = []
+        for i in range(body.n):
+            jobs.append(make_job(body, ids, max_new, body.stop, identifier = i, embeddings = embs,
+                                 special = state.msg_format is not None))
+            outs.append(ChatOutput(body, ids, jobs[-1]))
+    except BaseException:
+        for job in jobs:     # enqueued already: never leave them without a consumer (R-023)
+            await job.cancel()
+        raise
     results, err = await gather_jobs((collect_chat(o, request) for o in outs), [o.job for o in outs], "chat")
     if err is not None:
         return err
     choices = []
     final = {}
+    finals = []
     for i, (acc, fin) in enumerate(results):
         final = fin or final
+        finals.append(fin or {})
         message = {"role": "assistant", **acc, "content": acc.get("content", "")}
         if outs[i].reasoning_active:
             message["reasoning_content"] = acc.get("reasoning_content", "")
@@ -1379,7 +1444,7 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
         "created": created,
         "model": state.model_name,
         "choices": choices,
-        "usage": usage_dict(final),
+        "usage": usage_for_choices(finals),
     }
     if body.timings_per_token:
         response["timings"] = timings_from_final(final, prompt_len)
@@ -1408,6 +1473,7 @@ async def chat_control(request: Request, body: ControlRequest):
 @app.post("/v1/completions")
 async def completions(request: Request, body: CompletionRequest):
     check_auth(request)
+    check_request_counts(body.n, ("max_tokens", body.max_tokens))
     ids = completion_prompt_ids(body)
     prompt_len = ids.shape[-1]
     max_new = token_budget(prompt_len, body.max_tokens)
@@ -1448,8 +1514,9 @@ async def completions(request: Request, body: CompletionRequest):
                 if watch.disconnected:
                     done = True
                     return
-                yield chunk("", fin = finish_reason(final.get("eos_reason")),
-                            usage = usage_dict(final) if include_usage else None)
+                yield chunk("", fin = finish_reason(final.get("eos_reason")))
+                if include_usage:
+                    yield usage_chunk(cmpl_id, "text_completion", created, usage_dict(final))
                 yield "[DONE]"
                 log_request("completion (stream)", final)
             except Exception as e:
@@ -1474,8 +1541,10 @@ async def completions(request: Request, body: CompletionRequest):
         return err
     choices = []
     final = {}
+    finals = []
     for i, (text, fin) in enumerate(results):
         final = fin or final
+        finals.append(fin or {})
         choices.append({
             "index": i,
             "text": text,
@@ -1488,7 +1557,7 @@ async def completions(request: Request, body: CompletionRequest):
         "created": created,
         "model": state.model_name,
         "choices": choices,
-        "usage": usage_dict(final),
+        "usage": usage_for_choices(finals),
     })
 
 
@@ -1999,6 +2068,8 @@ if __name__ == "__main__":
     parser.add_argument("-port", "--port", type = int, default = 3953, help = "Port, default: 3953")
     parser.add_argument("-key", "--api_key", type = str, default = None, help = "Require this API key (Bearer token or x-api-key header)")
     parser.add_argument("-smn", "--served_model_name", type = str, default = None, help = "Model name reported by the API, default: model directory name")
+    parser.add_argument("-kof", "--keep_on_fatal", action = "store_true", help = "Keep the process up after a generator failure that is not contained to one job (it answers 503 until restarted). Default: exit with code 3, for a supervisor to restart it")
+    parser.add_argument("-maxn", "--max_n", type = int, default = 16, help = "Largest n (choices per request) accepted, default: 16")
     parser.add_argument("-maxr", "--max_response_tokens", type = int, default = None, help = "Server-side cap on tokens per response, default: fill remaining context")
     parser.add_argument("-rf", "--reasoning_format", type = str, default = None, help = "Default reasoning_format for chat completions: \"none\" leaves <think> blocks (gpt-oss / Muse-Glimmer: the reasoning messages, with their markup) in the content, \"auto\"/\"deepseek\" return them as reasoning_content. Default: \"auto\" on Harmony (gpt-oss) and Muse-Glimmer models, \"none\" otherwise. Requests may override it, as the llama.cpp WebUI does")
     parser.add_argument("-chf", "--chat_format", type = str, default = "auto", choices = ["auto", "harmony", "glimmer", "plain"], help = "Output format for chat completions: \"auto\" (default) detects Harmony (gpt-oss) or Muse-Glimmer from the vocabulary and chat template; \"harmony\" / \"glimmer\" force one; \"plain\" turns this parsing off (<think> and <tool_call> parsing only)")
