@@ -65,6 +65,8 @@ Server flags:
 | `-key` | require an API key (`Authorization: Bearer` or `x-api-key`) |
 | `-smn` | model name reported by the API (default: model dir name) |
 | `-maxr` | server-side cap on response tokens (default: fill remaining context) |
+| `-maxn` | largest `n` (choices per request) accepted, default 16; `n`, `max_tokens` and `max_completion_tokens` below 1 are refused with 400 |
+| `-kof` | keep the process up after a generator failure that is not contained to one request (decode, drafting, a device error): it answers 503 until restarted. By default the server exits with code 3 so a supervisor restarts it clean |
 | `-ctk` | default chat-template kwargs as JSON, e.g. `'{"enable_thinking": false}'` |
 | `-rf` | default `reasoning_format` for chat completions: `none` (`<think>`, or the reasoning messages of gpt-oss / Muse-Glimmer with their markup, stays in the content) or `auto` (returned as `reasoning_content`); requests override it. Default: `auto` on Harmony (gpt-oss) and Muse-Glimmer models, `none` otherwise |
 | `-chf` | chat output format: `auto` (default; detects Harmony, i.e. gpt-oss, or Muse-Glimmer from the vocabulary and chat template), `harmony` / `glimmer` (forced) or `plain` (this parsing off: only `<think>` and `<tool_call>`) |

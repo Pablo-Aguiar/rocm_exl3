@@ -719,6 +719,37 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
     the previous extension: no difference (within 0.11%, same MTP acceptance).
   - Not run: a `-mcs` model reaching more than 128 slots (none on disk that runs safely).
 
+### L-042 Server and Python fixes from the 2026-12-01 review (R-020..R-027 and two more)
+- **Problem:** the 2026-12-01 review of `develop` (`5dc04e71`) found, in the server: R-020..R-027
+  (`docs/changes/reviews.md`); in the Python changes: a fatal `rocm_py` patch failure that stopped
+  being fatal on a repeat `apply()`, and a stop string that leaked back into the completion when
+  the final emit repaired a character split across held pieces (`"\ufffdSTOP"` → `"STOP"` in the
+  text; the repair came from upstream `7c2f08db`).
+- **Solution:**
+  - R-020: device errors in prefill and page allocation propagate like those of sampling
+    (`_is_job_local_error`); the server then exits with code 3 after a 2 s grace, for a supervisor
+    to restart it clean (maintainer's decision); `-kof` keeps the previous 503 behaviour;
+  - R-021/R-025: `n` in 1..`-maxn` (default 16), `max_tokens` and `max_completion_tokens` >= 1,
+    checked before any job exists; `max_completion_tokens=0` no longer dropped by `or`; empty
+    prompts refused;
+  - R-022: late Harmony system/developer messages are appended to the opening instructions,
+    marked as sent later (maintainer's decision);
+  - R-023: a failure while building `ChatOutput` cancels the jobs already enqueued;
+  - R-024: a single tool call's result is matched by id like several calls';
+  - R-026/R-027: usage sums all choices; with `include_usage`, a final chunk with `choices: []`;
+  - `rocm_py.apply()` raises the fatal failure again on repeat calls; `repair_held_text()` cuts the
+    repaired text at the stop string again.
+- **Commits:** `811d16ab` (Python), `80d3bbd2` (server, generator); branch
+  `fix/server-python-review-2026-12-01`.
+- **Validation:** **Validated** on CPU: `rocm_tools/exl3_server/test_review_2026_12_01.py` 15/15
+  (14 fail on the previous code), `tests/test_review_2026_12_01_.py` 2/2 (both fail on the
+  previous code); the server's CPU suites (Harmony, Glimmer, messages, chat output, tool calls,
+  reasoning, props, DRY) 146/147 in one run, the failure being `test_dry_ranges`, which fails the
+  same way on `develop` in that order (it reads `state.args` fields that `test_chat_output` leaves
+  out; it passes alone). Not run: anything on the GPU, so the R-020 path (a real device error in
+  prefill) is checked by reading only.
+- **Status:** active on the branch; integration after the reviewer re-checks it.
+
 ## Documentation and process
 
 ### L-015 Contributor documentation and local paths
