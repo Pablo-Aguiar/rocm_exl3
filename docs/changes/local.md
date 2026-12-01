@@ -748,6 +748,13 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   a checked directory for a link between the check and the open (review finding 3) is out of
   scope: with `exec_shell_command` enabled, as in the maintainer's served config, nothing is
   confined anyway. L-007's "confined to `--tools-root`" reads with this limit.
+- **Re-check (2026-12-01):** the reviewer confirmed the five fixes and found that a failing grep
+  worker answered as a search with 0 matches (e.g. a host started with `--input-type=module`,
+  inherited by the worker). The worker now gets `execArgv: []` and any failure or early exit is an
+  error (`0bc09c87`); `node --test` server + tools 28/28, the new test fails on the previous
+  `tools.mjs`.
+- **Status:** active on the branch; integration after the reviewer re-checks it.
+
 ### L-042 Server and Python fixes from the 2026-12-01 review (R-020..R-027 and two more)
 - **Problem:** the 2026-12-01 review of `develop` (`5dc04e71`) found, in the server: R-020..R-027
   (`docs/changes/reviews.md`); in the Python changes: a fatal `rocm_py` patch failure that stopped
