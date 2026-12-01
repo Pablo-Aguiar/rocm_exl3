@@ -56,6 +56,11 @@ function fromUi(req) {
 function corsProxy(req, res, active) {
   if (!['GET','POST'].includes(req.method)) return json(res,405,{error:{message:'Método não permitido'}});
   if (!fromUi(req)) return json(res,403,{error:{message:'Origem não permitida'}});
+  // Only the UI's fetch() may use the proxy: a navigation (a pasted /cors-proxy?url=… link) would
+  // render remote HTML as a page of this origin, whose script could then call /tools.
+  const dest = req.headers['sec-fetch-dest'], mode = req.headers['sec-fetch-mode'];
+  if ((dest && dest !== 'empty') || mode === 'navigate')
+    return json(res,403,{error:{message:'O proxy só atende a interface (fetch), não navegação'}});
   let target;
   try { target = new URL(new URL(req.url,'http://localhost').searchParams.get('url') ?? ''); }
   catch { return json(res,400,{error:{message:'URL de destino inválida'}}); }
@@ -67,7 +72,10 @@ function corsProxy(req, res, active) {
   const outgoing = (target.protocol === 'https:' ? https:http).request(target, {method:req.method,headers}, incoming => {
     const out = {};
     for (const [key, value] of Object.entries(incoming.headers)) if (!HOP_BY_HOP.has(key)) out[key] = value;
-    res.writeHead(incoming.statusCode, {...out,'cache-control':'no-store','x-accel-buffering':'no'});
+    // Even without Sec-Fetch-* (older browsers), remote content never runs as a document here.
+    res.writeHead(incoming.statusCode, {...out,'cache-control':'no-store','x-accel-buffering':'no',
+      'content-security-policy':"sandbox; default-src 'none'",'x-content-type-options':'nosniff',
+      'content-disposition':'attachment'});
     res.flushHeaders();
     incoming.pipe(res);
     incoming.on('error', () => res.destroy());

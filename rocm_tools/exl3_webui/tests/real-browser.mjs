@@ -57,7 +57,9 @@ try {
   assert.equal(turn2.status, 200);
   const prev = turn2.body.messages.find(m => m.role === 'assistant');
   assert.ok(prev && prev.content.includes('391'), 'turn 2 resends the first answer');
-  checks.push(`turn 2: HTTP 200, history resent (reasoning_content ${prev.reasoning_content ? 'included' : 'not included'})`);
+  // README: "the history resends it in that field"; turn 1 showed a reasoning block
+  assert.ok(typeof prev.reasoning_content === 'string' && prev.reasoning_content.trim(), 'turn 2 resends reasoning_content');
+  checks.push('turn 2: HTTP 200, history resent with reasoning_content');
 
   const before = completions.length;
   await send('Que horas são agora? Use a ferramenta de data e hora.');
