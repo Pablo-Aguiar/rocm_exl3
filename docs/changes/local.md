@@ -123,8 +123,8 @@ abandoned work) is in [../fork/HISTORY.md](../fork/HISTORY.md).
   `adapt.mjs` applies anchor-checked edits that fail loudly on a mismatched revision, `server.mjs`
   is a dependency-free Node proxy with a request-field whitelist. Tools and agentic loop
   (`52a96301`), JS sandbox and nerdamer (`a77afa47`), remote MCP with an opt-in, same-origin-only
-  CORS proxy (`94f972b1`), server tools confined to `--tools-root` with real-path checks and the
-  shell excluded from "all" (`462e45d4`), image caps and quota errors (`06d768ca`, `90faf0a0`),
+  CORS proxy (`94f972b1`), server tools confined to `--tools-root` with real-path checks (against paths the model gets
+  wrong; limits in L-041) and the shell excluded from "all" (`462e45d4`), image caps and quota errors (`06d768ca`, `90faf0a0`),
   autostart with the server and `--parent-pid` (`9cefe142`, `44b36bd8`), mid-stream error display
   (`172109f3`), startup errors (`46ac93ce`).
 - **Validation:** **Validated**: `node --test` proxy suite and Playwright browser suite (25 tests on
@@ -718,6 +718,37 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   - `gate_min --tiers 234` PASS on the rebuilt extension; served Qwen3.8-27B config A/B against
     the previous extension: no difference (within 0.11%, same MTP acceptance).
   - Not run: a `-mcs` model reaching more than 128 slots (none on disk that runs safely).
+
+### L-041 WebUI: fixes from the 2026-12-01 review (Codex, `docs/changes/reviews.md`)
+- **Problem:** five defects in `rocm_tools/exl3_webui` found by the 2026-12-01 review of `develop`
+  (`5dc04e71`):
+  - with `--mcp-proxy`, a navigation to `/cors-proxy?url=…` (a pasted link) rendered remote HTML
+    as a page of the UI origin, whose script could call `/tools` and, when enabled, the shell;
+  - a hard link inside `--tools-root` let `write_file` change a file whose other name is outside it
+    (reproduced by the reviewer);
+  - a catastrophic `grep_search` pattern from the model (`^(a+)+$` on 35 `a` and `!`) blocked the
+    event loop, and every other request with it;
+  - a truncated shell output looked complete in the stream (the marker was only in the
+    non-stream answer);
+  - the real-browser test passed without the history resending `reasoning_content`, which the
+    README promises.
+- **Solution:** the proxy refuses navigations (`Sec-Fetch-Mode: navigate`, or a destination other
+  than `empty`) and sends `Content-Security-Policy: sandbox`, `nosniff` and `attachment` on proxied
+  responses, for browsers without `Sec-Fetch-*` too; `write_file`/`edit_file` refuse a file with
+  more than one hard link (reading stays allowed); `grep_search` matches in a worker thread that is
+  ended at a 20 s deadline; the stream ends with `[output truncated]` like the plain answer; the
+  test asserts the resent reasoning.
+- **Commits:** `789f9e30`; branch `fix/webui-review-2026-12-01`.
+- **Validation:** **Validated**: `node --test tests/server.test.mjs tests/tools.test.mjs` 27/27 on
+  2026-12-01 (two new tests, two extended). Against the previous `server.mjs`/`tools.mjs` the new
+  checks fail (proxy, stream marker, hard link) and the grep test hangs until the runner's timeout.
+  Not run: the browser suites (`browser.mjs`, `real-browser.mjs`) and a real browser following a
+  pasted proxy link.
+- **Risks / limits:** the tools root guards against paths the model gets wrong. A process that swaps
+  a checked directory for a link between the check and the open (review finding 3) is out of
+  scope: with `exec_shell_command` enabled, as in the maintainer's served config, nothing is
+  confined anyway. L-007's "confined to `--tools-root`" reads with this limit.
+- **Status:** active on the branch; integration after the reviewer re-checks it.
 
 ## Documentation and process
 

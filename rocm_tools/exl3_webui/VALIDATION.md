@@ -69,3 +69,15 @@ e raiz temporária.
 - Modelo real pela UI: "Leia o arquivo notas.txt…" → `file_glob_search` + `read_file` →
   frase correta; "Use o shell… wc -l" → `exec_shell_command` → 3; "Edite notas.txt…" →
   `edit_file` (e `cat -A` para conferir) → arquivo alterado no disco. Sem erros na página.
+
+## 2026-12-01 — correções da revisão (L-041)
+
+- `node --test tests/server.test.mjs tests/tools.test.mjs`: 27/27. Novos: o proxy recusa navegação
+  (`Sec-Fetch-Mode: navigate`, destino `document`/`iframe`) e responde com CSP `sandbox`,
+  `nosniff` e `attachment`; `write_file`/`edit_file` recusam arquivo com hard link (o de fora fica
+  intacto; leitura continua); regex catastrófica no `grep_search` termina no prazo sem travar o
+  laço de eventos; o stream do shell termina com `[output truncated]`.
+- Contra o `server.mjs`/`tools.mjs` anteriores: proxy, marcador e hard link falham; o teste da
+  regex trava até o tempo limite do executor.
+- Não rodados nesta data: `tests/browser.mjs` e `tests/real-browser.mjs`.
+
