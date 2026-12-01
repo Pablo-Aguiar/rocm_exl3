@@ -152,6 +152,7 @@ def is_rocm() -> bool:
 
 _applied = False
 _applied_list: list[str] = []
+_fatal: str | None = None  # message of a fatal failure: repeat calls raise it again
 
 # Patches whose absence leaves some model failing to load, crashing or computing garbage on RDNA
 # (kind C in docs/fork/PATCHES.md), keyed by the label of their "!! FAILED <label>: ..." line, with the
@@ -204,6 +205,10 @@ def apply() -> list[str]:
     """
     global _applied, _applied_list
     if _applied:
+        # A caller that caught the first RuntimeError must not get a silently half-patched process
+        # on the next call (2026-12-01 review).
+        if _fatal is not None:
+            raise RuntimeError(_fatal)
         return _applied_list
     if not is_rocm() or not _env_on("EXL3_ROCM_PATCH", True):
         _applied = True
@@ -1681,7 +1686,11 @@ def apply() -> list[str]:
         applied.append(f"!! FAILED HIP graphs state report: {type(e).__name__}: {e}")
 
     globals()['_applied_list'] = applied
-    _report_failures(applied)
+    try:
+        _report_failures(applied)
+    except RuntimeError as e:
+        globals()['_fatal'] = str(e)
+        raise
     return applied
 
 
