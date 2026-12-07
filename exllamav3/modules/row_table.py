@@ -326,20 +326,20 @@ class RowTable:
             for h in self.stores:
                 h._ensure_open()    # lazy open isn't thread-safe; do it here, not on the worker
         pin = self._acquire_pin(n)
+        entry = {"ids": ids, "pin": pin, "future": None}
         try:
             if self._executor is None:
                 self._executor = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "row_prefetch")
-            fut = self._executor.submit(self._stage, ids, pin, resolve)
+            entry["future"] = self._executor.submit(self._stage, ids, pin, resolve)
+            self._pending.append(entry)
         except BaseException:
-            # submit() can be interrupted after queueing the stage, whose worker may then write
-            # this set: never hand it out again (the pool grows a fresh one when needed)
-            self._pins = [p for p in self._pins if p is not pin]
+            # Interrupted anywhere between acquiring the set and queueing its entry (submit()
+            # included, which may already have queued the stage): unless the entry made it into
+            # _pending, whose owners release the set, its worker may write it with nobody to
+            # wait on it, so never hand it out again (the pool grows a fresh one when needed)
+            if not any(e is entry for e in self._pending):
+                self._pins = [p for p in self._pins if p is not pin]
             raise
-        self._pending.append({
-            "ids": ids,
-            "pin": pin,
-            "future": fut,
-        })
 
     def lookup(
         self,
@@ -385,12 +385,18 @@ class RowTable:
         except BaseException:
             # a failed gather, upload or decode must not keep its staging set; an interrupted wait
             # leaves the set with its prefetch, whose worker may still be writing it
+            unguarded = False
             if uploaded:
-                if pin.event is None:
-                    pin.event = torch.cuda.Event()
-                pin.event.record(torch.cuda.current_stream(device))
+                try:
+                    if pin.event is None:
+                        pin.event = torch.cuda.Event()
+                    pin.event.record(torch.cuda.current_stream(device))
+                except BaseException:
+                    unguarded = True    # an upload may be in flight with no event to wait on
             if entry is not None and not entry["future"].done():
                 self._pending.append(entry)
+            elif unguarded:
+                self._pins = [p for p in self._pins if p is not pin]
             else:
                 pin.held = False
             raise

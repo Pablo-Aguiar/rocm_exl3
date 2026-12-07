@@ -229,11 +229,16 @@ def ngram_modules(model) -> list:
     return [m for m in model if isinstance(m, NGramEmbedding)]
 
 
-def lock_tensors(tensors, max_bytes: int | None = None) -> list[tuple[int, int]]:
+def lock_tensors(tensors, max_bytes: int | None = None, done: list | None = None) -> list[tuple[int, int]]:
     """mlock the address range of each CPU tensor (or the first max_bytes in total: a test
-    hook for boxes whose limit cannot cover a whole table). Returns the (addr, size) ranges
-    locked; on any failure (OSError, or an interrupt mid-way) unlocks them and re-raises."""
-    done = []
+    hook for boxes whose limit cannot cover a whole table). Each range enters `done` (a
+    caller's registry, or a new list) as soon as its mlock succeeds; returns the ranges this
+    call added. On any failure (OSError, or an interrupt mid-way) unlocks this call's ranges,
+    drops them from `done` and re-raises; a range whose mlock failed is never unlocked (part
+    of it may belong to an earlier lock of this process)."""
+    if done is None:
+        done = []
+    start = len(done)
     left = max_bytes
     try:
         for t in tensors:
@@ -244,15 +249,14 @@ def lock_tensors(tensors, max_bytes: int | None = None) -> list[tuple[int, int]]
                 left -= size
             if size <= 0:
                 continue
-            # recorded first: an interrupt right after the mlock must still unlock this range
-            # (munlock of a range that never got locked is harmless)
-            done.append((t.data_ptr(), size))
             _mlock(t.data_ptr(), size)
+            done.append((t.data_ptr(), size))
     except BaseException:
-        for a, s in done:
+        for a, s in done[start:]:
             _munlock(a, s)
+        del done[start:]
         raise
-    return done
+    return done[start:]
 
 
 def lock_model(model, max_bytes: int | None = None) -> dict:
@@ -281,7 +285,9 @@ def lock_model(model, max_bytes: int | None = None) -> dict:
     try:
         for m, tables in mod_tables:
             try:
-                r = lock_tensors(tables, None if max_bytes is None else max_bytes - total)
+                # ranges enter `locked` as each mlock succeeds: no window where a lock is held
+                # but unknown to the rollback below
+                r = lock_tensors(tables, None if max_bytes is None else max_bytes - total, done = locked)
             except OSError as e:
                 soft, hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)
                 need = sum(t.numel() * t.element_size() for t in tables)
@@ -289,22 +295,22 @@ def lock_model(model, max_bytes: int | None = None) -> dict:
                     f"-ngl: mlock of {m.key} ({_gib(need)}) failed: {e}. RLIMIT_MEMLOCK soft "
                     f"{'unlimited' if soft == resource.RLIM_INFINITY else _gib(soft)}.\n"
                     + _how_to_raise(need)) from e
-            locked += r
             total += sum(s for _, s in r)
         after = vm_locked()
+        report = {
+            "tables": [m.key for m in mods],
+            "bytes_locked": total,
+            "vmlck_before": before,
+            "vmlck_after": after,
+            "ranges": len(locked),
+        }
     except BaseException:
         # lock_tensors unlocked its own partial ranges; release the earlier modules' as well,
         # whatever failed (a later module, an interrupt, or the final VmLck read)
         for a, s in locked:
             _munlock(a, s)
         raise
-    return {
-        "tables": [m.key for m in mods],
-        "bytes_locked": total,
-        "vmlck_before": before,
-        "vmlck_after": after,
-        "ranges": len(locked),
-    }
+    return report
 
 
 def describe(report: dict) -> str:

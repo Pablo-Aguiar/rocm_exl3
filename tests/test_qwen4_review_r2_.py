@@ -78,6 +78,46 @@ def test_row_table_interrupted_submit_retires_its_staging_set():
         pin.held = False
 
 
+def test_row_table_interrupt_before_pending_entry_retires_its_staging_set():
+    rt = _ram_table()
+
+    class _InterruptOnce(list):
+        def append(self, item):
+            raise KeyboardInterrupt     # submit() returned, the entry never got queued
+
+    rt._pending = _InterruptOnce()
+    acquired = []
+    real_acquire = rt._acquire_pin
+    rt._acquire_pin = lambda n: acquired.append(real_acquire(n)) or acquired[-1]
+    with pytest.raises(KeyboardInterrupt):
+        rt.prefetch(torch.tensor([1, 2], dtype=torch.int64), 2, _resolve_in_order)
+    rt._executor.shutdown(wait=True)
+    rt._pending = []
+    assert all(p is not acquired[0] for p in rt._pins)
+    for _ in range(4):     # used to end in IndexError once every set was stuck held
+        pin = real_acquire(2)
+        assert pin is not acquired[0]
+        pin.held = False
+
+
+def test_row_table_failed_event_record_retires_its_staging_set(monkeypatch):
+    rt = _ram_table()
+
+    class _BrokenEvent:
+        def record(self, stream=None):
+            raise RuntimeError("event record failed")
+
+    monkeypatch.setattr(torch.cuda, "Event", _BrokenEvent)
+
+    def bad_decode(rows, pin, U):
+        raise RuntimeError("decode failed")
+
+    with pytest.raises(RuntimeError, match="decode failed"):
+        rt.lookup(torch.tensor([0, 5], dtype=torch.int64), 2, _resolve_in_order, bad_decode, DEV, synced=True)
+    # No event guards the set's in-flight upload: it must not stay in the reusable pool
+    assert rt._pins == [] and rt._pending == []
+
+
 @pytest.mark.parametrize("synced", [False, True])
 def test_row_table_failed_decode_records_upload_event(synced):
     rt = _ram_table()
@@ -95,20 +135,23 @@ def test_row_table_failed_decode_records_upload_event(synced):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="mlock is Linux-only")
-@pytest.mark.parametrize("fail_at", ["second_mlock", "final_vmlck"])
-def test_ngram_lock_rolls_back_on_interrupt(monkeypatch, fail_at):
+@pytest.mark.parametrize("fail_at", ["mlock_interrupted", "mlock_enomem", "after_lock_tensors", "final_vmlck"])
+def test_ngram_lock_rolls_back_exactly_what_it_locked(monkeypatch, fail_at):
     from exllamav3.rocm_py import ngram_lock
 
     t1 = [torch.zeros(4096, dtype=torch.uint8), torch.zeros(4096, dtype=torch.uint8)]
     t2 = [torch.zeros(4096, dtype=torch.uint8)]
     mods = [SimpleNamespace(key="a", tables=t1), SimpleNamespace(key="b", tables=t2)]
     monkeypatch.setattr(ngram_lock, "ngram_modules", lambda model: mods)
-    locked, unlocked, calls = [], [], {"mlock": 0, "vm": 0}
+    locked, unlocked, calls = [], [], {"mlock": 0, "vm": 0, "lt": 0}
 
     def fake_mlock(addr, size):
         calls["mlock"] += 1
-        if fail_at == "second_mlock" and calls["mlock"] == 2:
+        if calls["mlock"] == 2 and fail_at == "mlock_interrupted":
             raise KeyboardInterrupt
+        if calls["mlock"] == 2 and fail_at == "mlock_enomem":
+            # the syscall failed: this range is not ours to unlock (part of it may be another lock's)
+            raise OSError(12, "Cannot allocate memory")
         locked.append((addr, size))
 
     def fake_vm(pid="self"):
@@ -117,12 +160,22 @@ def test_ngram_lock_rolls_back_on_interrupt(monkeypatch, fail_at):
             raise OSError("no /proc")
         return 0
 
+    real_lock_tensors = ngram_lock.lock_tensors
+
+    def lock_tensors_then_interrupt(*a, **k):
+        r = real_lock_tensors(*a, **k)
+        calls["lt"] += 1
+        if fail_at == "after_lock_tensors" and calls["lt"] == 1:
+            raise KeyboardInterrupt     # between lock_tensors returning and the caller's bookkeeping
+        return r
+
     monkeypatch.setattr(ngram_lock, "_mlock", fake_mlock)
     monkeypatch.setattr(ngram_lock, "_munlock", lambda a, s: unlocked.append((a, s)))
     monkeypatch.setattr(ngram_lock, "vm_locked", fake_vm)
-    with pytest.raises((KeyboardInterrupt, OSError)):
+    monkeypatch.setattr(ngram_lock, "lock_tensors", lock_tensors_then_interrupt)
+    with pytest.raises((KeyboardInterrupt, OSError, ngram_lock.NGramLockError)):
         ngram_lock.lock_model(None, max_bytes=1 << 30)
-    assert locked and set(locked) <= set(unlocked)
+    assert locked and sorted(unlocked) == sorted(locked)
 
 
 def test_routing_std_logits_rejects_bias_and_scale_of_wrong_size():
