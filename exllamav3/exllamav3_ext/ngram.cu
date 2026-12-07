@@ -56,8 +56,8 @@ int64_t ngram_hash_cpu
     at::Tensor heads                 // (cap) int32 CPU out
 )
 {
-    TORCH_CHECK(ids.device().is_cpu() && ids.dtype() == at::kLong && ids.is_contiguous(),
-                "ngram_hash_cpu: ids must be contiguous int64 CPU");
+    TORCH_CHECK(ids.device().is_cpu() && ids.dtype() == at::kLong && ids.is_contiguous() && ids.dim() == 2,
+                "ngram_hash_cpu: ids must be contiguous 2D int64 CPU");
     int64_t bsz = ids.size(0);
     int64_t T = ids.size(1);
     int64_t ctx = T - seq_len;
@@ -70,6 +70,13 @@ int64_t ngram_hash_cpu
                 "ngram_hash_cpu: offsets must be contiguous int64 CPU");
     TORCH_CHECK(multipliers.device().is_cpu() && multipliers.dtype() == at::kLong && multipliers.is_contiguous(),
                 "ngram_hash_cpu: multipliers must be contiguous int64 CPU");
+    // The outputs are written through typed pointers below: check what numel() alone cannot
+    TORCH_CHECK(uids.device().is_cpu() && uids.dtype() == at::kLong && uids.is_contiguous(),
+                "ngram_hash_cpu: uids must be contiguous int64 CPU");
+    TORCH_CHECK(inverse.device().is_cpu() && inverse.dtype() == at::kLong && inverse.is_contiguous(),
+                "ngram_hash_cpu: inverse must be contiguous int64 CPU");
+    TORCH_CHECK(heads.device().is_cpu() && heads.dtype() == at::kInt && heads.is_contiguous(),
+                "ngram_hash_cpu: heads must be contiguous int32 CPU");
     int64_t n = bsz * seq_len * H;
     TORCH_CHECK(uids.numel() >= n && inverse.numel() >= n && heads.numel() >= n,
                 "ngram_hash_cpu: output buffers too small");

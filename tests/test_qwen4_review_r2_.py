@@ -1,0 +1,164 @@
+"""Regression tests for the second Codex review of the Qwen4 port (rocm-exl3-qwen4-rev, round 2):
+RowTable rank and staging-set ownership on failure paths, ngram_lock rollback on interrupts,
+routing_std_logits per-expert operand sizes, ngram_hash_cpu output buffers, and the dtype of an
+empty TableEmbedding decode."""
+
+import sys
+from types import SimpleNamespace
+
+import pytest
+import torch
+from safetensors.torch import save_file
+
+from exllamav3.ext import exllamav3_ext as ext
+from exllamav3.loader.safetensors import SafetensorsCollection
+from exllamav3.modules.embedding import TableEmbedding
+from exllamav3.modules.row_table import RowTable
+
+DEV = torch.device("cuda:0")
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _inference_mode():
+    with torch.inference_mode():
+        yield
+
+
+@pytest.mark.parametrize("stream_from_disk", [False, True])
+def test_row_table_rejects_shards_that_are_not_2d(tmp_path, stream_from_disk):
+    # Two (2, 65, 2) shards used to load as a (4, 65, 2) table with row_words = 65 (130 per row)
+    key = "bad.table"
+    save_file(
+        {
+            f"{key}.shard_0.trellis": torch.zeros((2, 65, 2), dtype=torch.int16),
+            f"{key}.shard_1.trellis": torch.zeros((2, 65, 2), dtype=torch.int16),
+        },
+        str(tmp_path / "rank3.safetensors"),
+    )
+    stc = SafetensorsCollection(str(tmp_path))
+    try:
+        rt = RowTable.find(stc, key, "trellis")
+        with pytest.raises(AssertionError, match="2D"):
+            rt.open(stc, stream_from_disk=stream_from_disk)
+    finally:
+        stc.close()
+
+
+def _ram_table(rows=8, words=4):
+    rt = RowTable("t", ["t"])
+    rt._set_stores([torch.arange(rows * words, dtype=torch.int16).view(rows, words)])
+    return rt
+
+
+def _resolve_in_order(ids, pin):
+    return ids, True
+
+
+def test_row_table_interrupted_submit_retires_its_staging_set():
+    rt = _ram_table()
+
+    class _Interrupted:
+        def submit(self, *a, **k):
+            # The real failure: the stage is already queued when the interrupt lands
+            raise KeyboardInterrupt
+
+    rt._executor = _Interrupted()
+    acquired = []
+    real_acquire = rt._acquire_pin
+    rt._acquire_pin = lambda n: acquired.append(real_acquire(n)) or acquired[-1]
+    ids = torch.tensor([1, 2, 3], dtype=torch.int64)
+    with pytest.raises(KeyboardInterrupt):
+        rt.prefetch(ids, 3, _resolve_in_order)
+    assert rt._pending == [] and len(acquired) == 1
+    # The set the interrupted stage may still write is out of the pool: never handed out again
+    assert all(p is not acquired[0] for p in rt._pins)
+    for _ in range(4):
+        pin = real_acquire(3)
+        assert pin is not acquired[0]
+        pin.held = False
+
+
+@pytest.mark.parametrize("synced", [False, True])
+def test_row_table_failed_decode_records_upload_event(synced):
+    rt = _ram_table()
+    ids = torch.tensor([0, 5], dtype=torch.int64)
+
+    def bad_decode(rows, pin, U):
+        raise RuntimeError("decode failed")
+
+    with pytest.raises(RuntimeError, match="decode failed"):
+        rt.lookup(ids, 2, _resolve_in_order, bad_decode, DEV, synced=synced)
+    pin = rt._pins[0]
+    # The upload may be in flight: the next stage into this set must wait for it, synced or not
+    assert pin.event is not None and pin.held is False
+    pin.event.synchronize()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="mlock is Linux-only")
+@pytest.mark.parametrize("fail_at", ["second_mlock", "final_vmlck"])
+def test_ngram_lock_rolls_back_on_interrupt(monkeypatch, fail_at):
+    from exllamav3.rocm_py import ngram_lock
+
+    t1 = [torch.zeros(4096, dtype=torch.uint8), torch.zeros(4096, dtype=torch.uint8)]
+    t2 = [torch.zeros(4096, dtype=torch.uint8)]
+    mods = [SimpleNamespace(key="a", tables=t1), SimpleNamespace(key="b", tables=t2)]
+    monkeypatch.setattr(ngram_lock, "ngram_modules", lambda model: mods)
+    locked, unlocked, calls = [], [], {"mlock": 0, "vm": 0}
+
+    def fake_mlock(addr, size):
+        calls["mlock"] += 1
+        if fail_at == "second_mlock" and calls["mlock"] == 2:
+            raise KeyboardInterrupt
+        locked.append((addr, size))
+
+    def fake_vm(pid="self"):
+        calls["vm"] += 1
+        if fail_at == "final_vmlck" and calls["vm"] == 2:
+            raise OSError("no /proc")
+        return 0
+
+    monkeypatch.setattr(ngram_lock, "_mlock", fake_mlock)
+    monkeypatch.setattr(ngram_lock, "_munlock", lambda a, s: unlocked.append((a, s)))
+    monkeypatch.setattr(ngram_lock, "vm_locked", fake_vm)
+    with pytest.raises((KeyboardInterrupt, OSError)):
+        ngram_lock.lock_model(None, max_bytes=1 << 30)
+    assert locked and set(locked) <= set(unlocked)
+
+
+def test_routing_std_logits_rejects_bias_and_scale_of_wrong_size():
+    E, K = 32, 4
+    scores = torch.randn((2, E), dtype=torch.float, device=DEV)
+    sel = torch.empty((2, K), dtype=torch.long, device=DEV)
+    w = torch.empty((2, K), dtype=torch.half, device=DEV)
+    with pytest.raises(RuntimeError, match="bias must hold exactly"):
+        ext.routing_std_logits(scores, sel, w, None, True, torch.zeros((E, 2), dtype=torch.half, device=DEV))
+    with pytest.raises(RuntimeError, match="per_expert_scale must hold exactly"):
+        ext.routing_std_logits(scores, sel, w, torch.ones((E, 2), dtype=torch.bfloat16, device=DEV), True, None)
+    # The right sizes still route
+    ext.routing_std_logits(scores, sel, w, torch.ones((E,), dtype=torch.bfloat16, device=DEV), True,
+                           torch.zeros((E,), dtype=torch.half, device=DEV))
+    assert torch.equal(sel.cpu(), scores.topk(K, dim=-1).indices.cpu())
+
+
+def test_ngram_hash_cpu_rejects_bad_output_buffers():
+    ids = torch.zeros((1, 4), dtype=torch.int64)
+    mult = torch.tensor([1, 2, 3], dtype=torch.int64)
+    offs = torch.arange(16, dtype=torch.int64) * 10
+    sizes = torch.full((16,), 10, dtype=torch.int64)
+    good = lambda dt: torch.empty(32, dtype=dt)
+    with pytest.raises(RuntimeError, match="heads must be"):
+        ext.ngram_hash_cpu(ids, 2, mult, offs, sizes, 8, 0, good(torch.int64), good(torch.int64), good(torch.int64))
+    with pytest.raises(RuntimeError, match="uids must be"):
+        ext.ngram_hash_cpu(ids, 2, mult, offs, sizes, 8, 0, good(torch.int32), good(torch.int64), good(torch.int32))
+    with pytest.raises(RuntimeError, match="inverse must be"):
+        ext.ngram_hash_cpu(ids, 2, mult, offs, sizes, 8, 0, good(torch.int64), torch.empty(64, dtype=torch.int64)[::2],
+                           good(torch.int32))
+    assert ext.ngram_hash_cpu(ids, 2, mult, offs, sizes, 8, 0, good(torch.int64), good(torch.int64), good(torch.int32)) > 0
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.half])
+def test_table_embedding_empty_decode_keeps_unquantized_dtype(dtype):
+    emb = SimpleNamespace(signs=None, hidden_size=64)
+    empty = TableEmbedding.decode(emb, torch.empty((0, 64), dtype=dtype), None, 0)
+    full = TableEmbedding.decode(emb, torch.zeros((3, 64), dtype=dtype), None, 3)
+    assert empty.dtype == full.dtype == dtype and empty.shape == (0, 64)
