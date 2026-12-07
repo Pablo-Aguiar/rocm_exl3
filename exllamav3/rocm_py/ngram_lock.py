@@ -262,25 +262,36 @@ def lock_model(model, max_bytes: int | None = None) -> dict:
     mods = ngram_modules(model)
     if not mods:
         raise NGramLockError("-ngl: the model has no n-gram embedding module")
-    before = vm_locked()
-    locked = []
-    total = 0
+    mod_tables = []
     for m in mods:
-        if not m.tables:
+        tables = getattr(m, "tables", None)
+        if tables is None and getattr(m, "table", None) is not None and not m.table.on_disk:
+            tables = m.table.stores
+        if not tables:
             raise NGramLockError(
                 f"-ngl: {m.key} is in '{m.mode}' mode (streaming from disk); the lock needs the "
                 "table in RAM (-ngr)")
+        mod_tables.append((m, tables))
+
+    before = vm_locked()
+    locked = []
+    total = 0
+    for m, tables in mod_tables:
         try:
-            r = lock_tensors(m.tables, None if max_bytes is None else max_bytes - total)
+            r = lock_tensors(tables, None if max_bytes is None else max_bytes - total)
         except OSError as e:
             for a, s in locked:
                 _munlock(a, s)
             soft, hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)
-            need = sum(t.numel() * t.element_size() for t in m.tables)
+            need = sum(t.numel() * t.element_size() for t in tables)
             raise NGramLockError(
                 f"-ngl: mlock of {m.key} ({_gib(need)}) failed: {e}. RLIMIT_MEMLOCK soft "
                 f"{'unlimited' if soft == resource.RLIM_INFINITY else _gib(soft)}.\n"
                 + _how_to_raise(need)) from e
+        except BaseException:
+            for a, s in locked:
+                _munlock(a, s)
+            raise
         locked += r
         total += sum(s for _, s in r)
     after = vm_locked()
