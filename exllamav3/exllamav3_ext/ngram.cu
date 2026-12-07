@@ -64,6 +64,12 @@ int64_t ngram_hash_cpu
     int64_t ngram_size = multipliers.numel();
     int64_t H = offsets.numel();
     TORCH_CHECK(ctx >= 0 && H == (ngram_size - 1) * heads_per_ngram, "ngram_hash_cpu: dims");
+    TORCH_CHECK(sizes.device().is_cpu() && sizes.dtype() == at::kLong && sizes.is_contiguous() && sizes.numel() == H,
+                "ngram_hash_cpu: sizes must be contiguous int64 CPU of length num_heads");
+    TORCH_CHECK(offsets.device().is_cpu() && offsets.dtype() == at::kLong && offsets.is_contiguous(),
+                "ngram_hash_cpu: offsets must be contiguous int64 CPU");
+    TORCH_CHECK(multipliers.device().is_cpu() && multipliers.dtype() == at::kLong && multipliers.is_contiguous(),
+                "ngram_hash_cpu: multipliers must be contiguous int64 CPU");
     int64_t n = bsz * seq_len * H;
     TORCH_CHECK(uids.numel() >= n && inverse.numel() >= n && heads.numel() >= n,
                 "ngram_hash_cpu: output buffers too small");
@@ -72,6 +78,8 @@ int64_t ngram_hash_cpu
     const int64_t* mult = (const int64_t*) multipliers.data_ptr();
     const int64_t* offs = (const int64_t*) offsets.data_ptr();
     const int64_t* szs = (const int64_t*) sizes.data_ptr();
+    for (int64_t h = 0; h < H; ++h)
+        TORCH_CHECK(szs[h] > 0, "ngram_hash_cpu: head_vocab_sizes must be positive");
     int64_t* uids_p = (int64_t*) uids.data_ptr();
     int64_t* inv_p = (int64_t*) inverse.data_ptr();
     int32_t* heads_p = (int32_t*) heads.data_ptr();
@@ -397,22 +405,27 @@ void ngram_dequant
 
     TORCH_CHECK_DTYPE(packed, kShort);
     TORCH_CHECK_DTYPE(out, kHalf);
+    TORCH_CHECK(packed.device() == out.device(), "ngram_dequant: packed and out must be on the same device");
+    TORCH_CHECK(packed.dim() == 2 && out.dim() == 2, "ngram_dequant: packed and out must be 2D");
     TORCH_CHECK(packed.is_contiguous() && out.is_contiguous(), "ngram_dequant: contiguous inputs required");
     int64_t U = packed.size(0);
     int words = (int) packed.size(1);
     int dim = (int) out.size(1);
     TORCH_CHECK(1 <= K && K <= 8 && words == 1 + dim * (int) K / 16, "ngram_dequant: bad K/words");
-    TORCH_CHECK(dim <= MAX_RING_DIM && dim % 16 == 0 && out.size(0) >= U, "ngram_dequant: shapes");
+    TORCH_CHECK(dim > 0 && dim <= MAX_RING_DIM && dim % 16 == 0 && out.size(0) >= U, "ngram_dequant: shapes");
     TORCH_CHECK(!rotate || (dim & (dim - 1)) == 0, "ngram_dequant: rotation needs a power of two");
     if (heads)
     {
         TORCH_CHECK_DTYPE((*heads), kInt);
+        TORCH_CHECK(heads->device() == packed.device(), "ngram_dequant: heads device mismatch");
         TORCH_CHECK(aux && heads->is_contiguous() && heads->numel() >= U, "ngram_dequant: heads");
     }
     if (aux)
     {
         TORCH_CHECK_DTYPE((*aux), kHalf);
-        TORCH_CHECK(aux->is_contiguous() && aux->dim() == 2 && aux->size(1) == dim, "ngram_dequant: aux shape");
+        TORCH_CHECK(aux->device() == packed.device(), "ngram_dequant: aux device mismatch");
+        TORCH_CHECK(aux->is_contiguous() && aux->dim() == 2 && aux->size(0) > 0 && aux->size(1) == dim,
+                    "ngram_dequant: aux shape");
     }
     if (!U) return;
 

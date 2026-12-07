@@ -88,7 +88,10 @@ class RowTable:
         shapes = [list(s.shape) for s in stores]
         assert all(s[0] == shapes[0][0] for s in shapes[:-1]) and shapes[-1][0] <= shapes[0][0], \
             f"shards of {self.key} must have equal row counts (last may be short)"
-        assert all(s[1:] == shapes[0][1:] for s in shapes)
+        assert all(s[1:] == shapes[0][1:] for s in shapes), \
+            f"shards of {self.key} must have equal row shapes"
+        assert all(s.dtype == stores[0].dtype for s in stores), \
+            f"shards of {self.key} must have equal dtypes"
         self.stores = stores
         self.on_disk = isinstance(stores[0], DiskTensorHandle)
         self.rows_per_shard = shapes[0][0] if len(stores) > 1 else sum(s[0] for s in shapes)
@@ -107,6 +110,7 @@ class RowTable:
             rows = sum(h.num_rows for h in handles)
             if len(handles) > 1 and all(
                 h.filename == h0.filename and h.row_bytes == h0.row_bytes and
+                h.dtype == h0.dtype and h.row_shape == h0.row_shape and
                 h.abs_offset == h0.abs_offset + s * h0.num_rows * h0.row_bytes
                 for s, h in enumerate(handles)
             ):
@@ -138,6 +142,9 @@ class RowTable:
                     from ..util.memory import check_host_memory
                     check_host_memory(rows * t[0].numel() * t.element_size(), what or f"{self.key} held in RAM")
                     slab = torch.empty((rows, *t.shape[1:]), dtype = t.dtype)
+                else:
+                    assert t.dim() == slab.dim() and t.shape[1:] == slab.shape[1:] and t.dtype == slab.dtype, \
+                        f"shard {k} shape/dtype {tuple(t.shape)}/{t.dtype} does not match {tuple(slab.shape[1:])}/{slab.dtype}"
                 slab[r0 : r0 + t.shape[0]].copy_(t)
                 r0 += t.shape[0]
                 del t
@@ -314,12 +321,17 @@ class RowTable:
             for h in self.stores:
                 h._ensure_open()    # lazy open isn't thread-safe; do it here, not on the worker
         pin = self._acquire_pin(n)
-        if self._executor is None:
-            self._executor = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "row_prefetch")
+        try:
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "row_prefetch")
+            fut = self._executor.submit(self._stage, ids, pin, resolve)
+        except BaseException:
+            pin.held = False
+            raise
         self._pending.append({
             "ids": ids,
             "pin": pin,
-            "future": self._executor.submit(self._stage, ids, pin, resolve),
+            "future": fut,
         })
 
     def lookup(
@@ -350,8 +362,10 @@ class RowTable:
         else:
             self.prefetch_stats["miss"] += 1
             pin = self._acquire_pin(n)
+        uploaded = False
         try:
             U, in_order = entry["future"].result() if entry is not None else self._stage(ids, pin, resolve)
+            uploaded = (device.type == "cuda")
             out = decode(pin.packed[:U].to(device, non_blocking = True), pin, U)
             if not in_order:
                 out = out.index_select(0, pin.inverse[:n].to(device, non_blocking = True))
@@ -364,6 +378,10 @@ class RowTable:
         except BaseException:
             # a failed gather, upload or decode must not keep its staging set; an interrupted wait
             # leaves the set with its prefetch, whose worker may still be writing it
+            if uploaded and not synced:
+                if pin.event is None:
+                    pin.event = torch.cuda.Event()
+                pin.event.record(torch.cuda.current_stream(device))
             if entry is not None and not entry["future"].done():
                 self._pending.append(entry)
             else:

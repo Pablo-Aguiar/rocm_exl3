@@ -1219,8 +1219,8 @@ class Generator:
                 launched.append((job, token_logits, sampled))
             if launched:
                 torch.cuda.synchronize(batch_logits.device)
-                # The sampled tokens are the next forward's inputs
-                self.model.prefetch_tokens([t for _, _, s in launched for t in s[0].view(-1).tolist()])
+                # The sampled tokens are the next forward's inputs (skip jobs whose sampling failed)
+                self.model.prefetch_tokens([t for _, _, s in launched if s is not None for t in s[0].view(-1).tolist()])
 
             for job, token_logits, sampled in launched:
                 # A failed job keeps its row in accepted_lengths and is left out of the draft carry updates

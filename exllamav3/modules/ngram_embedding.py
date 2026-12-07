@@ -114,8 +114,12 @@ class NGramEmbedding(Module):
         self.layer_multipliers = get(names["multipliers"]).long().contiguous()
         bias = get(names["bias"], optional = True) if "bias" in names else None
         self.head_bias = bias.half().contiguous().to(self.device) if bias is not None else None
-        assert self.head_offsets.shape[0] == self.num_heads, \
-            f"{self.key}: head_offsets holds {self.head_offsets.shape[0]} rows for {self.num_heads} heads"
+        assert self.head_offsets.shape == (self.num_heads,), \
+            f"{self.key}: head_offsets holds {tuple(self.head_offsets.shape)} for {self.num_heads} heads"
+        assert self.head_vocab_sizes.shape == (self.num_heads,) and bool((self.head_vocab_sizes > 0).all()), \
+            f"{self.key}: head_vocab_sizes must have {self.num_heads} positive entries"
+        assert self.layer_multipliers.shape == (self.ngram_size,), \
+            f"{self.key}: layer_multipliers holds {tuple(self.layer_multipliers.shape)} for ngram_size {self.ngram_size}"
         # The dequant kernel indexes the bias by the per-row head id, which is bounded by the head
         # count the config implies; the tensor's own row count has to match or a malformed
         # checkpoint reads past it (issue #525)

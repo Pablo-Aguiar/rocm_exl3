@@ -45,6 +45,8 @@ class TableEmbedding:
         return uids, False
 
     def decode(self, rows: torch.Tensor, pin, U: int) -> torch.Tensor:
+        if U == 0:
+            return torch.empty((0, self.hidden_size), dtype = torch.half, device = rows.device)
         if self.signs is None:
             return rows if rows.dtype == torch.bfloat16 else rows.half()
         rings = rows.view(U * self.groups, -1)
@@ -58,6 +60,9 @@ class TableEmbedding:
 
     def forward(self, ids: torch.Tensor, synced: bool = False) -> torch.Tensor:
         shape = ids.shape
+        if ids.numel() == 0:
+            dt = self.table.row_dtype if (self.signs is None and self.table.row_dtype == torch.bfloat16) else torch.half
+            return torch.empty((*shape, self.hidden_size), dtype = dt, device = self.device)
         ids = ids.to("cpu", torch.int64).contiguous()
         out = self.table.lookup(ids, ids.numel(), self.resolve, self.decode, self.device, synced)
         return out.view(*shape, self.hidden_size)
