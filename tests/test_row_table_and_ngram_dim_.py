@@ -404,6 +404,10 @@ def test_batched_sampling_failure_does_not_crash_prefetch_tokens():
     gen.enable_ngram_draft = False
     gen.dynamic_draft_size = False
     gen.calibrator = None
+    gen.draft_calibrator = None
+    gen._draft_conf_round = None
+    gen.dflash_draft = False
+    gen.mtp_draft = False
     gen.last_gen_bsz = 0
 
     results = []
