@@ -329,6 +329,8 @@ def test_batched_sampling_failure_does_not_crash_prefetch_tokens():
     prefetched = []
 
     class FakeModel:
+        caps = {}
+
         def forward(self, input_ids, params):
             return torch.zeros((input_ids.shape[0], 1, 8), dtype=torch.float, device=DEV)
 
@@ -360,6 +362,9 @@ def test_batched_sampling_failure_does_not_crash_prefetch_tokens():
 
         def is_prefill_done(self):
             return True
+
+        def get_max_seq_len(self):
+            return 1
 
         def get_input_ids_list(self, draft_tokens, row_idx, add_to_cache=True):
             return [torch.tensor([[10 + self.serial_number]], dtype=torch.long)]
