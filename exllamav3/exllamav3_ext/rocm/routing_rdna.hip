@@ -1763,10 +1763,14 @@ static void routing_proj_f32
     TORCH_CHECK_DTYPE(hidden, kHalf);
     TORCH_CHECK_DTYPE(gate_t, kHalf);
     TORCH_CHECK_DTYPE(scores, kFloat);
+    TORCH_CHECK(hidden.device() == scores.device() && gate_t.device() == scores.device(),
+                "routing_proj_f32: device mismatch");
     TORCH_CHECK(gate_t.dim() == 2, "routing_proj_f32: gate_t must be (E, k)");
     int k = gate_t.size(1);
     int E = gate_t.size(0);
     TORCH_CHECK(k > 0 || hidden.numel() == 0, "routing_proj_f32: empty hidden dim");
+    TORCH_CHECK(hidden.numel() == 0 || (hidden.dim() >= 1 && hidden.size(-1) == k),
+                "routing_proj_f32: hidden last dim must match gate_t.size(1)");
     if (k == 0) { scores.zero_(); return; }
     int64_t R = hidden.numel() / k;
     TORCH_CHECK(hidden.numel() == R * k && scores.numel() == R * E, "routing_proj_f32: shape mismatch");
@@ -1922,6 +1926,17 @@ void routing_std_logits
     cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
     routing_det_sync(stream);
 
+    TORCH_CHECK(scores.dim() == 2 && topk_indices.dim() == 2 && topk_weights.dim() == 2,
+                "routing_std_logits: scores, topk_indices and topk_weights must be 2D");
+    TORCH_CHECK(scores.is_contiguous() && topk_indices.is_contiguous() && topk_weights.is_contiguous(),
+                "routing_std_logits: scores, topk_indices and topk_weights must be contiguous");
+    TORCH_CHECK(topk_indices.device() == scores.device() && topk_weights.device() == scores.device(),
+                "routing_std_logits: device mismatch");
+    TORCH_CHECK(!per_expert_scale.has_value() ||
+                (per_expert_scale->is_contiguous() && per_expert_scale->device() == scores.device()),
+                "routing_std_logits: per_expert_scale must be contiguous on scores device");
+    TORCH_CHECK(!bias.has_value() || (bias->is_contiguous() && bias->device() == scores.device()),
+                "routing_std_logits: bias must be contiguous on scores device");
     TORCH_CHECK_SHAPES(scores, 0, topk_indices, 0, 1);
     TORCH_CHECK_SHAPES(scores, 0, topk_weights, 0, 1);
     TORCH_CHECK_SHAPES(topk_indices, 1, topk_weights, 1, 1);
@@ -1938,8 +1953,8 @@ void routing_std_logits
     int num_experts = scores.size(1);
     int K = topk_indices.size(1);
 
-    TORCH_CHECK(num_experts <= MAX_NUM_EXPERTS, "Too many experts");
-    TORCH_CHECK(K <= MAX_K, "Too many experts per token");
+    TORCH_CHECK(num_experts > 0 && num_experts <= MAX_NUM_EXPERTS, "Invalid number of experts");
+    TORCH_CHECK(K > 0 && K <= MAX_K, "Invalid experts per token");
     TORCH_CHECK(K <= num_experts, "K cannot exceed number of experts");
 
     int num_warps = CEIL_DIVIDE(num_experts, 32);

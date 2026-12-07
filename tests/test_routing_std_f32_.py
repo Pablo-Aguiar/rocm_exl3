@@ -181,3 +181,22 @@ def test_rejections(device):
         ext.routing_std(y, cfg.gate_tensor, logits, sel, w, None, None, None, None, None)
     with pytest.raises(RuntimeError, match="float16 or float32"):
         ext.routing_std(y, cfg.gate_tensor, logits.double(), sel, w, None, cfg.gate_tensor.T.contiguous(), None, None, None)
+    # Non-contiguous transposed scores must be rejected by routing_std_logits
+    sq = torch.zeros((E, E), dtype=torch.float, device=device).T
+    with pytest.raises(RuntimeError, match="contiguous"):
+        ext.routing_std_logits(
+            sq,
+            torch.empty((E, K), dtype=torch.long, device=device),
+            torch.empty((E, K), dtype=torch.half, device=device),
+            None,
+            True,
+            None,
+        )
+    # Mismatched hidden last dimension must be rejected by routing_gemv_f32
+    gate_t = cfg.gate_tensor.T.contiguous()
+    with pytest.raises(RuntimeError, match="last dim"):
+        ext.routing_gemv_f32(
+            torch.zeros((4, hdim // 2), dtype=torch.half, device=device),
+            gate_t,
+            torch.empty((2, E), dtype=torch.float, device=device),
+        )
