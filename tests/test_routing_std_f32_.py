@@ -22,6 +22,13 @@ def make_cfg(hdim, E, K, device, seed=0, bias=None):
     gate = (torch.randn((hdim, E), generator=g) * hdim ** -0.5).half().to(device).contiguous()
     return RoutingCFG(
         gate_tensor=gate,
+        gate_tensor_t=None,
+        e_score_correction_bias=None,
+        e_score_bias_h=None,
+        routed_scaling_factor=1.0,
+        n_group=1,
+        topk_group=1,
+        per_expert_scale=None,
         router_logits_bsz1=torch.empty(1, E, dtype=torch.half, device=device),
         selected_experts_bsz1=torch.empty(1, K, dtype=torch.long, device=device),
         routing_weights_bsz1=torch.empty(1, K, dtype=torch.half, device=device),
