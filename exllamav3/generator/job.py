@@ -572,7 +572,6 @@ class Job:
             if other.kv_position != PAGE_SIZE:
                 # A job with this page in its prompt holds it under the same hash and hasn't ingested it yet
                 # (prompts take turns while other jobs generate): complete its page from this one
-                self.pipeline_flush()
                 for c in (self.generator.cache, self.generator.draft_cache):
                     if c is not None:
                         c.copy_page(c, page.page_index, other.page_index, PAGE_SIZE)
