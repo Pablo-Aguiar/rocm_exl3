@@ -798,6 +798,55 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   provoked.
 - **Status:** active.
 
+### L-043 Qwen4-35B-A3B support (RowTable, quantized embeddings, 128-D n-gram, fp32 routing, Qwen4 arch, FLA 3.8)
+- **Problem:** Qwen4-35B-A3B (`Qwen4MoeForConditionalGeneration`, quantized with exllamav3 1.6.9)
+  could not load on this fork: its checkpoint uses a 128-D hashed n-gram table (the fork hardcoded
+  `ROW_DIM = 160` in `ngram_embedding.py` and `ngram.cu`), trellis+Hadamard quantized
+  `embed_tokens` (`.trellis` + `.signs`, K=6), `router_dtype = torch.float` on 256-expert
+  `BlockSparseMLP`, and `partial_rotary_factor = 0.25` (`PASS = 192` non-power-of-two pass-through
+  lanes in QSA pooling).
+- **Solution:** three focused topic branches based on `fix/turboderp-backports-v167` (avoiding
+  unrelated DeepSeek-V4.1 and HYV4-Flash architectures):
+  - **`feat/row-table-and-ngram-dim`** (`9cc35080`..`6a530b12`): backported `a4ef8836` (`RowTable`,
+    `TableEmbedding`, generalized `ngram.cu` up to `MAX_RING_DIM = 256` with Walsh-Hadamard
+    rotation; compiles as-is on ROCm, <= 1.3 KB LDS), `a70e8d9c`, `b30145cf`, `8b0a7b50`, the
+    remaining `c9a57ae8` `head` clamp in `ngram.cu`, the minimal `head_dim` generalization from
+    `3e9ead26` in `ngram_embedding.py`, and `rocm_py/ngram_lock.py` support for `RowTable`
+    (`m.table.stores`).
+  - **`fix/rocm-fp32-routing`** (`77f0b397`..`3bd062eb`): backported `494edd29` and `a7126b7f`
+    (fp32 router projection + `routing_std_topk_kernel<S>` + `ext.hgemm` fp32 prefill path for
+    `bsz > 64`), ported to `rocm/routing_rdna.hip` (ADR-001; `rocm/hgemm_rdna.hip` already supports
+    fp32 outputs).
+  - **`fix/turboderp-backports-v170`** (`45c5227c`..`e4c36f45`): backported `3843db68` (Qwen4
+    architectures + `PS_W`/`ps_ok` masks in `qsa_triton.py`), `14f23418` (`qwen4` chat template),
+    `f7e6a55c` (literal control tokens #669), `5980e873` (FLA Triton 3.8.0 `K`/`V` autotune keys),
+    and `933d91dd` (generated page colliding with pending prefill page).
+- **Review (`bancada`, `rocm-exl3-qwen4-rev`, `gpt-6.2-astra/high`):** round 1 found two real P1
+  generator bugs (sampling containment `sampled is None` crashing `prefetch_tokens` in
+  `generator.py`, and missing `self.pipeline_flush()` from `933d91dd` in `job.py`) plus six P2
+  and one P3 robustness items (`TableEmbedding` `U == 0` in mixed multimodal batches, `RowTable`
+  staging rollback and shard validation, `ngram.cu` / `routing_rdna.hip` input/contiguity/device
+  checks, `ngram_lock` pre-validation, Linux-only test import). All nine were fixed with direct
+  regression tests. Intentionally left out: `convert.py` / `quantize_rdna.hip` 128-D PLE
+  conversion from source (conversion is untested on RDNA) and `/e --think` in `examples/chat.py`
+  (kept verbatim to upstream `f7e6a55c`). Round 2 (`codex-resume`) hit the account's Codex usage
+  quota before completing.
+- **Validation:** **Validated** on gfx1100 (isolated build, then installed; work-log folder
+  `rocm_exl3-work-2026-12-07/fork-qwen4/`):
+  - `check_exclude_sync.py` (190 sources, 0 disagreements), `check_private_info.py` clean,
+    `hipcc_probe.sh` ok on gfx1100 and gfx1201;
+  - `bench/gate_min.sh` tiers 1–4 PASS (134/134 `hipcc_probe`, 27/27 `wmma_gate`, all pytest
+    modules and scripts);
+  - Post-Codex regression suite: 22/22 new cases (`test_row_table_and_ngram_dim_.py` 12/12,
+    `test_routing_std_f32_.py` 9/9, `test_job_page_collision_.py` 1/1) plus `test_ext_routing_.py`
+    10/10, `test_failure_containment.py`, `test_sampling_error_class_.py`, `tests/tokenizer/`;
+  - Live Qwen4-35B-A3B (`-vision -cs 262144 -cq 6 -mcl 21 -mtp -ndt 2 -dds`, Alibaba sampling,
+    port 3999): `rocm_patches.failed == []`, 1209 MiB VRAM free after warmup, short MTP decode
+    64.17–67.03 t/s (vs 59.4–60.0 t/s on official v1.7.0), vision ok (0.02 s ViT, 82.54 t/s),
+    tool call ok (75.26 t/s), 253,004-token needle-in-a-haystack found (`MAGENTA-4417`) in 124.0 s
+    at 2060.4 t/s prefill (vs 2094 t/s on official v1.7.0), zero OOM and zero kernel GPU errors.
+- **Status:** active.
+
 ## Documentation and process
 
 ### L-015 Contributor documentation and local paths

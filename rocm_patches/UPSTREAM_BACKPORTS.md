@@ -14,9 +14,10 @@ were left out. It was triaged on 2026-10-10 against CarouselAether `main` at `52
 | `151539c..a3bfbfd0` (v1.6.3) | 2026-10-17 | "After v1.6.0" near the end of this file |
 | `a3bfbfd0..cdc785db` (v1.6.5) | 2026-10-27 | "After v1.6.3" near the end of this file |
 | `cdc785db..bd1f5191` (v1.6.6) | 2026-11-06 | "After v1.6.5" near the end of this file |
-| `bd1f5191..8c593e4e` (v1.6.7), and `turboderp/dev` to `2d79ab55` | 2026-11-27 | "After v1.6.6" at the end of this file |
+| `bd1f5191..8c593e4e` (v1.6.7), and `turboderp/dev` to `2d79ab55` | 2026-11-27 | "After v1.6.6" below |
+| Targeted Qwen4-35B-A3B set (`a4ef8836`..`v1.7.0` + `f7e6a55c` from `dev`) | 2026-12-07 | "Applied on 2026-12-07 (Qwen4-35B-A3B)" at the end of this file |
 
-The next triage starts at `8c593e4e` (v1.6.7); `dev` was looked at up to `2d79ab55`. Its procedure is in `docs/fork/DEVELOPMENT.md`.
+The next full triage still starts at `8c593e4e` (v1.6.7) for the non-Qwen4 commits in v1.6.8–v1.7.0. Its procedure is in `docs/fork/DEVELOPMENT.md`.
 
 The upstream remote is fetch-only:
 
@@ -627,4 +628,48 @@ no CPU-MoE model that runs safely: Mistral-Small-4 with CPU MoE ended in a kerne
 | Architectures not in this tree | `10575f40` (Gemma2 config key); `dev`: `3e9ead26`, `8b55acdc` (Hy4-Flash) |
 | Conversion (evaluate separately) | `2770ae98`, `56aac68f`, `315bdcbf`, `3c0e8223`; `dev`: `b3356e85` |
 | Eval and bumps | `d5d7a924`, `f5675ccf`, `8c593e4e`; `dev`: `f31c4204`, `db26d5d8`, `40d3fc1e` |
+
+## Applied on 2026-12-07 (Qwen4-35B-A3B, L-043)
+
+Focused backport set bringing `Qwen4MoeForConditionalGeneration` (and the dense/causal Qwen4
+variants) to this fork without pulling in unrelated v1.6.8–v1.7.0 architectures (DeepSeek-V4.1,
+HYV4-Flash, Inkling2). Validated on `integration/qwen4-2026-12-07` (`gate_min.sh` tiers 1–4 PASS,
+Codex review `rocm-exl3-qwen4-rev` on `gpt-6.2-astra/high`, live Qwen4-35B-A3B 256K GPU run on
+gfx1100; work-log folder `rocm_exl3-work-2026-12-07/fork-qwen4/`).
+
+### `feat/row-table-and-ngram-dim` (based on `fix/turboderp-backports-v167`)
+
+| upstream | change | notes |
+|---|---|---|
+| `a4ef8836` | Embedding: token-embedding quantization (trellis + Hadamard `.trellis`/`.signs`) and disk streaming (`RowTable`, generalized `ngram.cu` up to `MAX_RING_DIM = 256`) | `ngram.cu` compiles as-is on ROCm (~1.3 KB LDS, no inline PTX). Conflict in `quantize.py`: dropped the conversion-only `out_hessian_diag`/`sensitivity_out_scales` hunks (no callers here). Required by Qwen4-35B-A3B's quantized `embed_tokens` (K=6, 8x256 groups) and 128-D n-gram decoder. |
+| `a70e8d9c`, `b30145cf`, `8b0a7b50` | RowTable: host-memory check (#469), capacity-buffer order (#467), staging release on failed lookups (#466) | Clean on `row_table.py` (previously skipped only because `RowTable` was absent). |
+| `c9a57ae8` (remaining `ngram.cu` hunk) | Clamp `head` index in `ngram_dequant_kernel` (#525) | Previously deferred because `ngram.cu` predated `a4ef8836`; now applied verbatim (`99e71bde`). |
+| `3e9ead26` (minimal `ngram_embedding.py` port) | Generalize `NGramEmbedding` from hardcoded `ROW_DIM=160` to `self.head_dim` (multiple of 16, <= 256) | Avoids pulling in 46 files of HYV4-Flash (`e1b3569c`). Logged in `UPSTREAM_PY_CHANGES.md`. Note: `convert.py` / `quantize_rdna.hip` conversion of 128-D PLE tables from source remains unsupported (conversion is untested on RDNA). |
+
+Fork follow-ups on the same branch: `2a070359` (`rocm_py/ngram_lock.py` reads `m.table.stores` for `-ngl`), `6edc02e5` (`tests/test_row_table_and_ngram_dim_.py`), and `5f33b747`..`6a530b12` (Codex review fixes: skip `sampled is None` in `Generator.iterate_gen` `prefetch_tokens`, handle `U == 0` in `TableEmbedding` for mixed multimodal batches, `RowTable` staging rollback and shard validation, `head_vocab_sizes > 0` / `dim > 0` / device checks in `ngram.cu`, pre-validation in `ngram_lock.py`, Linux-only import guard in tests).
+
+### `fix/rocm-fp32-routing` (based on `fix/turboderp-backports-v167`)
+
+| upstream | change | notes |
+|---|---|---|
+| `494edd29` | BlockSparseMLP: optional fp32 routing (`router_dtype = torch.float`, `routing_gemv_f32_kernel`, `routing_gemm_f32_kernel`, `routing_std_topk_kernel<S>`) | Dropped Ling 3.x `routing_ds3_group*` hunks; declared and bound `routing_gemv_f32`; ported to `rocm/routing_rdna.hip` (ADR-001). Test adapted as `tests/test_routing_std_f32_.py` (including Qwen4's `(2048, 256, 8)` shape). |
+| `a7126b7f` | BlockSparseMLP: extend `routing_std_logits` to fp32 scores + optional `bias`; project prefill logits (`bsz > 64`) with `ext.hgemm` when not in TP mode | `rocm/hgemm_rdna.hip` already supports fp32 output (`c.dtype() == at::kFloat`). Ported to `rocm/routing_rdna.hip`. Fork follow-up `3bd062eb` adds 2D rank, contiguity, and device validation in `routing_std_logits` and `routing_proj_f32` (Codex review). |
+
+### `fix/turboderp-backports-v170` (based on `fix/turboderp-backports-v167`)
+
+| upstream | change | notes |
+|---|---|---|
+| `3843db68` | Add `Qwen4ForConditionalGeneration`, `Qwen4ForCausalLM`, `Qwen4MoeForConditionalGeneration`, `Qwen4MoeForCausalLM` | Conflict in `qsa_triton.py`: kept the fork's per-token pool loop and took `PS_W` + `ps_ok` masks for non-power-of-two pass-through lanes (`partial_rotary_factor = 0.25`, `PASS = 192`). Omitted `GatedResidual.link_sites` (belongs to `366463dc`). |
+| `14f23418` | `examples/chat.py`: add `qwen4` template | Clean. |
+| `f7e6a55c` (from `dev`) | Fix literal control tokens in Qwen4 chat messages (#669) | Dropped Windows/CI build hunks; in `examples/chat.py`, used `prompt_format.thinktag()[0] is not None` (no `inject_thinktag()` method in this tree). Includes `tests/tokenizer/test_qwen4_chat_format.py`. |
+| `5980e873` | FLA: Triton 3.8.0 autotune cache-key updates (`K`, `V` in `chunk_h.py`, `gla_chunk.py`) | Dropped NVIDIA Blackwell `warp8_race` hunks in `chunk_o.py` and `utils.py` (depend on `60c01623`). |
+| `933d91dd` | Generator: handle generated page hash colliding with a pending prefill page | Follow-up `8343abed` (Codex review P1) removed `self.pipeline_flush()`, which belongs to upstream's pipelined prefill (`85c27f0a`, absent here), and added `tests/test_job_page_collision_.py`. |
+
+### Deferred (Phase 2 candidates, not needed after A/B)
+
+On Qwen4-35B-A3B (`-vision -cs 262144 -cq 6 -mcl 21 -mtp -ndt 2 -dds`) this fork already matches or
+beats official v1.7.0 (`64.2–67.0` vs `59.4–60.0 t/s` decode; `2060` vs `2094 t/s` prefill at ~250K
+tokens, needle found). The optional Phase 2 commits remain deferred: `63efe980` (QSA indexer fp32),
+`3e9ead26` `RWF_NOWAIT` n-gram gather, `d5e632bf` (fused PLE decode), and `234633e8` (union-grouped
+QSA sparse prefill). The remaining ~90 non-Qwen4 commits in `v1.6.7..v1.7.0` await a separate triage.
 
