@@ -41,7 +41,8 @@ class _FakePage:
 
 def test_hash_page_collides_with_pending_prefill_page():
     page_ids = torch.arange(PAGE_SIZE, dtype=torch.long).unsqueeze(0)
-    last_hash = b"\x01" * 16
+    prev_page = _FakePage(page_index=1, kv_position=PAGE_SIZE, phash=b"\x01" * 16)
+    last_hash = prev_page.phash
     target_hash = tensor_hash_checksum(page_ids, last_hash)
 
     gen_page = _FakePage(page_index=3, kv_position=PAGE_SIZE, phash=b"\x00" * 16)
@@ -52,7 +53,10 @@ def test_hash_page_collides_with_pending_prefill_page():
     rebuilt = []
 
     seq = SimpleNamespace(
-        allocated_pages=[gen_page],
+        allocated_pages=[prev_page, gen_page],
+        sequence_ids=SimpleNamespace(
+            torch_slice=lambda a, b: page_ids if (a, b) == (PAGE_SIZE, 2 * PAGE_SIZE) else None
+        ),
         build_block_index_tensor=lambda: rebuilt.append(True),
     )
 
@@ -67,7 +71,7 @@ def test_hash_page_collides_with_pending_prefill_page():
         draft_cache=draft_cache,
     )
 
-    job.hash_page(seq, 0, page_ids, last_hash)
+    job.hash_completed_page(seq, 1)
 
     assert main_cache.copies == [(3, 9, PAGE_SIZE)]
     assert draft_cache.copies == [(3, 9, PAGE_SIZE)]
@@ -77,5 +81,5 @@ def test_hash_page_collides_with_pending_prefill_page():
     assert pending_page.can_revert is False
     assert gen_page.refs == 0
     assert pending_page.refs == 2
-    assert seq.allocated_pages[0] is pending_page
+    assert seq.allocated_pages[1] is pending_page
     assert rebuilt == [True]
