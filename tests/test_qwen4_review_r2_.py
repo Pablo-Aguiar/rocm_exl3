@@ -3,6 +3,7 @@ RowTable rank and staging-set ownership on failure paths, ngram_lock rollback on
 routing_std_logits per-expert operand sizes, ngram_hash_cpu output buffers, and the dtype of an
 empty TableEmbedding decode."""
 
+import signal
 import sys
 from types import SimpleNamespace
 
@@ -100,6 +101,38 @@ def test_row_table_interrupt_before_pending_entry_retires_its_staging_set():
         pin.held = False
 
 
+def test_defer_sigint_raises_after_the_block():
+    from exllamav3.util.sigint import defer_sigint
+    steps = []
+    with pytest.raises(KeyboardInterrupt):
+        with defer_sigint():
+            signal.raise_signal(signal.SIGINT)
+            steps.append("after signal")
+    assert steps == ["after signal"]
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
+def test_row_table_sigint_while_acquiring_leaves_no_orphan_set():
+    rt = _ram_table()
+    real_acquire = rt._acquire_pin
+
+    def acquire_then_sigint(n):
+        pin = real_acquire(n)
+        signal.raise_signal(signal.SIGINT)      # right after the set is marked held
+        return pin
+
+    rt._acquire_pin = acquire_then_sigint
+    for k in range(2):
+        with pytest.raises(KeyboardInterrupt):
+            rt.prefetch(torch.tensor([1 + k, 2 + k], dtype=torch.int64), 2, _resolve_in_order)
+    # Every held set belongs to a queued entry, so the pool can always make progress
+    assert all(any(e["pin"] is p for e in rt._pending) for p in rt._pins if p.held)
+    rt._acquire_pin = real_acquire
+    for _ in range(3):      # used to end in IndexError with every set held and nothing pending
+        real_acquire(2).held = False
+    rt.drain_prefetch()
+
+
 def test_row_table_failed_event_record_retires_its_staging_set(monkeypatch):
     rt = _ram_table()
 
@@ -135,7 +168,8 @@ def test_row_table_failed_decode_records_upload_event(synced):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="mlock is Linux-only")
-@pytest.mark.parametrize("fail_at", ["mlock_interrupted", "mlock_enomem", "after_lock_tensors", "final_vmlck"])
+@pytest.mark.parametrize("fail_at", ["mlock_interrupted", "mlock_enomem", "sigint_after_mlock", "after_lock_tensors",
+                                     "final_vmlck"])
 def test_ngram_lock_rolls_back_exactly_what_it_locked(monkeypatch, fail_at):
     from exllamav3.rocm_py import ngram_lock
 
@@ -153,6 +187,8 @@ def test_ngram_lock_rolls_back_exactly_what_it_locked(monkeypatch, fail_at):
             # the syscall failed: this range is not ours to unlock (part of it may be another lock's)
             raise OSError(12, "Cannot allocate memory")
         locked.append((addr, size))
+        if calls["mlock"] == 2 and fail_at == "sigint_after_mlock":
+            signal.raise_signal(signal.SIGINT)     # the lock is held: it must reach the rollback
 
     def fake_vm(pid="self"):
         calls["vm"] += 1

@@ -32,6 +32,8 @@ import os
 import resource
 import struct
 
+from ..util.sigint import defer_sigint
+
 CAP_IPC_LOCK = 14
 
 
@@ -249,8 +251,11 @@ def lock_tensors(tensors, max_bytes: int | None = None, done: list | None = None
                 left -= size
             if size <= 0:
                 continue
-            _mlock(t.data_ptr(), size)
-            done.append((t.data_ptr(), size))
+            # A Ctrl+C between a successful mlock and its record would leave a lock the rollback
+            # never sees: defer it past the pair
+            with defer_sigint():
+                _mlock(t.data_ptr(), size)
+                done.append((t.data_ptr(), size))
     except BaseException:
         for a, s in done[start:]:
             _munlock(a, s)

@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import torch
 from ..loader.safetensors import DiskTensorHandle
 from ..ext import exllamav3_ext as ext
+from ..util.sigint import defer_sigint
 
 """
 Row-addressable table behind an embedding module (token embeddings, hashed n-gram embeddings),
@@ -325,21 +326,23 @@ class RowTable:
         if self.on_disk:
             for h in self.stores:
                 h._ensure_open()    # lazy open isn't thread-safe; do it here, not on the worker
-        pin = self._acquire_pin(n)
-        entry = {"ids": ids, "pin": pin, "future": None}
-        try:
-            if self._executor is None:
-                self._executor = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "row_prefetch")
-            entry["future"] = self._executor.submit(self._stage, ids, pin, resolve)
-            self._pending.append(entry)
-        except BaseException:
-            # Interrupted anywhere between acquiring the set and queueing its entry (submit()
-            # included, which may already have queued the stage): unless the entry made it into
-            # _pending, whose owners release the set, its worker may write it with nobody to
-            # wait on it, so never hand it out again (the pool grows a fresh one when needed)
-            if not any(e is entry for e in self._pending):
-                self._pins = [p for p in self._pins if p is not pin]
-            raise
+        # Acquiring the set, queueing its stage and recording the entry are one step: a Ctrl+C
+        # in between is deferred past it (else a held set could end up owned by nobody)
+        with defer_sigint():
+            pin = self._acquire_pin(n)
+            entry = {"ids": ids, "pin": pin, "future": None}
+            try:
+                if self._executor is None:
+                    self._executor = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "row_prefetch")
+                entry["future"] = self._executor.submit(self._stage, ids, pin, resolve)
+                self._pending.append(entry)
+            except BaseException:
+                # A failed submit() may still have queued the stage: unless the entry made it into
+                # _pending, whose owners release the set, its worker may write it with nobody to
+                # wait on it, so never hand it out again (the pool grows a fresh one when needed)
+                if not any(e is entry for e in self._pending):
+                    self._pins = [p for p in self._pins if p is not pin]
+                raise
 
     def lookup(
         self,
