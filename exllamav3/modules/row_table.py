@@ -235,27 +235,39 @@ class RowTable:
         # staging set, so wait it out (a cold gather, at most) unless it hasn't started
         f = entry["future"]
         if not f.cancel():
-            f.exception()       # an error of its own belongs to no lookup
-        self._forget(entry)
+            f.exception()       # an error of its own belongs to no lookup (may wait on the worker)
+        # the entry owns the set until both lines ran: no Ctrl+C in between
+        with defer_sigint():
+            self._forget(entry)
+            entry["pin"].held = False
         self.prefetch_stats["retired"] += 1
-        entry["pin"].held = False
 
-    def _acquire_pin(self, n: int) -> _PinSet:
-        """A staging set not held by a queued prefetch, grown to n rows."""
+    def _make_room(self):
+        """Make sure a staging set is free (or can be created), retiring a queued prefetch if
+        every set is held. This may wait on the prefetch worker; the set stays owned by its
+        pending entry while it does."""
+        if any(not p.held for p in self._pins) or len(self._pins) < MAX_PIN_SETS:
+            return
+        # every set is held by a queued prefetch: retire one, preferably one whose staging
+        # already finished (a stale guess), else the oldest
+        done = [e for e in self._pending if e["future"].done()]
+        self._retire(done[0] if done else self._pending[0])
+
+    def _take_pin(self, n: int) -> _PinSet:
+        """A free staging set grown to n rows, marked held (call _make_room first; never waits)."""
         free = [p for p in self._pins if not p.held]
-        if not free and len(self._pins) < MAX_PIN_SETS:
+        if not free:
             free = [_PinSet()]
             self._pins += free
-        if not free:
-            # every set is held by a queued prefetch: retire one, preferably one whose staging
-            # already finished (a stale guess), else the oldest
-            done = [e for e in self._pending if e["future"].done()]
-            self._retire(done[0] if done else self._pending[0])
-            free = [p for p in self._pins if not p.held]
         pin = free[0]
         pin.grow(n, self.row_words, self.row_dtype)
         pin.held = True
         return pin
+
+    def _acquire_pin(self, n: int) -> _PinSet:
+        """A staging set not held by a queued prefetch, grown to n rows."""
+        self._make_room()
+        return self._take_pin(n)
 
     @torch.inference_mode()
     def _stage(self, ids: torch.Tensor, pin: _PinSet, resolve) -> tuple:
@@ -326,10 +338,12 @@ class RowTable:
         if self.on_disk:
             for h in self.stores:
                 h._ensure_open()    # lazy open isn't thread-safe; do it here, not on the worker
-        # Acquiring the set, queueing its stage and recording the entry are one step: a Ctrl+C
-        # in between is deferred past it (else a held set could end up owned by nobody)
+        # Any wait for a free set happens first, with Ctrl+C live. Taking the set, queueing its
+        # stage and recording the entry are then one short step: a Ctrl+C in between is deferred
+        # past it (else a held set could end up owned by nobody)
+        self._make_room()
         with defer_sigint():
-            pin = self._acquire_pin(n)
+            pin = self._take_pin(n)
             entry = {"ids": ids, "pin": pin, "future": None}
             try:
                 if self._executor is None:

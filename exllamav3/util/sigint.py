@@ -18,18 +18,27 @@ from contextlib import contextmanager
 
 @contextmanager
 def defer_sigint():
+    """Keep the block short and non-blocking: a Ctrl+C waits for it to finish."""
     if threading.current_thread() is not threading.main_thread():
         yield
         return
+    previous = signal.getsignal(signal.SIGINT)
+    if previous is None:
+        # A handler installed from C (embedding): Python could not restore it, so leave it be
+        yield
+        return
     pending = []
-    previous = signal.signal(signal.SIGINT, lambda signum, frame: pending.append(frame))
+    signal.signal(signal.SIGINT, lambda signum, frame: pending.append(frame))
     try:
         yield
     finally:
         signal.signal(signal.SIGINT, previous)
         if pending:
-            if callable(previous):
-                previous(signal.SIGINT, pending[0])
-            elif previous == signal.SIG_DFL:
-                raise KeyboardInterrupt
-            # SIG_IGN: the signal is dropped, as it would have been without the block
+            if previous == signal.SIG_DFL:
+                # The default disposition terminates the process: deliver the signal again
+                signal.raise_signal(signal.SIGINT)
+            elif callable(previous):
+                # Every Ctrl+C the block held back, in order (a handler may count them)
+                for frame in pending:
+                    previous(signal.SIGINT, frame)
+            # SIG_IGN: dropped, as it would have been without the block

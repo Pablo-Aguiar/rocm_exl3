@@ -65,8 +65,8 @@ def test_row_table_interrupted_submit_retires_its_staging_set():
 
     rt._executor = _Interrupted()
     acquired = []
-    real_acquire = rt._acquire_pin
-    rt._acquire_pin = lambda n: acquired.append(real_acquire(n)) or acquired[-1]
+    real_acquire = rt._take_pin
+    rt._take_pin = lambda n: acquired.append(real_acquire(n)) or acquired[-1]
     ids = torch.tensor([1, 2, 3], dtype=torch.int64)
     with pytest.raises(KeyboardInterrupt):
         rt.prefetch(ids, 3, _resolve_in_order)
@@ -88,8 +88,8 @@ def test_row_table_interrupt_before_pending_entry_retires_its_staging_set():
 
     rt._pending = _InterruptOnce()
     acquired = []
-    real_acquire = rt._acquire_pin
-    rt._acquire_pin = lambda n: acquired.append(real_acquire(n)) or acquired[-1]
+    real_acquire = rt._take_pin
+    rt._take_pin = lambda n: acquired.append(real_acquire(n)) or acquired[-1]
     with pytest.raises(KeyboardInterrupt):
         rt.prefetch(torch.tensor([1, 2], dtype=torch.int64), 2, _resolve_in_order)
     rt._executor.shutdown(wait=True)
@@ -114,23 +114,74 @@ def test_defer_sigint_raises_after_the_block():
 
 def test_row_table_sigint_while_acquiring_leaves_no_orphan_set():
     rt = _ram_table()
-    real_acquire = rt._acquire_pin
+    real_acquire = rt._take_pin
 
     def acquire_then_sigint(n):
         pin = real_acquire(n)
         signal.raise_signal(signal.SIGINT)      # right after the set is marked held
         return pin
 
-    rt._acquire_pin = acquire_then_sigint
+    rt._take_pin = acquire_then_sigint
     for k in range(2):
         with pytest.raises(KeyboardInterrupt):
             rt.prefetch(torch.tensor([1 + k, 2 + k], dtype=torch.int64), 2, _resolve_in_order)
     # Every held set belongs to a queued entry, so the pool can always make progress
     assert all(any(e["pin"] is p for e in rt._pending) for p in rt._pins if p.held)
-    rt._acquire_pin = real_acquire
+    rt._take_pin = real_acquire
     for _ in range(3):      # used to end in IndexError with every set held and nothing pending
         real_acquire(2).held = False
     rt.drain_prefetch()
+
+
+def test_defer_sigint_replays_every_signal_to_a_custom_handler():
+    from exllamav3.util.sigint import defer_sigint
+    seen = []
+    old = signal.signal(signal.SIGINT, lambda s, f: seen.append(s))
+    try:
+        with defer_sigint():
+            signal.raise_signal(signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)
+            assert seen == []
+        assert seen == [signal.SIGINT, signal.SIGINT]
+    finally:
+        signal.signal(signal.SIGINT, old)
+
+
+def test_defer_sigint_leaves_a_native_handler_alone(monkeypatch):
+    from exllamav3.util import sigint
+    monkeypatch.setattr(sigint.signal, "getsignal", lambda s: None)
+    swapped = []
+    monkeypatch.setattr(sigint.signal, "signal", lambda *a: swapped.append(a))
+    with sigint.defer_sigint():
+        pass
+    assert swapped == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal disposition")
+def test_defer_sigint_keeps_default_disposition_terminating():
+    import subprocess
+    code = ("import signal; from exllamav3.util.sigint import defer_sigint\n"
+            "signal.signal(signal.SIGINT, signal.SIG_DFL)\n"
+            "try:\n"
+            "    with defer_sigint(): signal.raise_signal(signal.SIGINT)\n"
+            "except KeyboardInterrupt: pass\n")
+    r = subprocess.run([sys.executable, "-c", code], cwd=__file__.rsplit("/tests/", 1)[0])
+    assert r.returncode == -signal.SIGINT
+
+
+def test_row_table_ctrl_c_while_waiting_for_a_set_is_not_deferred():
+    rt = _ram_table()
+    real_make_room = rt._make_room
+
+    def make_room_then_sigint():
+        real_make_room()
+        signal.raise_signal(signal.SIGINT)      # stands in for a Ctrl+C during a slow retire
+        raise AssertionError("the Ctrl+C should have been delivered at once")
+
+    rt._make_room = make_room_then_sigint
+    with pytest.raises(KeyboardInterrupt):
+        rt.prefetch(torch.tensor([1, 2], dtype=torch.int64), 2, _resolve_in_order)
+    assert rt._pending == [] and not any(p.held for p in rt._pins)
 
 
 def test_row_table_failed_event_record_retires_its_staging_set(monkeypatch):
