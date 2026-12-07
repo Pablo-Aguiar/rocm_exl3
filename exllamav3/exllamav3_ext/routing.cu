@@ -1461,6 +1461,12 @@ void routing_std_logits
     TORCH_CHECK(num_experts > 0 && num_experts <= MAX_NUM_EXPERTS, "Invalid number of experts");
     TORCH_CHECK(K > 0 && K <= MAX_K, "Invalid experts per token");
     TORCH_CHECK(K <= num_experts, "K cannot exceed number of experts");
+    // The kernels index the scale and the bias by expert: exactly one value each, not just a
+    // matching first dimension (a contiguous (E, 2) tensor would be read at the wrong offsets)
+    TORCH_CHECK(!per_expert_scale.has_value() || per_expert_scale->numel() == num_experts,
+                "routing_std_logits: per_expert_scale must hold exactly num_experts values");
+    TORCH_CHECK(!bias.has_value() || bias->numel() == num_experts,
+                "routing_std_logits: bias must hold exactly num_experts values");
 
     int num_warps = CEIL_DIVIDE(num_experts, 32);
     int num_threads = num_warps * 32;

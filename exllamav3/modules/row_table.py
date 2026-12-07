@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import torch
 from ..loader.safetensors import DiskTensorHandle
 from ..ext import exllamav3_ext as ext
+from ..util.sigint import defer_sigint
 
 """
 Row-addressable table behind an embedding module (token embeddings, hashed n-gram embeddings),
@@ -86,6 +87,8 @@ class RowTable:
         # all shards but the last must hold the same row count (row -> shard routing is a plain
         # division); the last may be short
         shapes = [list(s.shape) for s in stores]
+        assert all(len(s) == 2 for s in shapes), \
+            f"shards of {self.key} must be 2D (rows, words), got {shapes}"
         assert all(s[0] == shapes[0][0] for s in shapes[:-1]) and shapes[-1][0] <= shapes[0][0], \
             f"shards of {self.key} must have equal row counts (last may be short)"
         assert all(s[1:] == shapes[0][1:] for s in shapes), \
@@ -103,6 +106,8 @@ class RowTable:
         keys = self.keys
         handles = [stc.get_tensor_handle(k, optional = True) for k in keys] if stream_from_disk else [None]
         if all(h is not None for h in handles):
+            assert all(len(h.shape) == 2 for h in handles), \
+                f"shards of {self.key} must be 2D (rows, words), got {[h.shape for h in handles]}"
             # Shards that sit back-to-back in one file (the layout convert_ngram.py writes)
             # collapse into a single handle spanning the whole table: _gather_rows issues one
             # synchronous gather call per handle segment
@@ -137,6 +142,7 @@ class RowTable:
             r0 = 0
             for k in keys:
                 t = stc.get_tensor(k, "cpu", allow_bf16 = allow_bf16, no_defer = True)
+                assert t.dim() == 2, f"shard {k} must be 2D (rows, words), got {tuple(t.shape)}"
                 if slab is None:
                     rows = sum(stc.get_tensor_meta(k_)[k_]["shape"][0] for k_ in keys)
                     from ..util.memory import check_host_memory
@@ -229,27 +235,39 @@ class RowTable:
         # staging set, so wait it out (a cold gather, at most) unless it hasn't started
         f = entry["future"]
         if not f.cancel():
-            f.exception()       # an error of its own belongs to no lookup
-        self._forget(entry)
+            f.exception()       # an error of its own belongs to no lookup (may wait on the worker)
+        # the entry owns the set until both lines ran: no Ctrl+C in between
+        with defer_sigint():
+            self._forget(entry)
+            entry["pin"].held = False
         self.prefetch_stats["retired"] += 1
-        entry["pin"].held = False
 
-    def _acquire_pin(self, n: int) -> _PinSet:
-        """A staging set not held by a queued prefetch, grown to n rows."""
+    def _make_room(self):
+        """Make sure a staging set is free (or can be created), retiring a queued prefetch if
+        every set is held. This may wait on the prefetch worker; the set stays owned by its
+        pending entry while it does."""
+        if any(not p.held for p in self._pins) or len(self._pins) < MAX_PIN_SETS:
+            return
+        # every set is held by a queued prefetch: retire one, preferably one whose staging
+        # already finished (a stale guess), else the oldest
+        done = [e for e in self._pending if e["future"].done()]
+        self._retire(done[0] if done else self._pending[0])
+
+    def _take_pin(self, n: int) -> _PinSet:
+        """A free staging set grown to n rows, marked held (call _make_room first; never waits)."""
         free = [p for p in self._pins if not p.held]
-        if not free and len(self._pins) < MAX_PIN_SETS:
+        if not free:
             free = [_PinSet()]
             self._pins += free
-        if not free:
-            # every set is held by a queued prefetch: retire one, preferably one whose staging
-            # already finished (a stale guess), else the oldest
-            done = [e for e in self._pending if e["future"].done()]
-            self._retire(done[0] if done else self._pending[0])
-            free = [p for p in self._pins if not p.held]
         pin = free[0]
         pin.grow(n, self.row_words, self.row_dtype)
         pin.held = True
         return pin
+
+    def _acquire_pin(self, n: int) -> _PinSet:
+        """A staging set not held by a queued prefetch, grown to n rows."""
+        self._make_room()
+        return self._take_pin(n)
 
     @torch.inference_mode()
     def _stage(self, ids: torch.Tensor, pin: _PinSet, resolve) -> tuple:
@@ -320,19 +338,25 @@ class RowTable:
         if self.on_disk:
             for h in self.stores:
                 h._ensure_open()    # lazy open isn't thread-safe; do it here, not on the worker
-        pin = self._acquire_pin(n)
-        try:
-            if self._executor is None:
-                self._executor = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "row_prefetch")
-            fut = self._executor.submit(self._stage, ids, pin, resolve)
-        except BaseException:
-            pin.held = False
-            raise
-        self._pending.append({
-            "ids": ids,
-            "pin": pin,
-            "future": fut,
-        })
+        # Any wait for a free set happens first, with Ctrl+C live. Taking the set, queueing its
+        # stage and recording the entry are then one short step: a Ctrl+C in between is deferred
+        # past it (else a held set could end up owned by nobody)
+        self._make_room()
+        with defer_sigint():
+            pin = self._take_pin(n)
+            entry = {"ids": ids, "pin": pin, "future": None}
+            try:
+                if self._executor is None:
+                    self._executor = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "row_prefetch")
+                entry["future"] = self._executor.submit(self._stage, ids, pin, resolve)
+                self._pending.append(entry)
+            except BaseException:
+                # A failed submit() may still have queued the stage: unless the entry made it into
+                # _pending, whose owners release the set, its worker may write it with nobody to
+                # wait on it, so never hand it out again (the pool grows a fresh one when needed)
+                if not any(e is entry for e in self._pending):
+                    self._pins = [p for p in self._pins if p is not pin]
+                raise
 
     def lookup(
         self,
@@ -378,12 +402,18 @@ class RowTable:
         except BaseException:
             # a failed gather, upload or decode must not keep its staging set; an interrupted wait
             # leaves the set with its prefetch, whose worker may still be writing it
-            if uploaded and not synced:
-                if pin.event is None:
-                    pin.event = torch.cuda.Event()
-                pin.event.record(torch.cuda.current_stream(device))
+            unguarded = False
+            if uploaded:
+                try:
+                    if pin.event is None:
+                        pin.event = torch.cuda.Event()
+                    pin.event.record(torch.cuda.current_stream(device))
+                except BaseException:
+                    unguarded = True    # an upload may be in flight with no event to wait on
             if entry is not None and not entry["future"].done():
                 self._pending.append(entry)
+            elif unguarded:
+                self._pins = [p for p in self._pins if p is not pin]
             else:
                 pin.held = False
             raise

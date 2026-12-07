@@ -45,10 +45,11 @@ class TableEmbedding:
         return uids, False
 
     def decode(self, rows: torch.Tensor, pin, U: int) -> torch.Tensor:
+        if self.signs is None:
+            # unquantized rows: same dtype with or without rows (an empty batch slot included)
+            return rows if rows.dtype == torch.bfloat16 else rows.half()
         if U == 0:
             return torch.empty((0, self.hidden_size), dtype = torch.half, device = rows.device)
-        if self.signs is None:
-            return rows if rows.dtype == torch.bfloat16 else rows.half()
         rings = rows.view(U * self.groups, -1)
         if rows.is_cuda:
             out = torch.empty((U * self.groups, GROUP_DIM), dtype = torch.half, device = rows.device)
