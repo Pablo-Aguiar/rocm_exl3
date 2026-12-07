@@ -399,7 +399,7 @@ def test_batched_sampling_failure_does_not_crash_prefetch_tokens():
     gen.active_jobs = [j_fail, j_ok]
     gen.pending_jobs = []
     gen.sample_pinned = None
-    gen._staging_bufs = {}
+    gen.staging_buffers = {}
     gen.num_draft_tokens = 0
     gen.enable_ngram_draft = False
     gen.dynamic_draft_size = False
