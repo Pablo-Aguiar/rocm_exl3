@@ -5,7 +5,7 @@ from ..model.config import Config
 from ..ext import exllamav3_ext as ext
 from . import Module
 from .row_table import RowTable, PREFETCH_MIN_TOKENS
-from .quant.exl3_lib.ngram_codec import ROW_DIM, mul1_codebook, dequant_rows, words_per_row
+from .quant.exl3_lib.ngram_codec import mul1_codebook, dequant_rows, words_per_row
 
 """
 Hashed n-gram embedding table (Qwen3.8-Flash-Next ple_embedding and kin): maps each token position
@@ -62,7 +62,10 @@ class NGramEmbedding(Module):
         self.num_heads = (ngram_size - 1) * heads_per_ngram
         self.ple_embed_dim = ple_embed_dim
         self.head_dim = ple_embed_dim // self.num_heads
-        assert self.head_dim == ROW_DIM, f"expected {ROW_DIM}-D embedding rows, got {self.head_dim}"
+        assert self.head_dim * self.num_heads == ple_embed_dim, \
+            f"ple_embed_dim ({ple_embed_dim}) not divisible by num_heads ({self.num_heads})"
+        assert 0 < self.head_dim <= 256 and self.head_dim % 16 == 0, \
+            f"unsupported n-gram head_dim {self.head_dim} (expected multiple of 16, <= 256)"
         self.eos_token_id = eos_token_id
         # None: defer to config.infer_params.ngram_stream_from_disk at load time (the load-time
         # option; also EXL3_NGRAM_STREAM). An explicit bool here overrides it
@@ -116,8 +119,8 @@ class NGramEmbedding(Module):
         # The dequant kernel indexes the bias by the per-row head id, which is bounded by the head
         # count the config implies; the tensor's own row count has to match or a malformed
         # checkpoint reads past it (issue #525)
-        assert self.head_bias is None or self.head_bias.shape[0] == self.num_heads, \
-            f"{self.key}: head_bias holds {self.head_bias.shape[0]} rows for {self.num_heads} heads"
+        assert self.head_bias is None or (self.head_bias.shape[0] == self.num_heads and self.head_bias.shape[1] == self.head_dim), \
+            f"{self.key}: head_bias holds {tuple(self.head_bias.shape)} for ({self.num_heads}, {self.head_dim})"
         # These were buffered reads of the table file. On Windows a buffered file object (even a
         # closed one, for a few seconds) throttles the unbuffered row gathers on the same file, so
         # release the loader's handle now rather than at the end of the load
@@ -162,8 +165,8 @@ class NGramEmbedding(Module):
     def _set_table(self, table: RowTable, quantized: bool):
         self.table = table
         self.num_rows = table.num_rows
-        self.K = (table.row_words - 1) * 16 // ROW_DIM if quantized else None
-        assert table.row_words == (words_per_row(self.K) if quantized else ROW_DIM)
+        self.K = (table.row_words - 1) * 16 // self.head_dim if quantized else None
+        assert table.row_words == (words_per_row(self.K, self.head_dim) if quantized else self.head_dim)
 
     @override
     def unload(self):
@@ -186,7 +189,7 @@ class NGramEmbedding(Module):
 
     @override
     def weights_numel(self):
-        return self.num_rows * ROW_DIM
+        return self.num_rows * self.head_dim
 
     def tp_export(self, plan, producer):
         """
@@ -231,7 +234,7 @@ class NGramEmbedding(Module):
         return module
 
     def fetch_rows(self, uids: torch.Tensor, out_dtype: torch.dtype = torch.half) -> torch.Tensor:
-        """Unique row indices (any device) -> decoded (N, 160) rows on the module's device.
+        """Unique row indices (any device) -> decoded (N, head_dim) rows on the module's device.
         Reference form of the row pipeline (torch codec); forward() runs the fast path."""
         raw = self.table.fetch(uids.to("cpu", torch.int64)).to(self.device)
         if self.K:
@@ -289,7 +292,7 @@ class NGramEmbedding(Module):
         uids, inverse = torch.unique(flat, return_inverse = True)
         rows = self.fetch_rows(uids, out_dtype or self.out_dtype or torch.half)
         out = rows[inverse.to(self.device)]
-        return out.view(bsz, seq_len, H * ROW_DIM)
+        return out.view(bsz, seq_len, H * self.head_dim)
 
     def forward_reference(self, x: torch.Tensor, params: dict,
                           out_dtype: torch.dtype | None = None) -> torch.Tensor:
@@ -318,7 +321,7 @@ class NGramEmbedding(Module):
         if not self.K:
             return packed.float()
         heads = pin.heads[:U].to(packed.device, non_blocking = True)
-        rows = torch.empty((U, ROW_DIM), dtype = torch.half, device = packed.device)
+        rows = torch.empty((U, self.head_dim), dtype = torch.half, device = packed.device)
         ext.ngram_dequant(packed, self.K, heads, self.head_bias, rows, False)
         return rows
 
@@ -349,4 +352,4 @@ class NGramEmbedding(Module):
         bsz = ids.shape[0]
         H = self.num_heads
         out = self.table.lookup(ids, bsz * out_len * H, self._resolve, self._decode, self.device)
-        return out.view(bsz, out_len, H * ROW_DIM).to(out_dtype or self.out_dtype or torch.half)
+        return out.view(bsz, out_len, H * self.head_dim).to(out_dtype or self.out_dtype or torch.half)
