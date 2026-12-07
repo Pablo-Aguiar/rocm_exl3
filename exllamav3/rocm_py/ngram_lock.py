@@ -232,7 +232,7 @@ def ngram_modules(model) -> list:
 def lock_tensors(tensors, max_bytes: int | None = None) -> list[tuple[int, int]]:
     """mlock the address range of each CPU tensor (or the first max_bytes in total: a test
     hook for boxes whose limit cannot cover a whole table). Returns the (addr, size) ranges
-    locked; on failure unlocks them and raises OSError."""
+    locked; on any failure (OSError, or an interrupt mid-way) unlocks them and re-raises."""
     done = []
     left = max_bytes
     try:
@@ -244,9 +244,11 @@ def lock_tensors(tensors, max_bytes: int | None = None) -> list[tuple[int, int]]
                 left -= size
             if size <= 0:
                 continue
-            _mlock(t.data_ptr(), size)
+            # recorded first: an interrupt right after the mlock must still unlock this range
+            # (munlock of a range that never got locked is harmless)
             done.append((t.data_ptr(), size))
-    except OSError:
+            _mlock(t.data_ptr(), size)
+    except BaseException:
         for a, s in done:
             _munlock(a, s)
         raise
@@ -276,25 +278,26 @@ def lock_model(model, max_bytes: int | None = None) -> dict:
     before = vm_locked()
     locked = []
     total = 0
-    for m, tables in mod_tables:
-        try:
-            r = lock_tensors(tables, None if max_bytes is None else max_bytes - total)
-        except OSError as e:
-            for a, s in locked:
-                _munlock(a, s)
-            soft, hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)
-            need = sum(t.numel() * t.element_size() for t in tables)
-            raise NGramLockError(
-                f"-ngl: mlock of {m.key} ({_gib(need)}) failed: {e}. RLIMIT_MEMLOCK soft "
-                f"{'unlimited' if soft == resource.RLIM_INFINITY else _gib(soft)}.\n"
-                + _how_to_raise(need)) from e
-        except BaseException:
-            for a, s in locked:
-                _munlock(a, s)
-            raise
-        locked += r
-        total += sum(s for _, s in r)
-    after = vm_locked()
+    try:
+        for m, tables in mod_tables:
+            try:
+                r = lock_tensors(tables, None if max_bytes is None else max_bytes - total)
+            except OSError as e:
+                soft, hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)
+                need = sum(t.numel() * t.element_size() for t in tables)
+                raise NGramLockError(
+                    f"-ngl: mlock of {m.key} ({_gib(need)}) failed: {e}. RLIMIT_MEMLOCK soft "
+                    f"{'unlimited' if soft == resource.RLIM_INFINITY else _gib(soft)}.\n"
+                    + _how_to_raise(need)) from e
+            locked += r
+            total += sum(s for _, s in r)
+        after = vm_locked()
+    except BaseException:
+        # lock_tensors unlocked its own partial ranges; release the earlier modules' as well,
+        # whatever failed (a later module, an interrupt, or the final VmLck read)
+        for a, s in locked:
+            _munlock(a, s)
+        raise
     return {
         "tables": [m.key for m in mods],
         "bytes_locked": total,

@@ -86,6 +86,8 @@ class RowTable:
         # all shards but the last must hold the same row count (row -> shard routing is a plain
         # division); the last may be short
         shapes = [list(s.shape) for s in stores]
+        assert all(len(s) == 2 for s in shapes), \
+            f"shards of {self.key} must be 2D (rows, words), got {shapes}"
         assert all(s[0] == shapes[0][0] for s in shapes[:-1]) and shapes[-1][0] <= shapes[0][0], \
             f"shards of {self.key} must have equal row counts (last may be short)"
         assert all(s[1:] == shapes[0][1:] for s in shapes), \
@@ -103,6 +105,8 @@ class RowTable:
         keys = self.keys
         handles = [stc.get_tensor_handle(k, optional = True) for k in keys] if stream_from_disk else [None]
         if all(h is not None for h in handles):
+            assert all(len(h.shape) == 2 for h in handles), \
+                f"shards of {self.key} must be 2D (rows, words), got {[h.shape for h in handles]}"
             # Shards that sit back-to-back in one file (the layout convert_ngram.py writes)
             # collapse into a single handle spanning the whole table: _gather_rows issues one
             # synchronous gather call per handle segment
@@ -137,6 +141,7 @@ class RowTable:
             r0 = 0
             for k in keys:
                 t = stc.get_tensor(k, "cpu", allow_bf16 = allow_bf16, no_defer = True)
+                assert t.dim() == 2, f"shard {k} must be 2D (rows, words), got {tuple(t.shape)}"
                 if slab is None:
                     rows = sum(stc.get_tensor_meta(k_)[k_]["shape"][0] for k_ in keys)
                     from ..util.memory import check_host_memory
@@ -326,7 +331,9 @@ class RowTable:
                 self._executor = ThreadPoolExecutor(max_workers = 1, thread_name_prefix = "row_prefetch")
             fut = self._executor.submit(self._stage, ids, pin, resolve)
         except BaseException:
-            pin.held = False
+            # submit() can be interrupted after queueing the stage, whose worker may then write
+            # this set: never hand it out again (the pool grows a fresh one when needed)
+            self._pins = [p for p in self._pins if p is not pin]
             raise
         self._pending.append({
             "ids": ids,
@@ -378,7 +385,7 @@ class RowTable:
         except BaseException:
             # a failed gather, upload or decode must not keep its staging set; an interrupted wait
             # leaves the set with its prefetch, whose worker may still be writing it
-            if uploaded and not synced:
+            if uploaded:
                 if pin.event is None:
                     pin.event = torch.cuda.Event()
                 pin.event.record(torch.cuda.current_stream(device))
