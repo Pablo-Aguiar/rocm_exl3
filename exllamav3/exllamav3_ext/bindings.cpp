@@ -124,10 +124,13 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def("gr_mix_tiled", &gr_mix_tiled, "gr_mix_tiled");
     m.def("gr_mix_tiled_slices", &gr_mix_tiled_slices, "gr_mix_tiled_slices");
     m.def("routing_std", &routing_std, "routing_std");
+    m.def("routing_gemv_f32", &routing_gemv_f32, "routing_gemv_f32");
     m.def("routing_gemm_det", &routing_gemm_det, "routing_gemm_det");
     m.def("det_quant_weight", &det_quant_weight, "det_quant_weight");
     m.def("det_math_test", &det_math_test, "det_math_test");
-    m.def("routing_std_logits", &routing_std_logits, "routing_std_logits");
+    m.def("routing_std_logits", &routing_std_logits, "routing_std_logits",
+          py::arg("scores"), py::arg("topk_indices"), py::arg("topk_weights"),
+          py::arg("per_expert_scale"), py::arg("use_topk"), py::arg("bias") = c10::nullopt);
 
     m.def("had_paley", &had_paley, "had_paley");
     m.def("had_paley2", &had_paley2, "had_paley2");

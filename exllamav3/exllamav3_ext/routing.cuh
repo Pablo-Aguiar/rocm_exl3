@@ -86,6 +86,13 @@ void routing_sel_norm
     const c10::optional<at::Tensor>& gate_sb
 );
 
+void routing_gemv_f32
+(
+    const at::Tensor& hidden,
+    const at::Tensor& gate_t,
+    at::Tensor scores
+);
+
 void routing_std
 (
     const at::Tensor& hidden,
@@ -107,5 +114,6 @@ void routing_std_logits
     at::Tensor topk_indices,
     at::Tensor topk_weights,
     const c10::optional<at::Tensor>& per_expert_scale,
-    const bool use_topk
+    const bool use_topk,
+    const c10::optional<at::Tensor>& bias = c10::nullopt
 );
