@@ -78,6 +78,11 @@ not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/
 - v1.6.7 and `dev`: long-prompt tokenizer cuts (#599, #601), QSA selection weights released on
   unload; the MGEMM slot bound. Three kernel candidates wait for a model to validate them on.
   [L-039], [L-040]
+- Qwen4-35B-A3B set (`a4ef8836`..v1.7.0 + `f7e6a55c`): `RowTable`, trellis+Hadamard quantized
+  `embed_tokens`, 128-D n-gram embedding tables (`ngram_lock` updated for `-ngl`), fp32 MoE
+  routing (`routing_rdna.hip` + `hgemm` fp32 prefill), Qwen4/Qwen4-MoE/VL architectures, QSA
+  non-power-of-two partial RoPE pooling, Qwen4 chat template (#669), FLA Triton 3.8 autotune keys,
+  and pending-prefill page collision fix. [L-043]
 
 ## Server and WebUI (`rocm_tools/`)
 
@@ -173,6 +178,7 @@ not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/
 [L-040]: ../changes/local.md
 [L-041]: ../changes/local.md
 [L-042]: ../changes/local.md
+[L-043]: ../changes/local.md
 [R-015]: ../changes/reviews.md
 [R-001]: ../changes/reviews.md
 [R-002]: ../changes/reviews.md
