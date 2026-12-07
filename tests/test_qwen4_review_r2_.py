@@ -14,7 +14,7 @@ from safetensors.torch import save_file
 from exllamav3.ext import exllamav3_ext as ext
 from exllamav3.loader.safetensors import SafetensorsCollection
 from exllamav3.modules.embedding import TableEmbedding
-from exllamav3.modules.row_table import RowTable
+from exllamav3.modules.row_table import MAX_PIN_SETS, RowTable
 
 DEV = torch.device("cuda:0")
 
@@ -129,7 +129,8 @@ def test_row_table_sigint_while_acquiring_leaves_no_orphan_set():
     assert all(any(e["pin"] is p for e in rt._pending) for p in rt._pins if p.held)
     rt._take_pin = real_acquire
     for _ in range(3):      # used to end in IndexError with every set held and nothing pending
-        real_acquire(2).held = False
+        rt._acquire_pin(2).held = False
+        assert len(rt._pins) <= MAX_PIN_SETS
     rt.drain_prefetch()
 
 
