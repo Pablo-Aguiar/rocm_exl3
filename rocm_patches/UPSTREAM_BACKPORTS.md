@@ -633,9 +633,10 @@ no CPU-MoE model that runs safely: Mistral-Small-4 with CPU MoE ended in a kerne
 
 Focused backport set bringing `Qwen4MoeForConditionalGeneration` (and the dense/causal Qwen4
 variants) to this fork without pulling in unrelated v1.6.8–v1.7.0 architectures (DeepSeek-V4.1,
-HYV4-Flash, Inkling2). Validated on `integration/qwen4-2026-12-07` (`gate_min.sh` tiers 1–4 PASS,
-Codex review `rocm-exl3-qwen4-rev` on `gpt-6.2-astra/high`, live Qwen4-35B-A3B 256K GPU run on
-gfx1100; work-log folder `rocm_exl3-work-2026-12-07/fork-qwen4/`).
+HYV4-Flash, Inkling2). Merged into `develop` on 2026-12-07. Codex review `rocm-exl3-qwen4-rev`
+(`gpt-6.2-astra/high`) took six rounds, the last approving; which commit each gate and live run
+covered is in L-043 (`docs/changes/local.md`). Work-log folders `rocm_exl3-work-2026-12-07/fork-qwen4/`
+and `rocm_exl3-work-2026-12-07/verificacao/`.
 
 ### `feat/row-table-and-ngram-dim` (based on `fix/turboderp-backports-v167`)
 
@@ -663,13 +664,33 @@ Fork follow-ups on the same branch: `2a070359` (`rocm_py/ngram_lock.py` reads `m
 | `14f23418` | `examples/chat.py`: add `qwen4` template | Clean. |
 | `f7e6a55c` (from `dev`) | Fix literal control tokens in Qwen4 chat messages (#669) | Dropped Windows/CI build hunks; in `examples/chat.py`, used `prompt_format.thinktag()[0] is not None` (no `inject_thinktag()` method in this tree). Includes `tests/tokenizer/test_qwen4_chat_format.py`. |
 | `5980e873` | FLA: Triton 3.8.0 autotune cache-key updates (`K`, `V` in `chunk_h.py`, `gla_chunk.py`) | Dropped NVIDIA Blackwell `warp8_race` hunks in `chunk_o.py` and `utils.py` (depend on `60c01623`). |
-| `933d91dd` | Generator: handle generated page hash colliding with a pending prefill page | Follow-up `8343abed` (Codex review P1) removed `self.pipeline_flush()`, which belongs to upstream's pipelined prefill (`85c27f0a`, absent here), and added `tests/test_job_page_collision_.py`. |
+| `933d91dd` | Generator: handle generated page hash colliding with a pending prefill page | Follow-up `456f4653` (Codex review P1) removed `self.pipeline_flush()`, which belongs to upstream's pipelined prefill (`85c27f0a`, absent here), and added `tests/test_job_page_collision_.py`. |
 
-### Deferred (Phase 2 candidates, not needed after A/B)
+### `fix/qwen4-mtp-flat-norm` (based on `develop`, from v1.7.1)
 
-On Qwen4-35B-A3B (`-vision -cs 262144 -cq 6 -mcl 21 -mtp -ndt 2 -dds`) this fork already matches or
-beats official v1.7.0 (`64.2–67.0` vs `59.4–60.0 t/s` decode; `2060` vs `2094 t/s` prefill at ~250K
-tokens, needle found). The optional Phase 2 commits remain deferred: `63efe980` (QSA indexer fp32),
+| upstream | change | notes |
+|---|---|---|
+| `180bd976` (`qwen4_exp_mtp.py` hunk only) | Qwen4 MTP: `pre_fc_norm_hidden` as one flat RMS across `hc_mult * hidden_size` (was per stream) | `8b4c749a`, author turboderp. Left out: the `GatedResidual` `export_state` deferral of the same commit (`model_ls.py`, `model_tp_fn.py`, `hyperconnections.py`, `transformer.py`), which feeds DFlash2 drafters and needs `link_sites`/`next_site` (`366463dc`). No measurable MTP acceptance change on Qwen4-35B-A3B 5.13bpw (L-043). |
+
+Fork follow-up on its own branch: `fix/qwen4-review-r2` (`92a90a7c`..`ef0a5a46`), review rounds 2–6
+(L-043).
+
+### Deferred (Phase 2 candidates)
+
+On Qwen4-35B-A3B at `-vision -cs 262144 -cq 6 -mcl 21 -mtp -ndt 2 -dds` (idle desktop, two passes,
+L-043) this fork decodes about 8% faster than official v1.7.0 (72.8–76.0 vs 68.5–69.2 t/s sampled),
+prefills within a few percent (2001–2069 vs 2063–2092 t/s at 246K tokens), and leaves about 1.3 GiB
+less VRAM free (1292 vs 2608 MiB, cause not located). The optional Phase 2 commits remain deferred: `63efe980` (QSA indexer fp32),
 `3e9ead26` `RWF_NOWAIT` n-gram gather, `d5e632bf` (fused PLE decode), and `234633e8` (union-grouped
 QSA sparse prefill). The remaining ~90 non-Qwen4 commits in `v1.6.7..v1.7.0` await a separate triage.
+
+v1.7.1 (2026-12-07, 95 commits after v1.7.0; `f7e6a55c` is among them) is not triaged; only the
+`180bd976` hunk above is applied. Candidates touching Qwen4 or ROCm for that triage: `ff0303e4`
+(RDNA few-row form of the fp32 router projection), `62814625` (ROCm latent OOB read), the
+"Subdivided forward for long seqs" series (`c3ab9a37`, `ec5f4369`, `364196e1`, `8dfe2a2f`,
+`62b82f83`, `f0303109` and the rest; long-prefill VRAM) with `2ed39fa8`, `ef1997ef` and `777e57b1`
+(PLE prefill), `d148eb2f` and the rest of `180bd976` (`GatedResidual` export for DFlash2), and
+`12bfa394` (ROCm port of recent CUDA optimizations). Official v1.7.1 decodes about 25% slower than
+v1.7.0 on that Qwen4 setup (50.7–52.0 vs 68.5–69.2 t/s); its CPU MoE rework (`7419e47d`, `168729ed`,
+`1f35b2f0`, `c5cc9620`) needs measuring before any of it comes here.
 
