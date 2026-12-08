@@ -82,7 +82,11 @@ not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/
   `embed_tokens`, 128-D n-gram embedding tables (`ngram_lock` updated for `-ngl`), fp32 MoE
   routing (`routing_rdna.hip` + `hgemm` fp32 prefill), Qwen4/Qwen4-MoE/VL architectures, QSA
   non-power-of-two partial RoPE pooling, Qwen4 chat template (#669), FLA Triton 3.8 autotune keys,
-  and pending-prefill page collision fix. [L-043]
+  and pending-prefill page collision fix; Qwen4 MTP flat RMS norm from v1.7.1 (`180bd976`), and
+  failure-path hardening of `RowTable`, `ngram_lock` (Ctrl+C included) and the routing and n-gram
+  native entry points from six Codex review rounds. On Qwen4-35B-A3B at 256K with 21 CPU expert
+  layers the fork decodes about 8% faster than official exllamav3 v1.7.0 and leaves about 1.3 GiB
+  less VRAM free. [L-043]
 
 ## Server and WebUI (`rocm_tools/`)
 

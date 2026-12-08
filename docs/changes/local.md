@@ -817,10 +817,25 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
     (fp32 router projection + `routing_std_topk_kernel<S>` + `ext.hgemm` fp32 prefill path for
     `bsz > 64`), ported to `rocm/routing_rdna.hip` (ADR-001; `rocm/hgemm_rdna.hip` already supports
     fp32 outputs).
-  - **`fix/turboderp-backports-v170`** (`45c5227c`..`e4c36f45`): backported `3843db68` (Qwen4
+  - **`fix/turboderp-backports-v170`** (`45c5227c`..`e1883481`): backported `3843db68` (Qwen4
     architectures + `PS_W`/`ps_ok` masks in `qsa_triton.py`), `14f23418` (`qwen4` chat template),
     `f7e6a55c` (literal control tokens #669), `5980e873` (FLA Triton 3.8.0 `K`/`V` autotune keys),
-    and `933d91dd` (generated page colliding with pending prefill page).
+    and `933d91dd` (generated page colliding with pending prefill page). The `f7e6a55c` pick
+    (`b34a1f3c`) keeps its upstream author (Qlunee, #669) and `Co-authored-by: turboderp` trailer.
+  - **`fix/qwen4-mtp-flat-norm`** (`8b4c749a`): partial backport of upstream `180bd976` (v1.7.1),
+    `qwen4_exp_mtp.py` hunk only: `Qwen4ExpMTPInputLayer` normalizes the trunk's pre-collapse
+    stream stack as one flat RMS over `hc_mult * hidden_size` (it was per stream; Codex checked it
+    against `GemmaRMSNorm` over the flattened width: max error 0, the old formula differed in
+    45,936 of 49,152 elements). The `GatedResidual` `export_state` deferral of the same commit
+    feeds DFlash2 drafters, not MTP, and needs `link_sites`/`next_site` (`366463dc`): left out.
+  - **`fix/qwen4-review-r2`** (`92a90a7c`..`ef0a5a46`): fixes from review rounds 2–6 (below):
+    rank-2 shards on every `RowTable` load path; staging sets never left held without an owner
+    (`_make_room`/`_take_pin` split, upload event recorded on failure also with `synced=True`,
+    set retired when the event cannot be recorded); `ngram_lock` rolls back exactly the ranges it
+    locked, on any failure; `exllamav3/util/sigint.py` `defer_sigint()` defers Ctrl+C across the
+    two acquire-and-record steps; `routing_std_logits` requires exactly `num_experts` bias/scale
+    values (both backends); `ngram_hash_cpu` checks its output buffers; empty unquantized
+    `TableEmbedding.decode` keeps its dtype. `tests/test_qwen4_review_r2_.py`: 22 cases.
 - **Review (`bancada`, `rocm-exl3-qwen4-rev`, `gpt-6.2-astra/high`):** round 1 found two real P1
   generator bugs (sampling containment `sampled is None` crashing `prefetch_tokens` in
   `generator.py`, and missing `self.pipeline_flush()` from `933d91dd` in `job.py`) plus six P2
@@ -829,22 +844,52 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   checks, `ngram_lock` pre-validation, Linux-only test import). All nine were fixed with direct
   regression tests. Intentionally left out: `convert.py` / `quantize_rdna.hip` 128-D PLE
   conversion from source (conversion is untested on RDNA) and `/e --think` in `examples/chat.py`
-  (kept verbatim to upstream `f7e6a55c`). Round 2 (`codex-resume`) hit the account's Codex usage
-  quota before completing.
-- **Validation:** **Validated** on gfx1100 (isolated build, then installed; work-log folder
-  `rocm_exl3-work-2026-12-07/fork-qwen4/`):
-  - `check_exclude_sync.py` (190 sources, 0 disagreements), `check_private_info.py` clean,
-    `hipcc_probe.sh` ok on gfx1100 and gfx1201;
-  - `bench/gate_min.sh` tiers 1–4 PASS (134/134 `hipcc_probe`, 27/27 `wmma_gate`, all pytest
-    modules and scripts);
-  - Post-Codex regression suite: 22/22 new cases (`test_row_table_and_ngram_dim_.py` 12/12,
-    `test_routing_std_f32_.py` 9/9, `test_job_page_collision_.py` 1/1) plus `test_ext_routing_.py`
-    10/10, `test_failure_containment.py`, `test_sampling_error_class_.py`, `tests/tokenizer/`;
-  - Live Qwen4-35B-A3B (`-vision -cs 262144 -cq 6 -mcl 21 -mtp -ndt 2 -dds`, Alibaba sampling,
-    port 3999): `rocm_patches.failed == []`, 1209 MiB VRAM free after warmup, short MTP decode
-    64.17–67.03 t/s (vs 59.4–60.0 t/s on official v1.7.0), vision ok (0.02 s ViT, 82.54 t/s),
-    tool call ok (75.26 t/s), 253,004-token needle-in-a-haystack found (`MAGENTA-4417`) in 124.0 s
-    at 2060.4 t/s prefill (vs 2094 t/s on official v1.7.0), zero OOM and zero kernel GPU errors.
+  (example script only; the pick adapts `chat.py` to `prompt_format.thinktag()`, since this tree
+  has no `inject_thinktag()`). The first attempt at round 2 hit the Codex usage quota, and the
+  branches had already been merged into `develop`; the fixes from the later rounds landed on top
+  through their own branches.
+  Round 2 (on `8b4c749a`) confirmed both P1 fixes and approved the MTP backport, and found six P2
+  and one P3 gaps in the round-1 fixes (`RowTable` rank and failure-path ownership, `ngram_lock`
+  rollback on interrupts, bias/scale sizes, `ngram_hash_cpu` outputs, empty-decode dtype).
+  Rounds 3–5 found recovery gaps in those fixes themselves (a failed `mlock` could undo an earlier
+  lock of the process; Ctrl+C windows between taking a resource and recording its owner;
+  `defer_sigint` with a C-installed handler, `SIG_DFL` and repeated signals; a wait inside the
+  deferred block). Round 6 approved `92a90a7c..849910e1` with no P0–P2 (one P3 test-only note,
+  applied in `ef0a5a46`).
+- **Validation** (gfx1100; work-log folders `rocm_exl3-work-2026-12-07/fork-qwen4/` and
+  `rocm_exl3-work-2026-12-07/verificacao/`):
+  - Before review round 2: `check_exclude_sync.py` (190 sources, 0 disagreements),
+    `check_private_info.py` clean, `hipcc_probe.sh` ok on gfx1100 and gfx1201; `gate_min.sh`
+    tiers 1–4 PASS on `9537d83a`, the pre-review integration commit (no longer on any branch);
+    a live 256K run (below) on an extension built before the round-1 native fixes.
+  - `gate_min.sh` tiers 1–4 PASS on `8b4c749a` (round-1 fixes + MTP backport, installed
+    extension built from the same C++), through the bancada job `rocm-exl3-gate`.
+  - Round 2–6 fixes: isolated build `build/iso-r2` (C++ of `bea42c13`, unchanged since):
+    54/54 in `test_qwen4_review_r2_.py`, `test_row_table_and_ngram_dim_.py`,
+    `test_routing_std_f32_.py`, `test_job_page_collision_.py`, `test_ext_routing_.py`. Every new
+    case was checked to fail on the code it guards against.
+  - `gate_min.sh` tiers 1–4 PASS on the final `develop` (`28324c55`, merges of both branches) with
+    the extension built from it and installed (sha256 `17ac80b3…`), through `rocm-exl3-gate`.
+  - Live Qwen4-35B-A3B 5.13bpw, same server config on all four (`-vision -cs 262144 -cq 6 -mcl 21
+    -mtp -ndt 2 -dds`, Alibaba sampling; bancada job `rocm-exl3-qwen4-ab`, 3 prompts × (1 greedy
+    + 2 sampled) × 1024 tokens, then a 246,794-token needle): official v1.7.0 / official v1.7.1 /
+    this fork before / after the MTP fix. MTP acceptance, greedy: 0.637 / 0.638 / 0.628 / 0.625;
+    sampled: 0.553 / 0.597 / 0.586 / 0.603 (6 requests each, noisy): the flat-norm fix shows no
+    measurable acceptance change on this checkpoint. VRAM free after warmup: 2471 / 2305 / 1138 /
+    1272 MiB: **this fork leaves about 1.2 GiB less VRAM free than official at the same settings**
+    (2026-12-07 earlier: 1209 vs 2588 MiB), cause not yet located. Needle found on 1.7.1 and both
+    fork builds, no OOM. Decode/prefill t/s of that run are not comparable: the desktop was in
+    interactive use during it (earlier figures of 64–67 vs 59–60 t/s compared different prompts
+    and lengths).
+  - Speed, idle desktop, same job on the final install (`28324c55`), run twice in opposite order
+    (A B C, then C B A): decode with Alibaba sampling 69.2 / 68.5 t/s on official v1.7.0,
+    50.7 / 52.0 on official v1.7.1, **76.0 / 72.8 on this fork** (greedy: 71.3 / 72.2, 53.7 / 53.1,
+    79.2 / 77.3); prefill at 246,794 tokens 2063 / 2092, 2128 / 2126, 2001 / 2069 t/s. VRAM free
+    after warmup 2608 / 2422 / 1292 MiB. MTP acceptance within run-to-run noise of each other
+    (0.57–0.65). So with `-mcl 21` the fork decodes about 8% faster than v1.7.0 and leaves about
+    1.3 GiB less VRAM; v1.7.1 decodes about 25% slower than v1.7.0 here (not investigated; it
+    reworked the CPU MoE dispatch, `7419e47d`/`168729ed`, which `-mcl 21` leans on).
+  - Final install, live: 9 prompts + 246K needle found, no errors (`rocm-exl3-qwen4-final`).
 - **Status:** active.
 
 ## Documentation and process
