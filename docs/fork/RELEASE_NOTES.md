@@ -1,7 +1,7 @@
 # Release notes: `develop` against CarouselAether `main`
 
 What this fork (layer B) adds on top of CarouselAether's ROCm port (layer A, `main` at
-`5226de53`, itself on turboderp v1.5.3). Written from the change records on 2026-10-27, brought up to L-040 on 2026-11-27 and to L-042 on 2026-12-01; each line
+`5226de53`, itself on turboderp v1.5.3). Written from the change records on 2026-10-27, brought up to L-040 on 2026-11-27, to L-042 on 2026-12-01 and to L-043 on 2026-12-07; each line
 names its record, where the cause, the commits and the evidence are. No release has been
 tagged yet; these notes describe `develop`.
 
