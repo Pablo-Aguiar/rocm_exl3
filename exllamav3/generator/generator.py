@@ -202,6 +202,17 @@ class Generator:
             self.num_draft_tokens = num_draft_tokens if num_draft_tokens is not None else 4
         else:
             self.num_draft_tokens = 0
+        if num_draft_tokens is not None and num_draft_tokens < 0:
+            raise ValueError(f"num_draft_tokens must be >= 0 (got {num_draft_tokens})")
+        # A verification pass of num_draft_tokens + 1 rows needs that many history states per slot in
+        # every recurrent layer; fail here instead of in the scan kernel's size check (upstream v1.7.0)
+        if self.num_draft_tokens and self.model.caps.get("recurrent_states") \
+                and self.num_draft_tokens > cache.max_history:
+            raise ValueError(
+                f"Speculative passes of up to {self.num_draft_tokens} draft tokens need a cache with "
+                f"max_history >= {self.num_draft_tokens} on a recurrent model (this cache has "
+                f"max_history = {cache.max_history})"
+            )
 
         self.ngram_corpus = None
         if ngram_corpus is not None:
