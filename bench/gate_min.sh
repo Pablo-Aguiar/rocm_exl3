@@ -75,8 +75,11 @@ SCRIPTS="test_reconstruct_had.py test_dsa_kernels.py"
 # score (seed 6, k = 16), which the kernel may resolve either way: it failed about half the time, alone
 # too. test_dflash2_topk_ties_.py runs the same cases accepting either side of a tie (TESTING.md).
 DESELECT=(
-  'test_gated_delta_rule.py::test_cuda_recurrent_gated_delta_rule_matches_torch[1-2047-2-8-128-128-True]'
-  'test_gated_delta_rule.py::test_cuda_recurrent_gated_delta_rule_matches_torch[1-2049-2-8-128-128-True]'
+  # state_dtype0/1 = fp32/fp16 recurrent state (b87823e6 parametrized the test)
+  'test_gated_delta_rule.py::test_cuda_recurrent_gated_delta_rule_matches_torch[1-2047-2-8-128-128-True-state_dtype0]'
+  'test_gated_delta_rule.py::test_cuda_recurrent_gated_delta_rule_matches_torch[1-2047-2-8-128-128-True-state_dtype1]'
+  'test_gated_delta_rule.py::test_cuda_recurrent_gated_delta_rule_matches_torch[1-2049-2-8-128-128-True-state_dtype0]'
+  'test_gated_delta_rule.py::test_cuda_recurrent_gated_delta_rule_matches_torch[1-2049-2-8-128-128-True-state_dtype1]'
   'test_dflash2.py::test_topk_cuda_matches_torch'
 )
 
