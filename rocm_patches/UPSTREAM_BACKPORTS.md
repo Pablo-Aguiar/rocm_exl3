@@ -429,7 +429,7 @@ Status 2026-10-20: the first 13 rows are done; see "Applied on 2026-10-20". The 
 | `7b3e6898` | top-P convention now includes the first token that crosses the threshold |
 | `8048567a` | drop the top-K tail when the K-th token is 32 nats below the max |
 | `3ef546ea` | YaRN scale handling matches transformers 5.17 (except Mistral-4) |
-| `02446529`, `b87823e6` | GDN/KDA recurrent state stored in fp16 by default (and the earlier opt-in) |
+| `02446529`, `b87823e6` | GDN/KDA recurrent state stored in fp16 by default (and the earlier opt-in). **`b87823e6` applied 2026-12-09** (L-044) as the opt-in `-rs16`; `02446529` needs `3a8e2fb8` (re-advance) |
 | `b28e19da` | CPU MoE: restore default pinning on Linux, no topology subprocess (#471); interacts with the server override `5c7fe156` |
 | `cc29deed` | Qwen3-VL: read `image_token_id` in the base config; **applied 2026-10-21** (PLAN F8.6), the server fallback `c080e6e9` kept |
 

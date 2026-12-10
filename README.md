@@ -362,6 +362,7 @@ Every flag has a short and a long form; the short form is shown. Run `server.py 
 | `-tp_moe_ts` | (TP) tensor-split MoE layers instead of expert parallelism |
 | `-swa_full` | use a full cache for sliding-window layers instead of recurrent mode with snapshots |
 | `-ambs N` | max batch size to account for when autosplitting, default 4. On recurrent models (Qwen3.5/3.8 GDN) it is also the number of recurrent-state slots, i.e. how many requests run at once: Qwen3.8-27B with `-mtp -ndt 3` keeps 2.5 GiB more VRAM free at `-ambs 1` than at 4, and further requests wait their turn |
+| `-rs16` | keep the GatedDeltaNet recurrent state (and its speculative history) in fp16: half that memory (Qwen4-35B-A3B at `-ambs 4 -mtp -ndt 2`: 334 MiB measured). Quality at 128K: not measurable on Qwen4-35B-A3B, about a cq6 → cq4 cache step on Qwen3.8-27B (L-044); off by default |
 | `-chunk_size N` | load-time chunk size (measuring forward and warmup); the server follows `-pcs` unless it is given |
 | `-lv` | verbose loading |
 | `-asnf` | skip the forward pass during autosplit (debug) |

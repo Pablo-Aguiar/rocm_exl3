@@ -565,6 +565,19 @@ Evidence in the work-log folder `rocm_exl3-work-2026-12-01/`.
 Not run: the browser suites, and a real device error in prefill (the R-020 exit path is
 checked on CPU with a stub generator).
 
+## VRAM against official v1.7.0, 2026-12-09 (L-044)
+
+Qwen4-35B-A3B 5.13bpw, `-vision -cs 262144 -cq 6 -mcl 21 -ndt 2`, gfx1100. Evidence in the work-log folder
+`rocm_exl3-work-2026-12-09/` (`vram-census/`, `ab-gdn-hist/`, `gdn-fp16/`, `ab-vram-b2/`).
+
+| Run | Result |
+|---|---|
+| Census, same load and server warmup in both engines (`vram_accounting()`) | fork +1315 MiB: GDN state +950, `GatedResidual` `up_h` + `fn_h` +651, fragmentation and runtime −190 |
+| History sized by `-ndt` | −460 MiB; decode unchanged (5 alternating rounds: 0.00% without MTP, −0.8% with MTP, within noise) |
+| Official / fork fp32 / fork `-rs16`, 4 rotating rounds | free 2608 / 2118 / 2452 MiB; decode with MTP 72.8 / 79.2 / 79.3 t/s, without 54.9 / 58.4 / 58.7 t/s |
+| fp16 state quality, 128K, step-0 KL against fp32 | Qwen4 0.00045 (fp32 vs fp32 noise 0.00046); Qwen3.8-27B 0.0042 (fp32 vs fp32 0) |
+| Unit tests | `test_cache_max_history_.py` 13/13, `test_gr_up_release_rocm_.py` 5/5, `test_gdn_state_fp16_.py` 11/11, `test_gated_delta_rule.py` 35 + the 4 known out-of-memory cases |
+
 ## Recording results
 
 Every validation claimed in a change record or PR should come with:
