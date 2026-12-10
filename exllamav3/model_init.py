@@ -152,6 +152,25 @@ def get_arg_sampler(args):
     )
 
 
+def cache_max_history(args, draft_model = None, min_draft_len: int = None) -> int:
+    """
+    Speculative history the cache keeps: recurrent layers hold max_history + 1 states per slot, so
+    this is the draft length the Generator resolves from the same arguments (Generator.__init__):
+    -ndt when given, else the draft model's default; for n-gram drafting -ndt when given, else 4.
+    It used to take the draft model's default even when -ndt was smaller: Qwen4-35B-A3B's MTP
+    head defaults to 4, and at -ndt 2 that held two never-used fp32 GatedDeltaNet states per slot
+    (~480 MiB over its 30 GDN layers at 4 slots).
+    """
+    ndt = vars(args).get("num_draft_tokens")
+    if draft_model:
+        draft_len = ndt if ndt else draft_model.caps.get("default_draft_size", 4)
+    elif vars(args).get("ngram_match_min"):
+        draft_len = ndt if ndt is not None else 4
+    else:
+        draft_len = 0
+    return max(min_draft_len or 0, draft_len)
+
+
 def init(
     args,
     load_tokenizer: bool = True,
@@ -271,12 +290,7 @@ def init(
     ) if draft_model_dir else None
 
     # Cache
-    max_history = max(
-        min_draft_len or 0,
-        draft_model.caps.get("default_draft_size", 4) if draft_model else 0,
-        vars(args).get("num_draft_tokens") or 0,
-        4 if (vars(args).get("ngram_match_min") and not vars(args).get("num_draft_tokens")) else 0,
-    )
+    max_history = cache_max_history(args, draft_model, min_draft_len)
     if "cache_size" in vars(args):
         if args.cache_quant is not None:
             split = [int(bits) for bits in args.cache_quant.split(",")]
