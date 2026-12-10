@@ -892,6 +892,63 @@ The host-core reservation (`fa822cf6`/`63a1957f`) caused the prefill drop of L-0
   - Final install, live: 9 prompts + 246K needle found, no errors (`rocm-exl3-qwen4-final`).
 - **Status:** active.
 
+### L-044 VRAM: recurrent history sized by -ndt, GatedResidual up table released, opt-in fp16 GDN state
+- **Problem:** at the same settings (Qwen4-35B-A3B 5.13bpw, `-vision -cs 262144 -cq 6 -mcl 21 -mtp -ndt 2`) this
+  fork left about 1.3 GiB less VRAM free than official exllamav3 v1.7.0 (L-043). A census with
+  `util.memory.vram_accounting()` in both engines (same load and server warmup) put the whole 1315 MiB on two
+  items: the GatedDeltaNet recurrent state, +950 MiB (fp32, `max_history + 1` states per slot, with
+  `max_history` taken from the MTP head's `default_draft_size` of 4 even at `-ndt 2`; upstream keeps one fp16
+  state per slot plus the replay inputs since `3a8e2fb8`/`02446529`), and two fp16 tables per `GatedResidual`
+  site that upstream does not keep, +651 MiB (`up_h`, 324 MiB, and the norm-folded `fn_h`, 329 MiB; upstream
+  releases `up_h` behind its tiled int8 path and dropped `fn_h` in `366463dc`).
+- **Solution:**
+  - **`fix/gdn-history-ndt`:** `model_init.cache_max_history()` sizes the history by the draft length the
+    `Generator` resolves (`-ndt` when given, else the drafter's default; n-gram: `-ndt` when given, else 4); the
+    `Generator` refuses a recurrent cache with less history than its draft (upstream v1.7.0's check) and a
+    negative `-ndt`; `eval/longctx.py` passes `-ndt` to its `Generator`; `rocm_tools/bench_mtp.py` sizes its
+    cache the same way. Qwen4 at `-ndt 2`: 3 states per slot instead of 5, −480 MiB.
+  - **`fix/gr-up-from-upx`:** `rocm_py` releases `GatedResidual.up_h` after `_prepare` where its prefill branch
+    (`_gr_mix_rdna`) serves every R above `FUSED_MAX_R`, and that branch rebuilds the table from `upx_h` (the same
+    values repacked for the fused decode pair; an exact, transient 4 MiB copy per site). Outputs are bit-identical.
+    `_require_source_weights` also checks `up_h`, so `get_tensors`/`_mix_ref`/`tp_export` refuse a released table
+    with the guard's message. Conversion keeps it; `EXL3_ROCM_GR_KEEP_UP=1` restores the old behaviour. −324 MiB.
+  - **`fix/gdn-state-fp16`:** upstream `b87823e6` picked verbatim (opt-in fp16 GDN state: kernels templated on the
+    state type, rewind and checkpoints by element size, fp32 scan in chunked prefill) and exposed as `-rs16`
+    (`model_init`, so also the server). Not the default: see the quality numbers below. `02446529` (fp16 by default,
+    `-rs32`) was written on top of `3a8e2fb8` (re-advance instead of history) and does not apply here.
+    `bench/gate_min.sh` deselects the out-of-memory 2047/2049-token cases in both dtypes.
+- **Not done:** `fn_h` (329 MiB) stays: dropping it needs the decode kernel to apply the norm weight itself
+  (`366463dc`, a change to `rocm/hc_mix_rdna.hip`); the re-advance rework (`3a8e2fb8` and followers) is a larger
+  port of code the fork has diverged on.
+- **Review:** Antigravity (`gemini-4-neon-high`, plan mode; the Codex quota ran out that day), two rounds. Round 1:
+  no high findings; fixed the stale gate deselect ids, the source-weight guard, `eval/longctx.py`, `bench_mtp.py`
+  and test coverage; two upstream-verbatim items (a bool dtype snapshot in the graph replay guard, a `config = None`
+  dereference) left as they are (no bf16 state and no graphs on ROCm; TP passes the dtype explicitly). Round 2
+  confirmed the fixes and those two decisions; its three low findings (an agreement test that did not go through
+  the `Generator`, `bench_mtp.py` still over-sizing, fp16 coverage outside the kernel) were fixed.
+- **Validation** (gfx1100; work-log folder `rocm_exl3-work-2026-12-09/`, subfolders `vram-census/`,
+  `ab-gdn-hist/`, `gdn-fp16/`, `ab-vram-b2/`):
+  - CPU: `tests/test_cache_max_history_.py` 13/13 (fails on the previous code). GPU: `tests/test_gr_up_release_rocm_.py`
+    5/5 (4 + 1 skipped with `EXL3_ROCM_GR_KEEP_UP=1`); `tests/test_gdn_state_fp16_.py` 11/11;
+    `test_gated_delta_rule.py` (device patched to `cuda:0`) 35 passed, the four failures being the known
+    out-of-memory 2047/2049 cases in both dtypes; recurrent/GDN fork tests 73/73.
+  - Census after warmup, history fix alone: 18711 vs 19171 MiB device use (−460 MiB), GDN state 720 vs 1200 MiB.
+  - A/B, history fix alone vs the installed `develop` (5 alternating rounds, greedy, `-mcl 21`): decode without MTP
+    58.28 vs 58.31 t/s (median paired difference 0.00%, range ±0.24%), with MTP 79.12 vs 79.05 t/s (−0.8%,
+    −2.9..+3.3%, acceptance noise). The extra history bought no speed.
+  - A/B, official v1.7.0 (O) / this change in fp32 (P) / with `-rs16` (H), 4 rotating rounds, `-mcl 21`: VRAM free
+    after warmup with MTP 2608 / 2118 / 2452 MiB (1292 before this change); decode with MTP 72.8 / 79.2 / 79.3 t/s
+    (+8.3% and +9.3% over official, paired medians), without MTP 54.9 / 58.4 / 58.7 t/s (+6.3%, +6.9%). With MTP
+    and `-rs16` the fork is 156 MiB from official's free VRAM and 9% faster.
+  - fp16 state quality, 128K tokens of natural text, 4 windows × 32 greedy tokens, KL against an fp32 run:
+    Qwen4-35B-A3B (`-mcl 21 -cq 6`) step-0 KL 0.00045 against 0.00046 between two fp32 runs (the CPU MoE path is not
+    bit-reproducible run to run): not measurable. Qwen3.8-27B (`-cq 4`, deterministic: fp32 vs fp32 KL 0) step-0
+    KL 0.0042 mean, 0.0027 over the common steps, top-1 0.961: about what a cq6 → cq4 cache costs on that model
+    (0.00046 → 0.0063, 2026-11-06). Hence opt-in.
+  - Observation, not caused by this change: greedy outputs of the served Qwen4 differ from run to run with
+    `-mcl 21` in both arms (with and without MTP).
+- **Status:** active.
+
 ## Documentation and process
 
 ### L-015 Contributor documentation and local paths

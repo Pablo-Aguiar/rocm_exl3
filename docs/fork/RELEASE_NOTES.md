@@ -1,7 +1,7 @@
 # Release notes: `develop` against CarouselAether `main`
 
 What this fork (layer B) adds on top of CarouselAether's ROCm port (layer A, `main` at
-`5226de53`, itself on turboderp v1.5.3). Written from the change records on 2026-10-27, brought up to L-040 on 2026-11-27, to L-042 on 2026-12-01 and to L-043 on 2026-12-07; each line
+`5226de53`, itself on turboderp v1.5.3). Written from the change records on 2026-10-27, brought up to L-040 on 2026-11-27, to L-042 on 2026-12-01, to L-043 on 2026-12-07 and to L-044 on 2026-12-09; each line
 names its record, where the cause, the commits and the evidence are. No release has been
 tagged yet; these notes describe `develop`.
 
@@ -87,6 +87,10 @@ not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/
   native entry points from six Codex review rounds. On Qwen4-35B-A3B at 256K with 21 CPU expert
   layers the fork decodes about 8% faster than official exllamav3 v1.7.0 and leaves about 1.3 GiB
   less VRAM free. [L-043]
+- VRAM: recurrent history sized by the draft length actually used (`-ndt`), `GatedResidual`'s fp16 up table
+  released after load on ROCm (rebuilt per prefill call from the decode layout), and upstream's opt-in fp16 GDN
+  state as `-rs16`. Qwen4-35B-A3B at 256K, `-mcl 21`, MTP: 2452 MiB free instead of 1292 (official v1.7.0: 2608),
+  decode unchanged (9% faster than official). [L-044]
 
 ## Server and WebUI (`rocm_tools/`)
 
@@ -183,6 +187,7 @@ not taken and why, is [`rocm_patches/UPSTREAM_BACKPORTS.md`](../../rocm_patches/
 [L-041]: ../changes/local.md
 [L-042]: ../changes/local.md
 [L-043]: ../changes/local.md
+[L-044]: ../changes/local.md
 [R-015]: ../changes/reviews.md
 [R-001]: ../changes/reviews.md
 [R-002]: ../changes/reviews.md
