@@ -27,7 +27,8 @@ def make_site(D, rank, use_combine, keep, seed = 0):
     return m
 
 
-@pytest.mark.parametrize("D, rank, use_combine", [(512, 256, True), (512, 256, False), (2048, 256, True)])
+@pytest.mark.parametrize("D, rank, use_combine", [(512, 256, True), (512, 256, False), (2048, 256, True),
+                                                   (2560, 320, True)])
 def test_up_released_and_outputs_identical(D, rank, use_combine):
     kept = make_site(D, rank, use_combine, keep = True)
     rel = make_site(D, rank, use_combine, keep = False)
@@ -37,7 +38,7 @@ def test_up_released_and_outputs_identical(D, rank, use_combine):
         assert rel.up_h is not None
     else:
         assert rel.up_h is None and rel.upx_h is not None
-    for R in (1, 3, 33, 100, 2048):
+    for R in (1, 3, 32, 33, 100, 2048):
         x = torch.randn(1, R, 4, D, generator = torch.Generator().manual_seed(R)).to(DEVICE) * 3.0
         pk, mk = kept._mix(x, cached = False)
         pr, mr = rel._mix(x, cached = False)
@@ -47,3 +48,20 @@ def test_up_released_and_outputs_identical(D, rank, use_combine):
         ref_post, ref_mixed = kept._mix_ref(x)
         err = ((mr.float() - ref_mixed.view(R, D)).abs().max() / ref_mixed.abs().max()).item()
         assert err < 3e-3, (D, rank, use_combine, R, err)
+    # half input (the MTP head's draft stack) takes the same paths
+    xh = torch.randn(2, 40, 4, D, generator = torch.Generator().manual_seed(7)).to(DEVICE).half()
+    assert torch.equal(kept._mix(xh, cached = False)[1], rel._mix(xh, cached = False)[1])
+
+
+def test_source_weight_consumers_refuse_released_up():
+    rel = make_site(512, 256, True, keep = False)
+    if rel.up_h is not None:
+        pytest.skip("up_h kept (EXL3_ROCM_GR_KEEP_UP=1 or EXL3_ROCM_GR_PREFILL=0)")
+    x = torch.randn(1, 4, 4, 512, device = DEVICE)
+    with pytest.raises(AssertionError, match = "source weights"):
+        rel.get_tensors()
+    with pytest.raises(AssertionError, match = "source weights"):
+        rel._mix_ref(x)
+    kept = make_site(512, 256, True, keep = True)
+    assert set(kept.get_tensors()) == {"site.hc_norm.weight", "site.input_mix_weight_down.weight",
+                                       "site.input_mix_weight_up.weight", "site.block_inject_weight.weight"}

@@ -1690,7 +1690,19 @@ def apply() -> list[str]:
                             and self.hc_mult == 4 and self.hidden_size % 4 == 0 and self.upx_h.is_cuda:
                         self.up_h = None
 
+                # Upstream releases every source table together, so its guard only checks down_h;
+                # here up_h goes alone: the source-weight consumers (get_tensors, _mix_ref,
+                # tp_export) must refuse it the same way instead of failing on None later
+                _orig_gr_require = _GR._require_source_weights
+
+                def _gr_require_rdna(self, what):
+                    _orig_gr_require(self, what)
+                    assert self.up_h is not None, \
+                        f"GatedResidual {self.key}: {what} needs the fp16 source weights, released after " \
+                        f"load (load with keep_source_weights = True, as conversion does)"
+
                 _GR._prepare = _gr_prepare_rdna
+                _GR._require_source_weights = _gr_require_rdna
                 applied.append("GatedResidual: fp16 up table released after load, prefill rebuilds it "
                                "from the decode layout (EXL3_ROCM_GR_KEEP_UP)")
         except Exception as e:
