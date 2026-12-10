@@ -84,8 +84,9 @@ def main():
         draft_model = Model.from_config(config, component="mtp")
     tokenizer = Tokenizer.from_config(config)
     # max_history mirrors model_init: recurrent-state models (gated delta net) keep
-    # num_draft_tokens + 1 snapshots so a rejected draft can roll back
-    max_history = max(args.num_draft_tokens + [4])
+    # num_draft_tokens + 1 snapshots so a rejected draft can roll back; ndt 0 drafts the
+    # draft model's default (Generator), so that counts too
+    max_history = max(args.num_draft_tokens + [draft_model.caps.get("default_draft_size", 4)])
     cache = Cache(model, max_num_tokens=4096, max_history=max_history)
     draft_cache = Cache(draft_model, max_num_tokens=4096)
     model.load(progressbar=False)
