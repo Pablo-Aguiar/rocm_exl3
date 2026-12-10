@@ -76,19 +76,19 @@ def test_generator_guard_boundaries(monkeypatch):
     assert not _passes_guard(monkeypatch, 4, num_draft_tokens = -1, **draft())
 
 
-def test_model_init_and_generator_agree():
-    # cache_max_history must be exactly what the Generator will draft, for every argument combination
+def test_model_init_and_generator_agree(monkeypatch):
+    # The history model_init sizes is exactly what the Generator drafts: enough (h passes the guard)
+    # and not more than needed (h - 1 is refused), for every argument combination
     for ndt in (None, 0, 1, 2, 3, 6):
         for d in (None, 1, 4, 15):
             for ngram in (0, 2):
                 if d is not None and ngram:
                     continue
                 args = Namespace(num_draft_tokens = ndt, ngram_match_min = ngram)
-                dm = _draft(d) if d is not None else None
-                if dm:
-                    expect = ndt if ndt else d
-                elif ngram:
-                    expect = ndt if ndt is not None else 4
-                else:
-                    expect = 0
-                assert cache_max_history(args, dm) == expect, (ndt, d, ngram)
+                kw = dict(num_draft_tokens = ndt, ngram_match_min = ngram)
+                if d is not None:
+                    kw.update(draft_model = _draft(d), draft_cache = SimpleNamespace(max_num_tokens = 256))
+                h = cache_max_history(args, kw.get("draft_model"))
+                assert _passes_guard(monkeypatch, h, **kw), (ndt, d, ngram, h)
+                if h > 0:
+                    assert not _passes_guard(monkeypatch, h - 1, **kw), (ndt, d, ngram, h)
