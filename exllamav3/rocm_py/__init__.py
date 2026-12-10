@@ -92,6 +92,8 @@ Environment switches (all default to the safe value for this backend):
                            the next site's mix
   EXL3_ROCM_HC_NORM=0      the RMSNorm after each mHC mix runs as its own launch
   EXL3_ROCM_GR_PREFILL=0   GatedResidual (Qwen3.8) prefill gate-mean back on torch ops
+  EXL3_ROCM_GR_KEEP_UP=1   GatedResidual keeps its fp16 up table after load (default:
+                           released, prefill rebuilds it from the decode layout)
   EXL3_ROCM_PREFILL_HD256=0  paged prefill attention at head_dim 256 on upstream's tile
   EXL3_ROCM_BC_BUFOPS=0    graphed GQA decode attention kernels compiled without the
                            buffer-op / alignment attributes the Triton JIT would add
@@ -1657,13 +1659,40 @@ def apply() -> list[str]:
                 t = _F.silu(dm[:, : self.rank] / H)
                 if self.use_combine:
                     post.copy_(2.0 * torch.sigmoid(dm[:, self.rank :].float() / H))
-                g = torch.matmul(t, self.up_h.t())
+                up = self.up_h
+                if up is None:
+                    # Released after load (below): rebuild it from the decode layout. upx_h is
+                    # up_h.view(H, D/4, 4, rank).permute(0, 1, 3, 2), so this is an exact copy;
+                    # 2 * H * D * rank bytes (4 MiB on Qwen4/Qwen3.8 sites), transient
+                    up = self.upx_h.permute(0, 1, 3, 2).reshape(H * Dh, self.rank)
+                g = torch.matmul(t, up.t())
                 mixed = torch.empty((R, Dh), dtype = torch.half, device = dev)
                 torch.ops.exl3_rocm.gr_gate_mean(g.view(R, H, Dh), normed.view(R, H, Dh), mixed)
                 return post, mixed
 
             _GR._mix = _gr_mix_rdna
             applied.append("GatedResidual prefill mix: gate-mean fused (EXL3_ROCM_GR_PREFILL)")
+
+            # The fp16 up table in checkpoint orientation (up_h) only feeds this prefill branch
+            # on ROCm; the fused decode pair reads upx_h, the same values repacked. Upstream
+            # releases it once its tiled int8 path is built (not on ROCm), so here every
+            # GatedResidual site kept both: 324 MiB on Qwen4-35B-A3B (81 sites), the same order
+            # on Qwen3.8. Release it after _prepare where this branch serves every R above
+            # FUSED_MAX_R (H = 4, D % 4 == 0, not tiled); conversion (keep_source_weights) keeps
+            # it. EXL3_ROCM_GR_KEEP_UP=1 keeps it (A/B)
+            if not _env_on("EXL3_ROCM_GR_KEEP_UP", False):
+                _orig_gr_prepare = _GR._prepare
+
+                def _gr_prepare_rdna(self, down, up, inject, keep_source_weights = False):
+                    _orig_gr_prepare(self, down, up, inject, keep_source_weights)
+                    if not keep_source_weights and not getattr(self, "tiled", False) \
+                            and self.upx_h is not None and self.up_h is not None \
+                            and self.hc_mult == 4 and self.hidden_size % 4 == 0 and self.upx_h.is_cuda:
+                        self.up_h = None
+
+                _GR._prepare = _gr_prepare_rdna
+                applied.append("GatedResidual: fp16 up table released after load, prefill rebuilds it "
+                               "from the decode layout (EXL3_ROCM_GR_KEEP_UP)")
         except Exception as e:
             applied.append(f"!! FAILED GatedResidual prefill patch: {type(e).__name__}: {e}")
 
