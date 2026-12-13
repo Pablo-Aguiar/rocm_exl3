@@ -1101,4 +1101,44 @@ notes).
   request. With MTP and DDS the second long prompt reused 40,565 of 40,582 tokens and both
   archive codes matched. The worker and server loaded the same extension. The memory tracker
   warned about one shared segment on each shutdown. Both names disappeared after cleanup.
-  Per-job sampling error containment (L-020) still needs porting before integration.
+  Per-job sampling error containment (L-020) was still missing at this milestone.
+
+### L-046 Restore per-job sampling containment on v1.7.2
+- **Problem.** The engine update dropped L-020. A sampler or filter error in the middle
+  request reached all three consumers and poisoned the next request. The failed async run
+  retained three of 32 cache pages and three of four recurrent slots.
+- **Solution.** Preserve one row per decoding job through batched readback and serial draft
+  verification. Skip failed jobs in the sparse head, confidence updates and recurrent carry.
+  Immediately on failure, restore the valid prefix length and discard speculative writes
+  before the next request can adopt a page hash published in this round. Keep shared prefix references.
+  Reap each failed job once before releasing completed jobs. Device faults and non-finite
+  forward logits still escape because a shared cache may be compromised.
+- **Tests.** `tests/test_sampling_error_class_.py` and `tests/test_sampling_containment_cpu_.py`
+  exercise the classifier and row ordering. The fork's CPU tests use the tag's `nogpu`
+  marker. Generator stubs model the current draft budget, pipeline and paired state.
+  On gfx1100 with Qwen3.8-27B the previous six-scenario check failed five cases on
+  `00b28b8a`. The extended `rocm_tools/sampling_containment_check.py` passed seven of
+  seven including the n-gram filter case. Both failures occurred at the second position of
+  a four-token window with three active requests. The classifier follows explicit causes
+  and implicit exception contexts. `tests/test_sampling_failed_pages.py` covers page boundaries, shared pages and
+  cache salts. Real DFlash and multi-device inference still need testing.
+
+### L-047 Check text constraints on the final token
+- **Problem.** The length limit and filter completion flushed text before checking stop
+  and banned strings. A banned character split across several tokens could leave a partial
+  byte sequence in the response after rollback.
+- **Solution.** Preserve special stop-token precedence. Decode held pieces together and
+  resolve complete strings before emitting the final event. A completed stop string cuts
+  the text at the marker. A completed ban on the final token suppresses the offending
+  span and ends the job, avoiding an unbounded resampling loop. With budget left, the
+  existing retry mechanism applies. Track the held character from its first token so the
+  sequence, filter and probability buffers rewind together.
+- **Tests.** `tests/test_terminal_strings.py` covers terminal and nonterminal sampling,
+  filters, requeue at the limit, page boundaries and UTF-8. The CPU API harness checked
+  80 responses across the native, text and chat endpoints with and without streaming.
+  It found 40 exposed markers at the limit before the fix and none afterwards. A further
+  72 checks used the Hy4 tokenizer with prescribed samples.
+- **Limits.** A ban coinciding with filter completion can leave truncated structured
+  output even though the event keeps the original end reason. The native token list
+  retains sampled stop IDs as before. A ban spanning a nonterminal requeue needs separate
+  handling. This evidence covers text generation only.

@@ -49,6 +49,19 @@ def _strings_to_utf32(strings: tuple[str]) -> tuple[np.ndarray, np.ndarray] | No
     return concat_strings, offsets
 
 
+def _find_earliest_full_match(text: str, needles) -> int:
+    best = -1
+    for s in needles:
+        if not s:
+            continue
+        idx = text.find(s)
+        if idx >= 0 and (best < 0 or idx < best):
+            best = idx
+            if best == 0:
+                break
+    return best
+
+
 class Job:
 
     def __init__(
@@ -913,13 +926,14 @@ class Job:
 
             if emit_held:
                 if emit_eos and "�" in self.held_text and self.held_tokens:
-                    # The job ends with pieces still held (max_new_tokens, a filter, a stop string): characters
-                    # split across those pieces are repaired by decoding them together; a character the last
-                    # token left incomplete stays as it is, nothing more is coming
-                    self.held_text = self.generator.tokenizer.decode(
-                        self.held_tokens.torch(),
-                        decode_special_tokens = self.decode_special_tokens
-                    )[0]
+                    # The job ends with pieces still held (max_new_tokens, a filter): characters split across
+                    # those pieces are repaired by decoding them together. Never overwrite a stop_string slice,
+                    # which already ran on repaired held_text and trimmed the stop marker and trailing suffix
+                    if eos_reason != "stop_string":
+                        self.held_text = self.generator.tokenizer.decode(
+                            self.held_tokens.torch(),
+                            decode_special_tokens = self.decode_special_tokens
+                        )[0]
                 if self.held_text != "":
                     self.full_completion += self.held_text
                     r.update({ "text": self.held_text })
@@ -939,9 +953,10 @@ class Job:
                     r.update({ "logits": self.held_logits.torch().clone() })
                     self.held_logits.clear()
 
-            if suppressed_text:
-                r.update({ "suppressed_text": suppressed_text })
-                r.update({ "suppressed_tokens": suppressed_tokens.torch() })
+            if suppressed_text or suppressed_tokens:
+                r.update({ "suppressed_text": suppressed_text or "" })
+                if suppressed_tokens is not None:
+                    r.update({ "suppressed_tokens": suppressed_tokens.torch() })
 
             if emit_eos or requeue_now:
                 # Nothing can be rewound past this point, so pages deferred by a held checkpoint are final
@@ -1017,32 +1032,41 @@ class Job:
 
         token = next_token.item()
 
-        # End on stop tokens
+        # End on stop tokens (special tokens keep precedence over string matching and length/filter limits)
         if token in self.stop_tokens:
             return emit(results, emit_eos = True, eos_reason = "stop_token", stop_token = token)
 
-        # Stop if we reach max_new_tokens. Exact: a limit reached inside a speculative window is fine, the
-        # generator rejects the window's remaining draft positions when a job ends mid-window (eos path)
-        if self.new_tokens >= self.max_new_tokens:
-            return emit(results, emit_eos = True, emit_held = True, eos_reason = "max_new_tokens")
+        # Length and filter termination are decided after UTF-8 repair and banned/stop-string checks,
+        # so the final token can never emit a stop string, its trailing suffix, or a complete banned string
+        terminal_reason = (
+            "max_new_tokens" if self.new_tokens >= self.max_new_tokens else
+            "end_filter" if filter_eos_condition else
+            None
+        )
 
-        # End on filter completed
-        if filter_eos_condition:
-            return emit(results, emit_eos = True, emit_held = True, eos_reason = "end_filter")
+        before_decoded = False
 
-        # Hold text while it contains an incomplete character
-        if "�" in self.held_text:
-            test_decode = self.generator.tokenizer.decode(
-                self.held_tokens.torch(),
-                decode_special_tokens = self.decode_special_tokens
-            )[0]
-            if test_decode.endswith("�") and len(test_decode) <= self.stop_string_max_length + 20:
-                # The trailing character may still be completed by upcoming tokens; keep holding, but not
-                # forever, in case a broken generation never completes the character
-                return emit(results)
-            # Tail is complete: adopt the full decode as the held text. Any remaining replacement characters
-            # are interior, representing invalid bytes that no later token can repair
-            self.held_text = test_decode
+        def text_before():
+            # The held text before this token, as a checkpoint snapshot: it must be what the earlier held tokens
+            # decode to, which a rewind restores and emits with them. Their concatenated pieces differ only where a
+            # piece has U+FFFD (UTF-8 self-synchronizes): a character split over pieces is repaired in the decode,
+            # and a truncated subpart split over pieces (E2 | 80) is one U+FFFD there but one per piece here
+            nonlocal held_text_before, before_decoded
+            if not before_decoded and "�" in held_text_before and len(self.held_tokens) > 1:
+                held_text_before = self.generator.tokenizer.decode(
+                    self.held_tokens.torch_slice(None, len(self.held_tokens) - 1),
+                    decode_special_tokens = self.decode_special_tokens
+                )[0]
+                before_decoded = True
+            return held_text_before
+
+        def banned_free(text: str) -> bool:
+            # No complete banned string in text, and no tail that later text may complete into one
+            return text == "" or ext.partial_strings_match(
+                np.frombuffer(text.lower().encode("utf-32-le"), dtype = np.uint8),
+                self.banned_strings_utf32_offsets,
+                self.banned_strings_utf32_buffer
+            ) == -1
 
         # Hold text as long as it contains part of a banned string
         def unset_checkpoint():
@@ -1053,7 +1077,7 @@ class Job:
             if self.checkpoint is None:
                 self.checkpoint = {
                     "offset": 1,
-                    "held_text": held_text_before,   # not held_text[:-len(new_text)]: new_text may be empty
+                    "held_text": text_before(),   # not held_text[:-len(new_text)]: new_text may be empty
                     "held_tokens": self.held_tokens.clone(1),
                     "held_probs": self.held_probs.clone(1),
                     "held_k_tokens": self.held_k_tokens.clone(1),
@@ -1068,9 +1092,17 @@ class Job:
             else:
                 self.checkpoint["offset"] += 1
                 if self.checkpoint["offset"] == 1:
+                    self.checkpoint["held_text"] = text_before()
+                    self.checkpoint["held_tokens"] = self.held_tokens.clone(1)
+                    self.checkpoint["held_probs"] = self.held_probs.clone(1)
+                    self.checkpoint["held_k_tokens"] = self.held_k_tokens.clone(1)
+                    self.checkpoint["held_k_probs"] = self.held_k_probs.clone(1)
+                    self.checkpoint["held_logits"] = self.held_logits.clone(1)
                     self.checkpoint["explored_tokens"].append(next_token.item())
+                    if self.recurrent_state is not None:
+                        self.find_recurrent_stash(self.sequences[0].kv_position - 1)
 
-        def rewind_checkpoint():
+        def rewind_checkpoint(terminal: bool = False):
             assert self.checkpoint is not None
             offset = self.checkpoint["offset"]
             self.new_tokens -= offset
@@ -1087,16 +1119,22 @@ class Job:
             # page-aligned checkpoint at or before the rewind position (or reset, if none survives in the cache)
             # and prefill then replays the gap, since it re-processes complete pages whenever the state position
             # is behind the K/V position.
+            # On a terminal suppression (max_new_tokens / end_filter), the job is ending immediately: drop any
+            # rolling/last checkpoint past target without freeing or replacing recurrent_state, since speculative
+            # EOS paths in Generator finalize batch_states before deallocate_pages() releases them.
             replay_from = None
             if self.recurrent_state is not None:
                 target = self.sequences[0].kv_position - offset
                 # A rolling checkpoint past the target holds tokens that are about to go
                 if self.rolling_stash is not None and self.rolling_stash["position"] > target:
                     self.drop_rolling_checkpoint()
-                # During draft verification the state runs ahead of the accepted K/V position, so rewind to the
-                # target position rather than by the checkpoint offset; every side of the pair must be able to
-                # roll back in place, else the pair is restored from a stash
-                if self.recurrent_state.can_rewind_to(target):
+                if terminal:
+                    if (self.last_recurrent_checkpoint_pos or 0) > target:
+                        self.last_recurrent_checkpoint_pos = None
+                elif self.recurrent_state.can_rewind_to(target):
+                    # During draft verification the state runs ahead of the accepted K/V position, so rewind to the
+                    # target position rather than by the checkpoint offset; every side of the pair must be able to
+                    # roll back in place, else the pair is restored from a stash
                     self.recurrent_state.rewind_to(target)
                     # A checkpoint stashed past the target was of the tokens that are going
                     if (self.last_recurrent_checkpoint_pos or 0) > target:
@@ -1142,12 +1180,6 @@ class Job:
                     seq.kv_position = replay_from
                     seq.prefill_complete = False
 
-            # An MTP draft carry refers to the pre-rewind context; drop it so drafting pauses until the next
-            # target forward (or replay prefill) provides a fresh one. Signal the generator that any in-flight
-            # draft verification window must be abandoned.
-            self.mtp_last_hidden = None
-            self.mtp_last_aux = []
-            self.checkpoint_rewound = True
             # Every deferred page held rewound tokens and was truncated above
             self.checkpoint["deferred_pages"].clear()
             off_tokens = self.held_tokens.slice(len(self.checkpoint["held_tokens"]), None)
@@ -1158,40 +1190,127 @@ class Job:
             self.held_k_tokens = self.checkpoint["held_k_tokens"].clone()
             self.held_k_probs = self.checkpoint["held_k_probs"].clone()
             self.held_logits = self.checkpoint["held_logits"].clone()
-            # The checkpoint stays in place (offset 0, explored tokens) in case the resampled token is
-            # rejected too. The caller emits the restored buffers right away, so what a second rewind
-            # must restore is the empty state after that emit, not the pre-match contents again
-            self.checkpoint["offset"] = 0
-            self.checkpoint["held_text"] = ""
-            for k in ("held_tokens", "held_probs", "held_k_tokens", "held_k_probs", "held_logits"):
-                self.checkpoint[k].clear()
+
+            if terminal:
+                self.checkpoint = None
+            else:
+                # An MTP draft carry refers to the pre-rewind context; drop it so drafting pauses until the next
+                # target forward (or replay prefill) provides a fresh one. Signal the generator that any in-flight
+                # draft verification window must be abandoned.
+                self.mtp_last_hidden = None
+                self.mtp_last_aux = []
+                self.checkpoint_rewound = True
+                # The checkpoint stays in place (offset 0, explored tokens) in case the resampled token is
+                # rejected too. The caller emits the restored buffers right away, so what a second rewind
+                # must restore is the empty state after that emit, not the pre-match contents again
+                self.checkpoint["offset"] = 0
+                self.checkpoint["held_text"] = ""
+                for k in ("held_tokens", "held_probs", "held_k_tokens", "held_k_probs", "held_logits"):
+                    self.checkpoint[k].clear()
             return off_tokens, off_text
 
-        if requeue_now:
-            unset_checkpoint()
+        def settle_checkpoint():
+            # A checkpoint opened by a held character starts at its first piece. Once the decode is final, move
+            # it past leading pieces that decode to U+FFFD for good (invalid bytes, a literal U+FFFD): only a
+            # repaired character has to be rewound whole, and nothing else from the hold may be cut. Banned
+            # strings were not checked during the hold, so the checkpoint never moves past text that contains
+            # one or ends in a partial one: it stays put and the banned check below rewinds from there
+            nonlocal held_text_before, before_decoded
+            c = self.checkpoint
+            if c is None or not c.pop("pending", False) or "�" not in self.held_text:
+                # (every prefix decode in the hold ended with U+FFFD, so with none left, none of them is clean)
+                return
+            kept = len(c["held_tokens"])
+            last = len(self.held_tokens) - 1
+            for j in range(last, kept, -1):
+                prefix = self.generator.tokenizer.decode(
+                    self.held_tokens.torch_slice(None, j),
+                    decode_special_tokens = self.decode_special_tokens
+                )[0]
+                if self.held_text.startswith(prefix) and banned_free(prefix):
+                    break
+            else:
+                return
+            if j == last:
+                # Every held piece decoded for good: the current token starts at a clean boundary, after the
+                # repaired text of the pieces before it
+                unset_checkpoint()
+                held_text_before = prefix
+                before_decoded = True
+            else:
+                c["offset"] -= j - kept
+                c["held_text"] = prefix
+                for k in ("held_tokens", "held_probs", "held_k_tokens", "held_k_probs", "held_logits"):
+                    if getattr(self, k):
+                        c[k] = getattr(self, k).slice(None, j)
+                c["explored_tokens"] = [self.held_tokens.torch()[0, j].item()]
 
         # Banned-string matching is suspended for forced tokens (and while more remain queued), so a
         # rewind can never truncate an injection
-        elif (
+        check_banned = (
             self.banned_strings_utf32_offsets is not None
             and self.new_tokens > 0
             and not forced_sample
             and self.forced_ids is None
-        ):
+        )
+
+        # Hold text while it contains an incomplete character (unless this is already the terminal token)
+        if "�" in self.held_text:
+            test_decode = self.generator.tokenizer.decode(
+                self.held_tokens.torch(),
+                decode_special_tokens = self.decode_special_tokens
+            )[0]
+            if test_decode.endswith("�") and len(test_decode) <= self.stop_string_max_length + 20:
+                if terminal_reason is None:
+                    # The trailing character may still be completed by upcoming tokens; keep holding, but not
+                    # forever, in case a broken generation never completes the character. Its pieces don't
+                    # decode on their own, so under banned strings the checkpoint covers it from the first one
+                    # (and keeps counting every held token), and a rewind takes the whole character
+                    if requeue_now:
+                        # Nothing rewinds past a requeue: the pieces carry over to the next segment instead
+                        unset_checkpoint()
+                    elif check_banned:
+                        opens = self.checkpoint is None or self.checkpoint["offset"] == 0
+                        set_checkpoint()
+                        if opens:
+                            self.checkpoint["pending"] = True
+                    return emit(results)
+            # Tail is complete (or no more tokens are coming): adopt the full decode as the held text.
+            # Any remaining replacement characters are interior or truncated at EOS and cannot be repaired
+            self.held_text = test_decode
+            settle_checkpoint()
+
+        suppressed_text = None
+        suppressed_tokens = None
+
+        if requeue_now and terminal_reason is None:
+            unset_checkpoint()
+
+        elif check_banned:
+            lower_text = self.held_text.lower()
             match = ext.partial_strings_match(
-                np.frombuffer(self.held_text.lower().encode("utf-32-le"), dtype = np.uint8),
+                np.frombuffer(lower_text.encode("utf-32-le"), dtype = np.uint8),
                 self.banned_strings_utf32_offsets,
                 self.banned_strings_utf32_buffer
             )
+            if match == -2 and terminal_reason is not None:
+                # No further tokens are coming: a trailing partial prefix cannot complete,
+                # but it may have masked an actual complete banned string starting later in held_text
+                match = _find_earliest_full_match(lower_text, self.banned_strings)
+
             if match >= 0:
                 set_checkpoint()
-                offending_tokens, offending_text = rewind_checkpoint()
-                return emit(
-                    results,
-                    emit_held = True,
-                    suppressed_text = offending_text,
-                    suppressed_tokens = offending_tokens
-                )
+                if terminal_reason is not None:
+                    # Suppress offending tokens and end cleanly without entering a resampling loop
+                    suppressed_tokens, suppressed_text = rewind_checkpoint(terminal = True)
+                else:
+                    offending_tokens, offending_text = rewind_checkpoint()
+                    return emit(
+                        results,
+                        emit_held = True,
+                        suppressed_text = offending_text,
+                        suppressed_tokens = offending_tokens
+                    )
             elif match == -2:
                 set_checkpoint()
                 return emit(results)
@@ -1205,22 +1324,41 @@ class Job:
                 self.stop_strings_utf32_offsets,
                 self.stop_strings_utf32_buffer
             )
+            if match == -2 and terminal_reason is not None:
+                # No further tokens are coming: check whether a complete stop string is present
+                # after an earlier trailing partial prefix
+                match = _find_earliest_full_match(self.held_text, self.stop_strings)
+
             if match >= 0:
                 held = self.held_text[match:]
                 self.held_text = self.held_text[:match]
                 for s in self.stop_strings:
-                    if held.startswith(s):
+                    if s and held.startswith(s):
                         return emit(
                             results,
                             emit_eos = True,
                             emit_held = True,
                             eos_reason = "stop_string",
                             stop_string = s,
-                            rem_held_text = held
+                            rem_held_text = held,
+                            suppressed_text = suppressed_text,
+                            suppressed_tokens = suppressed_tokens,
                         )
                 assert False, "Detected stop string but couldn't identify it (logic error)"
             if match == -2:
                 return emit(results)
+
+        # Stop if we reach max_new_tokens or a filter completed. Exact: a limit reached inside a speculative
+        # window is fine, the generator rejects the window's remaining draft positions when a job ends mid-window
+        if terminal_reason is not None:
+            return emit(
+                results,
+                emit_eos = True,
+                emit_held = True,
+                eos_reason = terminal_reason,
+                suppressed_text = suppressed_text,
+                suppressed_tokens = suppressed_tokens,
+            )
 
         # Stop if loop is detected
         if self.loop_detector:

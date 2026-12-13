@@ -7,6 +7,16 @@ The block paths in `generator/generator.py` use the same validity rule for DFly 
 DFlash. Drop the delta once the upstream calibrator ignores non-finite labels and its
 sequential and block paths pass `tests/test_draft_confidence_nonfinite.py`.
 
+L-046 ports L-020 to `generator/generator.py`. Keep the job-local exception classifier,
+the failed row through readback and draft bookkeeping, and the final call to
+`reap_failed_job`. On the next engine update, run `tests/test_sampling_error_class_.py`,
+`tests/test_sampling_containment_cpu_.py` and `rocm_tools/sampling_containment_check.py`
+on a recurrent model before dropping this delta.
+
+L-047 changes `generator/job.py` in the native candidate. Preserve terminal text matching
+after UTF-8 repair and before the length or filter flush. Compare the banned-string
+checkpoint against `tests/test_terminal_strings.py` when updating the engine.
+
 ## Legacy backend
 
 Kernel changes follow the sibling rule: new files go under `exllamav3/exllamav3_ext/rocm/`, and upstream `.cu`/`.cpp` files are never edited. This log covers edits to **upstream-owned Python** under `exllamav3/`, excluding `rocm_py/` and `exllamav3_ext/`. The maintainer allows these edits for ROCm, provided each one is recorded here so it can be re-applied after a rebase:

@@ -13,13 +13,13 @@ from ..ext import exllamav3_ext as ext
 
 logger = logging.getLogger(__name__)
 from ..util.memory import malloc_trim
-from .pagetable import PageTable, is_content_hash
+from .pagetable import PageTable, is_content_hash, random_hash
 from .cpu_cache import CPUPageCache
 from .disk_cache import DiskPageCache
 from .draft_confidence import DraftConfidenceCalibrator
 from ..model.moe_cpu_host import set_moe_cpu_hot
 from ..modules.block_sparse_mlp_cpu import promote_tick
-from .job import Job
+from .job import Job, NonFiniteLogits
 from .pagetable import prev_ids
 from .filter import Filter
 from concurrent.futures import ThreadPoolExecutor
@@ -38,6 +38,41 @@ _NO_BATCH_READBACK = False
 
 # Hot CPU MoE polling through plain (non-speculative) decode, see iterate(); EXL3_MOE_CPU_DECODE_HOT=0 disables
 _DECODE_HOT = os.environ.get("EXL3_MOE_CPU_DECODE_HOT", "1") != "0"
+
+# Substrings of the RuntimeError text torch and the extension raise for a device-side failure (on
+# both CUDA and HIP). Such an error may leave the stream or the cache unusable, so it is never
+# contained to one job
+_DEVICE_ERROR_MARKERS = (
+    "CUDA error", "HIP error", "hipError", "cudaError", "device-side assert", "illegal memory access",
+    "illegal instruction", "unspecified launch failure",
+)
+
+
+def _is_job_local_error(error: BaseException) -> bool:
+    """
+    Whether an exception raised while preparing or sampling one job's logits can be contained to that
+    job: an ordinary Exception (a filter, a custom sampler, a penalty or stop-string step), but not a
+    device error, not non-finite logits from the forward pass (a kernel fault, whose K/V may sit in
+    pages other jobs reuse) and not a BaseException such as KeyboardInterrupt or CancelledError. The chain is
+    checked as well, the explicit cause (raise ... from e) or else the implicit context (an exception raised while
+    handling another), so a filter or sampler that wraps a device error does not make it local
+    """
+    accelerator_error = getattr(torch, "AcceleratorError", None)
+    seen = set()
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        if not isinstance(error, Exception):
+            return False
+        if isinstance(error, NonFiniteLogits):
+            return False
+        if accelerator_error is not None and isinstance(error, accelerator_error):
+            return False
+        text = str(error)
+        if any(m in text for m in _DEVICE_ERROR_MARKERS):
+            return False
+        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+    return True
+
 
 class Generator:
 
@@ -1912,22 +1947,40 @@ class Generator:
         p_cache_seqlens = params.get("cache_seqlens")
         params = None
 
+        # A job whose filters, masks, past IDs or sampling raise is recorded here and skipped for the rest of the
+        # round, but keeps its batch row: logit_mapping, accepted_lengths and the draft/state index j stay aligned
+        # for the other jobs. Its pages are rolled back to the round's start right away (_rollback_failed_pages),
+        # and it is reaped once the post-sampling bookkeeping (calibrator, draft-cache updates) is done. Without
+        # this the exception escaped iterate(), and AsyncGenerator latched it for every job.
+        failed_jobs = {}
+
+        def contain(job_, error_, a_, b_):
+            if self._contain_sampling_error(job_, error_, failed_jobs):
+                self._rollback_failed_pages(job_, seq_kvp[a_:b_], seq_bi[a_:b_])
+
         # Background filters were launched before forward(); synchronous filters run now to overlap CPU work with
         # queued GPU execution as much as possible.
-        for job in batch_jobs:
-            if job.new_tokens < 0: continue
-            assert len(job.logit_masks) == 0
-            for f in job.filters:
-                if not f.is_active: continue
-                if f.use_background_worker():
-                    job.logit_masks.append(None)
-                else:
-                    job.logit_masks.append(f.get_next_logit_mask())
+        for job, a, b in zip(self.active_jobs, logit_mapping[:-1], logit_mapping[1:]):
+            if a == b or job.new_tokens < 0: continue
+            try:
+                assert len(job.logit_masks) == 0
+                for f in job.filters:
+                    if not f.is_active: continue
+                    if f.use_background_worker():
+                        job.logit_masks.append(None)
+                    else:
+                        job.logit_masks.append(f.get_next_logit_mask())
+            except Exception as e:
+                contain(job, e, a, b)
 
         # Prepare past IDs (for sequences that need them for repetition penalty etc.) and logit masks where needed
-        for job in batch_jobs:
-            job.prepare_logit_mask()
-            job.prepare_sampling_past_ids()
+        for job, a, b in zip(self.active_jobs, logit_mapping[:-1], logit_mapping[1:]):
+            if a == b or id(job) in failed_jobs: continue
+            try:
+                job.prepare_logit_mask()
+                job.prepare_sampling_past_ids()
+            except Exception as e:
+                contain(job, e, a, b)
 
         # TODO: Batch sampling
         # Pass to jobs to sample
@@ -1979,28 +2032,47 @@ class Generator:
             launched = []
             for job, a, b in zip(self.active_jobs, logit_mapping[:-1], logit_mapping[1:]):
                 if a == b: continue
+                k = len(launched)
                 token_logits = batch_logits[a:b, :, :]
-                sampled = job.receive_logits(token_logits)
-                next_token = sampled[0]
-                if next_token.is_cuda and next_token.numel() == 1:
-                    k = len(launched)
-                    pinned[k:k + 1].copy_(next_token.view(1, 1), non_blocking = True)
-                    sampled = (pinned[k:k + 1],) + sampled[1:]
-                launched.append((job, token_logits, sampled))
+                # A failed job keeps its place in launched (sampled None) so the pinned rows stay one per job
+                sampled = None
+                if id(job) not in failed_jobs:
+                    try:
+                        sampled = job.receive_logits(token_logits)
+                    except Exception as e:
+                        contain(job, e, a, b)
+                if sampled is not None:
+                    next_token = sampled[0]
+                    if next_token.is_cuda and next_token.numel() == 1:
+                        pinned[k:k + 1].copy_(next_token.view(1, 1), non_blocking = True)
+                        sampled = (pinned[k:k + 1],) + sampled[1:]
+                launched.append((job, a, b, token_logits, sampled))
             if launched:
                 self._sync_verify_pass(batch_logits.device)
-                # The sampled tokens are the next forward's inputs
-                self.model.prefetch_tokens([t for _, _, s in launched for t in s[0].view(-1).tolist()])
+                # The sampled tokens are the next forward's inputs (skip jobs whose sampling failed)
+                self.model.prefetch_tokens([t for *_, s in launched if s is not None for t in s[0].view(-1).tolist()])
 
-            for job, token_logits, (next_token, next_k_tokens, next_k_probs, next_prob) in launched:
-                eos, sampled_token, rq = job.receive_sample(
-                    token_logits,
-                    next_token,
-                    next_k_tokens,
-                    next_k_probs,
-                    next_prob,
-                    results,
-                )
+            for job, a, b, token_logits, sampled in launched:
+                # A failed job keeps its row in accepted_lengths and is left out of the draft carry updates
+                if sampled is None or id(job) in failed_jobs:
+                    rewound_jobs.add(id(job))
+                    accepted_lengths.append(1)
+                    continue
+                next_token, next_k_tokens, next_k_probs, next_prob = sampled
+                try:
+                    eos, sampled_token, rq = job.receive_sample(
+                        token_logits,
+                        next_token,
+                        next_k_tokens,
+                        next_k_probs,
+                        next_prob,
+                        results,
+                    )
+                except Exception as e:
+                    contain(job, e, a, b)
+                    rewound_jobs.add(id(job))
+                    accepted_lengths.append(1)
+                    continue
                 # Single-token rewinds need no batch cleanup, but the post-batch draft carry update must still be
                 # suppressed so it doesn't resurrect a stale MTP state
                 if job.checkpoint_rewound:
@@ -2044,18 +2116,23 @@ class Generator:
                     and not any(f.is_active or f.trigger_token is not None for f in job.filters)
                     and not job.sampler.reqs_past_ids
                 )
-                if not batchable:
+                if not batchable or id(job) in failed_jobs:
                     continue
                 job_logits = batch_logits[a:b, :, :]
                 rng_state = job.rng.getstate()
                 staged = []
-                for i in range(W):
-                    sampled = job.receive_logits(job_logits[:, i:i + 1, :])
-                    is_cuda = sampled[0].is_cuda and sampled[0].numel() == 1
-                    if is_cuda:
-                        pinned_w[r:r + 1, i:i + 1].copy_(sampled[0].view(1, 1), non_blocking = True)
-                        sampled = (pinned_w[r:r + 1, i:i + 1],) + sampled[1:]
-                    staged.append((sampled, False))
+                try:
+                    for i in range(W):
+                        sampled = job.receive_logits(job_logits[:, i:i + 1, :])
+                        is_cuda = sampled[0].is_cuda and sampled[0].numel() == 1
+                        if is_cuda:
+                            pinned_w[r:r + 1, i:i + 1].copy_(sampled[0].view(1, 1), non_blocking = True)
+                            sampled = (pinned_w[r:r + 1, i:i + 1],) + sampled[1:]
+                        staged.append((sampled, False))
+                except Exception as e:
+                    # Nothing staged for this job: the walk below skips it by failed_jobs
+                    contain(job, e, a, b)
+                    continue
                 staged_jobs[id(job)] = (staged, rng_state)
             # Also with nothing staged: the serial walk below waits for this pass anyway
             self._sync_verify_pass(batch_logits.device)
@@ -2074,109 +2151,128 @@ class Generator:
                 # take the serial loop: a dormant triggered filter can activate on a token inside the window
                 # and constrain the positions after it, and a pending constrain_output_now injection is
                 # consumed one token per sampled position
+                if id(job) in failed_jobs:
+                    rewound_jobs.add(id(job))
+                    accepted_lengths.append(accepted_length)
+                    j += 1
+                    continue
+
                 staged = None
                 st = staged_jobs.get(id(job))
                 if st is not None:
                     staged, rng_state = st
-                for i in range(W):
-                    positions_used = i + 1
-                    token_logits = job_logits[:, i:i + 1, :]
-                    if staged is not None:
-                        (next_token, next_k_tokens, next_k_probs, next_prob), _ = staged[i]
-                    else:
-                        next_token, next_k_tokens, next_k_probs, next_prob = job.receive_logits(
+                try:
+                    for i in range(W):
+                        positions_used = i + 1
+                        token_logits = job_logits[:, i:i + 1, :]
+                        if staged is not None:
+                            (next_token, next_k_tokens, next_k_probs, next_prob), _ = staged[i]
+                        else:
+                            next_token, next_k_tokens, next_k_probs, next_prob = job.receive_logits(
+                                token_logits,
+                            )
+                        eos, sampled_token, rq = job.receive_sample(
                             token_logits,
+                            next_token,
+                            next_k_tokens,
+                            next_k_probs,
+                            next_prob,
+                            results,
                         )
-                    eos, sampled_token, rq = job.receive_sample(
-                        token_logits,
-                        next_token,
-                        next_k_tokens,
-                        next_k_probs,
-                        next_prob,
-                        results,
-                    )
 
-                    # Requeue. Requeueing is only supported for single-sequence jobs because the replacement job
-                    # uses the full sequence generated so far as its next prompt. Unconsumed draft positions must
-                    # be rejected here so the recurrent state and page positions match the accepted sequence
-                    # before the requeue stash.
-                    if len(job.sequences) == 1 and rq:
-                        if draft_tokens is not None:
-                            rejected = reject_remainder(job, j, i, batch_states)
-                        requeuing_jobs.append(job)
-                        break
-
-                    # EOS. Stop sampling this job immediately once a stop condition, filter condition or max
-                    # token limit produces an EOS event. Draft positions from the EOS position onward were fed
-                    # to verification but never resolved; count them as rejected so accepted + rejected equals
-                    # the number of drafted positions (no cache/state rollback needed, the pages are released).
-                    # The EOS stream event was already built inside receive_sample, so patch its counter too
-                    if eos:
-                        num_unresolved = batch_logits.shape[1] - 1 - i if draft_tokens is not None else 0
-                        if num_unresolved:
-                            job.rejected_draft_tokens += num_unresolved
-                            for r_ in reversed(results):
-                                if r_.get("eos") and r_["job"] is job:
-                                    if "rejected_draft_tokens" in r_:
-                                        r_["rejected_draft_tokens"] = job.rejected_draft_tokens
-                                    break
-                        completed_jobs.append(job)
-                        break
-
-                    # A banned-string match inside receive_sample just rewound the job, resetting cache pages and
-                    # rolling back or replacing any recurrent state. The remaining logit positions extend a
-                    # sequence that no longer exists, so abandon them; everything is already consistent, and the
-                    # usual rejection rollback and state normalization must not run on top of the rewind.
-                    if job.checkpoint_rewound:
-                        job.checkpoint_rewound = False
-                        rewound_jobs.add(id(job))
-                        if draft_tokens is not None:
-                            job.rejected_draft_tokens += batch_logits.shape[1] - 1 - i
-                            rejected = -1
-                        break
-
-                    # Continue sampling from logit batch as long as result matches draft, unless hitting
-                    # checkpoint mark. For speculative decoding, consume additional logits only while the
-                    # sampled target token matches the draft token. A recurrent checkpoint boundary also stops
-                    # draft acceptance so state can be stashed at an exact page boundary.
-                    if draft_tokens is not None and i < batch_logits.shape[1] - 1:
-                        cp_boundary = batch_states is not None and job.is_stash_boundary()
-                        if draft_tokens[j, i].item() != sampled_token.item() or cp_boundary:
-                            rejected = reject_remainder(job, j, i, batch_states)
+                        # Requeue. Requeueing is only supported for single-sequence jobs because the replacement job
+                        # uses the full sequence generated so far as its next prompt. Unconsumed draft positions must
+                        # be rejected here so the recurrent state and page positions match the accepted sequence
+                        # before the requeue stash.
+                        if len(job.sequences) == 1 and rq:
+                            if draft_tokens is not None:
+                                rejected = reject_remainder(job, j, i, batch_states)
+                            requeuing_jobs.append(job)
                             break
 
-                        # Accept draft token
-                        else:
-                            job.accepted_draft_tokens += 1
-                            accepted_length += 1
+                        # EOS. Stop sampling this job immediately once a stop condition, filter condition or max
+                        # token limit produces an EOS event. Draft positions from the EOS position onward were fed
+                        # to verification but never resolved; count them as rejected so accepted + rejected equals
+                        # the number of drafted positions (no cache/state rollback needed, the pages are released).
+                        # The EOS stream event was already built inside receive_sample, so patch its counter too
+                        if eos:
+                            num_unresolved = batch_logits.shape[1] - 1 - i if draft_tokens is not None else 0
+                            if num_unresolved:
+                                job.rejected_draft_tokens += num_unresolved
+                                for r_ in reversed(results):
+                                    if r_.get("eos") and r_["job"] is job:
+                                        if "rejected_draft_tokens" in r_:
+                                            r_["rejected_draft_tokens"] = job.rejected_draft_tokens
+                                        break
+                            completed_jobs.append(job)
+                            break
 
-                            # Advance filters
-                            for f in job.filters:
-                                if not f.is_active: continue
-                                # Both lists take one entry per active filter (prepare_logit_mask indexes them
-                                # in step)
-                                if f.use_background_worker():
-                                    job.filter_futures.append(self.filter_pool.submit(f.get_next_logit_mask))
-                                    job.logit_masks.append(None)
-                                else:
-                                    job.logit_masks.append(f.get_next_logit_mask())
-                                    job.filter_futures.append(None)
+                        # A banned-string match inside receive_sample just rewound the job, resetting cache pages and
+                        # rolling back or replacing any recurrent state. The remaining logit positions extend a
+                        # sequence that no longer exists, so abandon them; everything is already consistent, and the
+                        # usual rejection rollback and state normalization must not run on top of the rewind.
+                        if job.checkpoint_rewound:
+                            job.checkpoint_rewound = False
+                            rewound_jobs.add(id(job))
+                            if draft_tokens is not None:
+                                job.rejected_draft_tokens += batch_logits.shape[1] - 1 - i
+                                rejected = -1
+                            break
 
-                            # Update masks and past IDs
-                            job.prepare_logit_mask()
-                            job.prepare_sampling_past_ids()
+                        # Continue sampling from logit batch as long as result matches draft, unless hitting
+                        # checkpoint mark. For speculative decoding, consume additional logits only while the
+                        # sampled target token matches the draft token. A recurrent checkpoint boundary also stops
+                        # draft acceptance so state can be stashed at an exact page boundary.
+                        if draft_tokens is not None and i < batch_logits.shape[1] - 1:
+                            cp_boundary = batch_states is not None and job.is_stash_boundary()
+                            if draft_tokens[j, i].item() != sampled_token.item() or cp_boundary:
+                                rejected = reject_remainder(job, j, i, batch_states)
+                                break
 
-                if staged is not None and positions_used < W:
-                    # The serial loop would have drawn one sampler seed per position it reached; pass 1 drew
-                    # W. Rewind the job's RNG and replay only the draws that were used, so a seeded stream
-                    # continues exactly as it would have on the serial loop
-                    job.rng.setstate(rng_state)
-                    for _ in range(positions_used):
-                        job.rng.randint(0, (1 << 32) - 1)
+                            # Accept draft token
+                            else:
+                                job.accepted_draft_tokens += 1
+                                accepted_length += 1
 
-                # Make sure outgoing state is valid if entire draft was accepted
-                if batch_states and draft_tokens is not None and rejected == 0:
-                    batch_states[j].rewind(0)
+                                # Advance filters
+                                for f in job.filters:
+                                    if not f.is_active: continue
+                                    # Both lists take one entry per active filter (prepare_logit_mask indexes them
+                                    # in step)
+                                    if f.use_background_worker():
+                                        job.filter_futures.append(self.filter_pool.submit(f.get_next_logit_mask))
+                                        job.logit_masks.append(None)
+                                    else:
+                                        job.logit_masks.append(f.get_next_logit_mask())
+                                        job.filter_futures.append(None)
+
+                                # Update masks and past IDs
+                                job.prepare_logit_mask()
+                                job.prepare_sampling_past_ids()
+
+                    if staged is not None and positions_used < W:
+                        # The serial loop would have drawn one sampler seed per position it reached; pass 1 drew
+                        # W. Rewind the job's RNG and replay only the draws that were used, so a seeded stream
+                        # continues exactly as it would have on the serial loop
+                        job.rng.setstate(rng_state)
+                        for _ in range(positions_used):
+                            job.rng.randint(0, (1 << 32) - 1)
+
+                    # Make sure outgoing state is valid if entire draft was accepted
+                    if batch_states and draft_tokens is not None and rejected == 0:
+                        batch_states[j].rewind(0)
+                except Exception as e:
+                    # Drop the job from this round's bookkeeping; it keeps its row (accepted_lengths, j) so the rows
+                    # after it stay aligned. Its RNG and state no longer matter; its pages are rolled back to the
+                    # round's start now, before the next job can hash a page into one of them, and released below
+                    contain(job, e, a, b)
+                    rewound_jobs.add(id(job))
+                    for pending in (completed_jobs, requeuing_jobs):
+                        if job in pending:
+                            pending.remove(job)
+                    accepted_lengths.append(accepted_length)
+                    j += 1
+                    continue
 
                 # Record per-round draft stats. Skip abandoned windows (banned-string rewind);
                 # checkpoint-boundary truncations are rare enough to count as ordinary rejections.
@@ -2195,7 +2291,12 @@ class Generator:
                 j += 1
 
         if self.sparse_head is not None:
-            self._sparse_head_update(batch_jobs, accepted_lengths)
+            # A failed job's row carries no accepted tokens: leave it out of the sparse head's statistics
+            if failed_jobs:
+                kept = [(job, n) for job, n in zip(batch_jobs, accepted_lengths) if id(job) not in failed_jobs]
+                self._sparse_head_update([job for job, _ in kept], [n for _, n in kept])
+            else:
+                self._sparse_head_update(batch_jobs, accepted_lengths)
 
         # Update the draft-confidence calibration with this round's verification outcomes (any
         # draft-model mode)
@@ -2303,6 +2404,8 @@ class Generator:
         # Requeued recurrent jobs may stash the last checkpoint first so the next queued job can resume from cached
         # recurrent state.
         num_jobs = self.num_remaining_jobs()
+        for job, error in failed_jobs.values():
+            self.reap_failed_job(job, error, results)
         for job in completed_jobs + requeuing_jobs:
             if job in requeuing_jobs and self.recurrent_cache is not None:
                 job.maybe_stash_recurrent(self.recurrent_cache, PAGE_SIZE)
@@ -2319,6 +2422,79 @@ class Generator:
         # Defrag. Physical page indices can only be compacted when no active block tables are using them.
         if num_jobs and not self.num_remaining_jobs():
             self.on_queue_drained()
+
+
+    def _contain_sampling_error(self, job, error, failed_jobs: dict) -> bool:
+        """
+        Record a failure raised while preparing or sampling one job's logits so iterate_gen can reap that job
+        alone, after the bookkeeping that indexes jobs by batch row. Returns whether the job was newly recorded
+        (iterate_gen then rolls its pages back at once). A device error, non-finite logits, or anything that is
+        not an ordinary Exception, is re-raised: it stays fatal for the generator, as before.
+        """
+        if not _is_job_local_error(error):
+            raise error
+        logger.error("Sampling failed for job %s; dropping that job only", job, exc_info = error)
+        if id(job) in failed_jobs:
+            return False
+        failed_jobs[id(job)] = (job, error)
+        return True
+
+
+    def _rollback_failed_pages(self, job, starts: list, bis: list):
+        """
+        Return the pages of a job whose sampling failed this round to their state at the start of the round, before
+        reap_failed_job releases them. The round already wrote its input window into the pages (decode staging or
+        get_input_ids_list), and receive_sample may have hashed a page it completed, but the failed job skips the
+        rest of the round: reject_remainder, and the draft-cache updates (MTP prefill, DFlash, recurrent drafter).
+        Released as they are, the pages would offer later prompts K/V that is not valid: a page past the start
+        holds draft K/V with no link to the page before it, so it reads as the root of a sequence outside any
+        cache_salt, and the draft cache behind the window is stale. The K/V before the round's start position is
+        valid and is kept.
+
+        This runs as soon as the failure is contained, before the next job in the batch samples: a page this job
+        hashed is still its own then (ref_count 1), and taking the hash back keeps the next job that completes the
+        same content from switching to it (hash_completed_page) and keeping it. Pages another job references (a
+        page this job switched to when it hashed it, a twin an earlier job or prompt published) are left alone; the
+        job's own copy of such a page was already released and is truncated here too.
+        """
+        by_index = None
+        for seq, start, bi in zip(job.sequences, starts, bis):
+            pages = getattr(seq, "allocated_pages", None)
+            if not pages:
+                continue
+            p_start, offset = divmod(start, PAGE_SIZE)
+
+            # The page holding the start position: keep its K/V up to the start, and take back the content hash if
+            # the round completed it
+            page = pages[p_start]
+            if page.ref_count == 1 and page.kv_position > offset:
+                if page.kv_position == PAGE_SIZE and is_content_hash(page.phash):
+                    page.update_hash(random_hash())
+                page.kv_position = offset
+                page.can_revert = False
+
+            # A page the round completed and swapped for a referenced twin (hash_completed_page) left the job's own
+            # copy unreferenced, complete and still linked, with this round's K/V in it. Only pages before the
+            # current position can have completed
+            p_end = min(seq.kv_position // PAGE_SIZE, len(pages) - 1)
+            orig_indices = bi[0, p_start:p_end + 1].tolist()
+            for pi, orig_index in enumerate(orig_indices, p_start):
+                if pages[pi].page_index == orig_index:
+                    continue
+                if by_index is None:
+                    by_index = {p.page_index: p for p in self.pagetable.all_pages}
+                orig = by_index.get(orig_index)
+                cut = offset if pi == p_start else 0
+                if orig is not None and orig.ref_count == 0 and orig.kv_position > cut \
+                        and not is_content_hash(orig.phash):
+                    orig.kv_position = cut
+                    orig.can_revert = False
+
+            # Pages past the start: clear the ones the round wrote or linked. A page not touched since it was
+            # allocated can still be reverted to the cached page it was taken from, so leave it be
+            for page in pages[p_start + 1:]:
+                if page.ref_count == 1 and not page.can_revert:
+                    page.make_unique()
 
 
     def reap_pipeline_failures(self, results: list):

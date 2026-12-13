@@ -23,6 +23,8 @@ import torch
 from exllamav3.generator.job import Job
 from exllamav3.constants import PAGE_SIZE
 
+pytestmark = pytest.mark.nogpu
+
 CACHE = 4096
 CHUNK = 2048
 
@@ -32,6 +34,10 @@ def stand_in_generator(num_draft_tokens):
         pagetable = SimpleNamespace(max_pages = CACHE // PAGE_SIZE, referenced_pages = {}),
         max_total_tokens = CACHE,
         num_draft_tokens = num_draft_tokens,
+        # 1.7.2 sizes the room and requeue window by max(num_draft_tokens, hybrid_draft_tokens)
+        # (Generator.__init__); no hybrid drafting here, so both are the drafter's window
+        hybrid_draft_tokens = 0,
+        max_draft_tokens = num_draft_tokens,
         max_batch_size = 1,
         recurrent_cache = None,
         recurrent_checkpoint_interval = PAGE_SIZE,

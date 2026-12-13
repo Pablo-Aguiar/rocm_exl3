@@ -1,7 +1,8 @@
 """
 Which sampling exceptions Generator.iterate_gen contains to one job (PLAN F5). Ordinary exceptions
-from a filter, sampler or stop-string step are job-local; device errors and BaseExceptions stay
-fatal for the generator. The model-level behaviour is checked by
+from a filter, sampler or stop-string step are job-local; device errors, non-finite logits and
+BaseExceptions stay fatal for the generator. tests/test_sampling_containment_cpu_.py drives
+iterate_gen itself with stub jobs; the model-level behaviour is checked by
 rocm_tools/sampling_containment_check.py. No GPU or model needed.
 """
 import os, sys
@@ -13,6 +14,9 @@ import pytest
 import torch
 
 from exllamav3.generator.generator import Generator, _is_job_local_error
+from exllamav3.generator.job import NonFiniteLogits
+
+pytestmark = pytest.mark.nogpu
 
 
 @pytest.mark.parametrize("error", [
@@ -27,6 +31,9 @@ def test_job_local(error):
     RuntimeError("HIP error: an illegal memory access was encountered"),
     RuntimeError("CUDA error: device-side assert triggered"),
     RuntimeError("hipErrorLaunchFailure"),
+    RuntimeError("cudaErrorIllegalAddress"),
+    RuntimeError("an illegal instruction was encountered"),
+    NonFiniteLogits("Job 0 (serial 1) produced 3 non-finite logits"),
     KeyboardInterrupt(), CancelledError(), SystemExit(1),
 ])
 def test_fatal(error):

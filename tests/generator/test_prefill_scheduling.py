@@ -34,6 +34,7 @@ class StubJob:
 def make_generator(jobs, shared_chunk_size = 2048, prefill_cooldown = 0):
     counts = SimpleNamespace(gen = 0)
     g = Generator.__new__(Generator)
+    g.model = SimpleNamespace(config = SimpleNamespace(moe_cpu_hosts = {}))
     g.cache = SimpleNamespace(initialized = True, owner_serial = None)
     g.draft_cache = None
     g.pending_jobs = []

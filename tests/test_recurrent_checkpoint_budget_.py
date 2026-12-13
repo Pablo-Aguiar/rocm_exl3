@@ -21,6 +21,8 @@ import torch
 from exllamav3.cache import recurrent
 from exllamav3.cache.recurrent import RecurrentCache, host_pool
 
+pytestmark = pytest.mark.nogpu
+
 
 @pytest.fixture(autouse = True)
 def fresh_pool(monkeypatch):

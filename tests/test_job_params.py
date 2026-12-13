@@ -1,8 +1,11 @@
 import os, sys, unittest
 from unittest.mock import patch
+import pytest
 import torch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from exllamav3.generator.job import Job
+
+pytestmark = pytest.mark.nogpu
 
 
 class JobParamsTest(unittest.TestCase):

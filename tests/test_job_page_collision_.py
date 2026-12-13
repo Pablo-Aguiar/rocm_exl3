@@ -1,11 +1,14 @@
 """Regression test for 933d91dd in Job.hash_page without upstream's pipelined prefill."""
 
 from types import SimpleNamespace
+import pytest
 import torch
 
 from exllamav3.constants import PAGE_SIZE
 from exllamav3.generator.job import Job
 from exllamav3.generator.pagetable import tensor_hash_checksum
+
+pytestmark = pytest.mark.nogpu
 
 
 class _FakeCache:
@@ -69,6 +72,9 @@ def test_hash_page_collides_with_pending_prefill_page():
         recurrent_cache=None,
         cache=main_cache,
         draft_cache=draft_cache,
+        # 1.7.2: completing a pending page flushes the prefill pipeline first (Job.pipeline_flush);
+        # no pipeline here, as on a single-device generator
+        pipeline=None,
     )
 
     job.hash_completed_page(seq, 1)

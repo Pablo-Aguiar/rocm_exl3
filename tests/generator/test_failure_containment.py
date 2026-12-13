@@ -14,6 +14,7 @@ stub jobs, so the test exercises only the scheduling/cleanup logic.
 """
 
 import logging
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -70,6 +71,7 @@ def make_generator(pending, active = (), max_batch_size = 16):
     generator = Generator.__new__(Generator)
     generator.pipeline = None
     generator.pagetable = StubPagetable()
+    generator.model = SimpleNamespace(config = SimpleNamespace(moe_cpu_hosts = {}))
     generator.pending_jobs = list(pending)
     generator.active_jobs = list(active)
     generator.max_batch_size = max_batch_size

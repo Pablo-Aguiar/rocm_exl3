@@ -5,10 +5,13 @@ integer") from inside Generator.iterate(), outside the per-job error containment
 AsyncGenerator.error and failed every later request until restart.
 """
 import math
+import pytest
 import torch
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from exllamav3.generator.draft_confidence import DraftConfidenceCalibrator
+
+pytestmark = pytest.mark.nogpu
 
 
 def _trained():
