@@ -1,9 +1,38 @@
 #pragma once
 
+// The GEMM / multi-GEMM wrappers (slab loop, input Hadamard, grid barriers) and the shape table
+// (exl3_kernel_map.cuh) are shared; the backend supplies the tile inner: tensor-core MMA with cp.async
+// pipelines (CUDA) or WMMA on RDNA (rocm/quant)
 #include "exl3_kernel_map.cuh"
 #include "hadamard_inner.cuh"
-#include "exl3_gemm_inner.cuh"
+#if defined(USE_ROCM)
+    #include "../rocm/quant/exl3_gemm_inner_rdna.cuh"
+#else
+    #include "exl3_gemm_inner.cuh"
+#endif
 #include "exl3_devctx.cuh"
+
+// Slots for the partial sums of blocks sharing a column (exl3_gemm_inner.cuh): calls of up to EXL3_SLOT_ROWS
+// rows through a 16-row tile, when every block of the grid gets a slot. For the architectures whose
+// multiprocessor counts put many blocks on a column; the others keep the hand-over from block to block, which
+// is as fast or faster for them, and the RDNA inner has no such mode
+#if !defined(USE_ROCM) && defined(__CUDA_ARCH__) && (__CUDA_ARCH__ > 890)
+    #define EXL3_SLOT_ARGS(base) \
+        , (TILESIZE_M == 16 && size_m <= EXL3_SLOT_ROWS \
+           && (size_t) gridDim.x * gridDim.z * (EXL3_SLOT_ROWS * TILESIZE_N) <= EXL3_SLOT_FLOATS) \
+              ? (float*) (locks + EXL3_SLOT_OFFSET) : nullptr \
+        , (base)
+#else
+    #define EXL3_SLOT_ARGS(base)
+#endif
+
+// Whole-grid barrier. On ROCm the kernels are plain launches (EXL3_COOP_LAUNCH, coop_autotune.cuh) and sync
+// through a device counter; every block is resident (the grid is at most one block per multiprocessor)
+#if defined(USE_ROCM)
+    #define EXL3_GRID_SYNC() group_barrier(0, gridDim.x * gridDim.y * gridDim.z, locks + EXL3_GRID_BARRIER_OFFSET)
+#else
+    #define EXL3_GRID_SYNC() grid.sync()
+#endif
 
 template<EXL3_GEMM_T_ARGS>
 __global__ __launch_bounds__(EXL3_GEMM_BASE_THREADS * TILESIZE_K / 16)
@@ -26,7 +55,7 @@ void exl3_gemm_kernel(EXL3_GEMM_ARGS)
                 0.088388347648f  // 1/sqrt(128)
             );
 
-        grid.sync();
+        EXL3_GRID_SYNC();
         A = A_had;
     }
 
@@ -38,15 +67,15 @@ void exl3_gemm_kernel(EXL3_GEMM_ARGS)
     {
         exl3_gemm_kernel_inner
         <bits, half_k, c_fp32, cb, TILESIZE_M, TILESIZE_K, TILESIZE_N, SH_STAGES, FRAG_STAGES, true>
-        (A_, B, C_, MIN(size_m_, 16), size_k, size_n, locks, svh);
+        (A_, B, C_, MIN(size_m_, TILESIZE_M), size_k, size_n, locks, svh, 0 EXL3_SLOT_ARGS(0));
 
-        A_ += 16 * size_k;
-        if constexpr (c_fp32) C_ = (void*) (((float*) C_) + 16 * size_n);
-        else                  C_ = (void*) (((half*) C_) + 16 * size_n);
-        size_m_ -= 16;
+        A_ += TILESIZE_M * size_k;
+        if constexpr (c_fp32) C_ = (void*) (((float*) C_) + TILESIZE_M * size_n);
+        else                  C_ = (void*) (((half*) C_) + TILESIZE_M * size_n);
+        size_m_ -= TILESIZE_M;
 
-        if (size_m_ > 0 || svh)
-            grid.sync();
+        if (size_m_ > 0)
+            EXL3_GRID_SYNC();
     }
 
     // if (svh)
@@ -92,7 +121,7 @@ void exl3_mgemm_kernel(EXL3_MGEMM_ARGS)
     int bszm = MAX(bszm_in, bszm_out);
     auto grid = cg::this_grid();
 
-    #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ > 890)
+    #if (defined(__CUDA_ARCH__) && (__CUDA_ARCH__ > 890)) || defined(USE_ROCM)
         int* barrier_counters_sense = locks + BARRIER_LOCKS_OFFSET;
     #endif
 
@@ -138,7 +167,7 @@ void exl3_mgemm_kernel(EXL3_MGEMM_ARGS)
             }
         }
         __threadfence();
-        grid.sync();
+        EXL3_GRID_SYNC();
         B_indices = v_indices;
         if (B_weights) B_weights = v_weights;
         bszm = bszm_sync;
@@ -146,7 +175,8 @@ void exl3_mgemm_kernel(EXL3_MGEMM_ARGS)
 
     // Sliced mode: the entries are equal-width column slices of fewer source matrices, so the
     // input transform runs once per source (suh_list is per source, A_had holds one slab per
-    // source) with every block cooperating, and each slice then reads its source's slab
+    // source) with every block cooperating, and each slice then reads its source's slab. With
+    // several inputs (bszm_in > 1) the list goes on past the slices with each source's input slab
     if (had_src_list)
     {
         int total_warps = size_m * size_k / 128;
@@ -156,15 +186,16 @@ void exl3_mgemm_kernel(EXL3_MGEMM_ARGS)
         {
             int src = this_warp / total_warps;
             int w = this_warp - src * total_warps;
+            const half* A_src = bszm_in > 1 ? A + had_src_list[bszm_out + src] * size_m * size_k : A;
             had_hf_r_128_inner<true, false>
             (
-                A + w * 128,
+                A_src + w * 128,
                 A_had + src * size_m * size_k + w * 128,
                 suh_list[src] + (w * 128) % size_k,
                 0.088388347648f  // 1/sqrt(128)
             );
         }
-        grid.sync();
+        EXL3_GRID_SYNC();
     }
 
     for (int i = 0; i < bszm; i += gridDim.z)
@@ -204,10 +235,10 @@ void exl3_mgemm_kernel(EXL3_MGEMM_ARGS)
                 );
         }
 
-        #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ > 890)
+        #if (defined(__CUDA_ARCH__) && (__CUDA_ARCH__ > 890)) || defined(USE_ROCM)
             group_barrier(blockIdx.z, gridDim.x, barrier_counters_sense);
         #else
-            grid.sync();
+            EXL3_GRID_SYNC();
         #endif
 
         // Matmul. Per-matrix output width/pointer when the caller supplies the lists
@@ -218,7 +249,8 @@ void exl3_mgemm_kernel(EXL3_MGEMM_ARGS)
         // Column slices write into a wider row (their source matrix's full width)
         int n_stride_j = (n_stride_list && mat_index >= 0) ? n_stride_list[mat_index] : n_j;
         int size_m_ = size_m;
-        half* A_ = A_had + (had_src_list ? had_src_list[mat_index] : j) * size_m * size_k;
+        // Idle z-slots past bszm carry mat_index -1 and never touch A_; guard the table read anyway
+        half* A_ = A_had + ((had_src_list && mat_index >= 0) ? had_src_list[mat_index] : j) * size_m * size_k;
         void* C_;
         if (C_list && mat_index >= 0) C_ = C_list[mat_index];
         else if constexpr (c_fp32) C_ = (void*) (((float*) C) + j * size_m * size_n);
@@ -233,18 +265,19 @@ void exl3_mgemm_kernel(EXL3_MGEMM_ARGS)
 
                 exl3_gemm_kernel_inner
                 <bits, half_k, c_fp32, cb, TILESIZE_M, TILESIZE_K, TILESIZE_N, SH_STAGES, FRAG_STAGES, false>
-                (A_, B, C_, MIN(size_m_, 16), size_k, n_j, locks + lock_offs, nullptr, n_stride_j);
+                (A_, B, C_, MIN(size_m_, TILESIZE_M), size_k, n_j, locks + lock_offs, nullptr, n_stride_j
+                 EXL3_SLOT_ARGS(blockIdx.z * gridDim.x));
             }
 
-            A_ += 16 * size_k;
-            if constexpr (c_fp32) C_ = (void*) (((float*) C_) + 16 * n_stride_j);
-            else                  C_ = (void*) (((half*) C_) + 16 * n_stride_j);
-            size_m_ -= 16;
+            A_ += TILESIZE_M * size_k;
+            if constexpr (c_fp32) C_ = (void*) (((float*) C_) + TILESIZE_M * n_stride_j);
+            else                  C_ = (void*) (((half*) C_) + TILESIZE_M * n_stride_j);
+            size_m_ -= TILESIZE_M;
 
-            #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ > 890)
+            #if (defined(__CUDA_ARCH__) && (__CUDA_ARCH__ > 890)) || defined(USE_ROCM)
                 group_barrier(blockIdx.z, gridDim.x, barrier_counters_sense);
             #else
-                grid.sync();
+                EXL3_GRID_SYNC();
             #endif
         }
 
@@ -289,7 +322,7 @@ void exl3_mgemm_kernel(EXL3_MGEMM_ARGS)
     }
 
     if (B_weights)
-        grid.sync();
+        EXL3_GRID_SYNC();
 
     // Final reduction: each of the num_tokens groups of (bszm / num_tokens) contiguous slots is
     // summed into its own output row (row t for group t), instead of always collapsing into row

@@ -19,6 +19,27 @@
 
 #include "activation_kernels.cuh"
 
+// The act_mul kernels treat x, y and z as flat buffers of x.numel() elements, processed in aligned
+// pairs (half2/float2) with no tail. Refuse anything else on the host, before this op launches anything or
+// records graph params
+
+static void act_mul_check
+(
+    const at::Tensor& x,
+    const at::Tensor& y,
+    const at::Tensor& z
+)
+{
+    TORCH_CHECK_NUMEL(y, x);
+    TORCH_CHECK_NUMEL(z, x);
+    TORCH_CHECK(x.numel() % 2 == 0, "x.numel() must be even");
+    TORCH_CHECK(x.is_contiguous() && y.is_contiguous() && z.is_contiguous(), "x, y and z must be contiguous");
+    TORCH_CHECK(((uintptr_t) x.data_ptr()) % (2 * x.element_size()) == 0 &&
+                ((uintptr_t) y.data_ptr()) % (2 * y.element_size()) == 0 &&
+                ((uintptr_t) z.data_ptr()) % (2 * z.element_size()) == 0, "x, y and z must be aligned to element pairs");
+    TORCH_CHECK(x.is_cuda() && y.device() == x.device() && z.device() == x.device(), "x, y and z must be on the same CUDA device");
+}
+
 // silu(x) * y -> z, in-place if z == x or z == y
 
 void silu_mul_gr
@@ -30,6 +51,8 @@ void silu_mul_gr
     Graph* graph
 )
 {
+    act_mul_check(x, y, z);
+
     const at::cuda::OptionalCUDAGuard device_guard(x.device());
     cudaStream_t stream = graph ? graph->capture_stream : at::cuda::getCurrentCUDAStream().stream();
 
@@ -47,6 +70,7 @@ void silu_mul_gr
     TORCH_CHECK_DTYPE(z, kHalf);
 
     size_t numel = x.numel();
+    if (!numel) return;
     size_t blocks = CEIL_DIVIDE(numel, 2 * NUM_THREADS);
     if (float_input)
     {
@@ -109,6 +133,8 @@ void silu_oai_mul_gr
     Graph* graph
 )
 {
+    act_mul_check(x, y, z);
+
     const at::cuda::OptionalCUDAGuard device_guard(x.device());
     cudaStream_t stream = graph ? graph->capture_stream : at::cuda::getCurrentCUDAStream().stream();
 
@@ -126,6 +152,7 @@ void silu_oai_mul_gr
     TORCH_CHECK_DTYPE(z, kHalf);
 
     size_t numel = x.numel();
+    if (!numel) return;
     size_t blocks = CEIL_DIVIDE(numel, 2 * NUM_THREADS);
     if (float_input)
     {
@@ -176,17 +203,22 @@ void silu_oai_mul
     silu_oai_mul_gr(x, y, z, act_limit, nullptr);
 }
 
-// silu(x) * y -> z, in-place if z == x or z == y
+// Inkling2 softcapped swiglu: softcap(x, limit_g) * sigmoid(x) * softcap(y, limit_u) -> z,
+// in-place if z == x or z == y
 
-void gelu_mul_gr
+void softcap_swiglu_mul_gr
 (
     const at::Tensor& x,
     const at::Tensor& y,
     at::Tensor& z,
-    const float act_limit,
+    const float limit_g,
+    const float limit_u,
     Graph* graph
 )
 {
+    act_mul_check(x, y, z);
+    TORCH_CHECK(limit_g > 0.0f && limit_u > 0.0f, "softcap_swiglu_mul: both limits must be positive");
+
     const at::cuda::OptionalCUDAGuard device_guard(x.device());
     cudaStream_t stream = graph ? graph->capture_stream : at::cuda::getCurrentCUDAStream().stream();
 
@@ -204,6 +236,91 @@ void gelu_mul_gr
     TORCH_CHECK_DTYPE(z, kHalf);
 
     size_t numel = x.numel();
+    if (!numel) return;
+    size_t blocks = CEIL_DIVIDE(numel, 2 * NUM_THREADS);
+    if (float_input)
+    {
+        softcap_swiglu_kernel_f<<<blocks, NUM_THREADS, 0, stream>>>
+        (
+            (const float*) x.data_ptr(),
+            (const float*) y.data_ptr(),
+            (half*) z.data_ptr(),
+            limit_g,
+            limit_u,
+            numel
+        );
+
+        if (graph) graph->record_param((void*) &softcap_swiglu_kernel_f, GP_silu_mul_x, 0);
+        if (graph) graph->record_param((void*) &softcap_swiglu_kernel_f, GP_silu_mul_y, 1);
+        if (graph) graph->record_param((void*) &softcap_swiglu_kernel_f, GP_silu_mul_z, 2);
+        if (graph) graph->record_param((void*) &softcap_swiglu_kernel_f, GP_end, 0);
+
+        cuda_check(cudaPeekAtLastError());
+    }
+    else
+    {
+        softcap_swiglu_kernel_h<<<blocks, NUM_THREADS, 0, stream>>>
+        (
+            (const half*) x.data_ptr(),
+            (const half*) y.data_ptr(),
+            (half*) z.data_ptr(),
+            limit_g,
+            limit_u,
+            numel
+        );
+
+        if (graph) graph->record_param((void*) &softcap_swiglu_kernel_h, GP_silu_mul_x, 0);
+        if (graph) graph->record_param((void*) &softcap_swiglu_kernel_h, GP_silu_mul_y, 1);
+        if (graph) graph->record_param((void*) &softcap_swiglu_kernel_h, GP_silu_mul_z, 2);
+        if (graph) graph->record_param((void*) &softcap_swiglu_kernel_h, GP_end, 0);
+
+        cuda_check(cudaPeekAtLastError());
+    }
+}
+
+void softcap_swiglu_mul
+(
+    const at::Tensor& x,
+    const at::Tensor& y,
+    at::Tensor& z,
+    const float limit_g,
+    const float limit_u
+)
+{
+    softcap_swiglu_mul_gr(x, y, z, limit_g, limit_u, nullptr);
+}
+
+// silu(x) * y -> z, in-place if z == x or z == y
+
+void gelu_mul_gr
+(
+    const at::Tensor& x,
+    const at::Tensor& y,
+    at::Tensor& z,
+    const float act_limit,
+    Graph* graph
+)
+{
+    act_mul_check(x, y, z);
+
+    const at::cuda::OptionalCUDAGuard device_guard(x.device());
+    cudaStream_t stream = graph ? graph->capture_stream : at::cuda::getCurrentCUDAStream().stream();
+
+    bool float_input = x.dtype() == at::kFloat;
+    if (float_input)
+    {
+        TORCH_CHECK_DTYPE(y, kFloat);
+    }
+    else
+    {
+        TORCH_CHECK_DTYPE(x, kHalf);
+        TORCH_CHECK_DTYPE(y, kHalf);
+    }
+
+    TORCH_CHECK_DTYPE(z, kHalf);
+
+    size_t numel = x.numel();
+    if (!numel) return;
     size_t blocks = CEIL_DIVIDE(numel, 2 * NUM_THREADS);
     if (float_input)
     {
@@ -265,6 +382,8 @@ void relu2_mul_gr
     Graph* graph
 )
 {
+    act_mul_check(x, y, z);
+
     const at::cuda::OptionalCUDAGuard device_guard(x.device());
     cudaStream_t stream = graph ? graph->capture_stream : at::cuda::getCurrentCUDAStream().stream();
 
@@ -282,6 +401,7 @@ void relu2_mul_gr
     TORCH_CHECK_DTYPE(z, kHalf);
 
     size_t numel = x.numel();
+    if (!numel) return;
     size_t blocks = CEIL_DIVIDE(numel, 2 * NUM_THREADS);
     if (float_input)
     {
@@ -344,6 +464,8 @@ void relu_mul_gr
     Graph* graph
 )
 {
+    act_mul_check(x, y, z);
+
     const at::cuda::OptionalCUDAGuard device_guard(x.device());
     cudaStream_t stream = graph ? graph->capture_stream : at::cuda::getCurrentCUDAStream().stream();
 
@@ -361,6 +483,7 @@ void relu_mul_gr
     TORCH_CHECK_DTYPE(z, kHalf);
 
     size_t numel = x.numel();
+    if (!numel) return;
     size_t blocks = CEIL_DIVIDE(numel, 2 * NUM_THREADS);
     if (float_input)
     {
@@ -429,6 +552,12 @@ void xielu_gr
     bool float_input = x.dtype() == at::kFloat;
     if (!float_input) TORCH_CHECK_DTYPE(x, kHalf);
     TORCH_CHECK_DTYPE(y, kHalf);
+    // Flat buffers in aligned pairs (float2 in, half2 out), no tail
+    TORCH_CHECK_NUMEL(y, x);
+    TORCH_CHECK(x.numel() % 2 == 0, "xielu: x.numel() must be even");
+    TORCH_CHECK(x.is_contiguous() && y.is_contiguous(), "xielu: x and y must be contiguous");
+    TORCH_CHECK(((uintptr_t) x.data_ptr()) % (2 * x.element_size()) == 0 &&
+                ((uintptr_t) y.data_ptr()) % (2 * y.element_size()) == 0, "xielu: x and y must be aligned to element pairs");
 
     auto get_alpha = [&] (const at::Tensor& t)
     {
@@ -445,6 +574,7 @@ void xielu_gr
     float n = get_alpha(alpha_n) + 0.5f;
 
     size_t numel = x.numel();
+    if (!numel && float_input) return;
     size_t blocks = CEIL_DIVIDE(numel, 2 * NUM_THREADS);
     if (float_input)
     {
@@ -497,8 +627,12 @@ void add_sigmoid_gate_gr
     int dim = x.size(-1);
     int gdim = y.size(-1);
     TORCH_CHECK(gdim == 1, "gate must have size(-1) == 1")
+    TORCH_CHECK_NUMEL(z, x);
+    TORCH_CHECK(y.numel() * dim == x.numel(), "add_sigmoid_gate: gate must have one element per row of x");
+    TORCH_CHECK(x.is_contiguous() && y.is_contiguous() && z.is_contiguous(), "add_sigmoid_gate: x, y and z must be contiguous");
 
     size_t numel = x.numel();
+    if (!numel) return;
     size_t blocks = CEIL_DIVIDE(numel, NUM_THREADS);
     add_sigmoid_kernel_f<<<blocks, NUM_THREADS, 0, stream>>>
     (
@@ -545,8 +679,11 @@ void mul_sigmoid__gr
     TORCH_CHECK(x.is_contiguous(), "x must be contiguous");
     TORCH_CHECK(y.is_contiguous(), "y must be contiguous");
     TORCH_CHECK(x.numel() % 2 == 0, "x.numel() must be even");
+    TORCH_CHECK(((uintptr_t) x.data_ptr()) % 4 == 0 && ((uintptr_t) y.data_ptr()) % 4 == 0,
+                "mul_sigmoid_: x and y must be aligned to element pairs");
 
     size_t numel = x.numel();
+    if (!numel) return;
     size_t blocks = CEIL_DIVIDE(numel, 2 * NUM_THREADS);
     mul_sigmoid_kernel_h<<<blocks, NUM_THREADS, 0, stream>>>
     (
@@ -589,8 +726,10 @@ void mul_sigmoid_broadcast__gr
     TORCH_CHECK(x.is_contiguous(), "x must be contiguous");
     TORCH_CHECK(y.is_contiguous(), "y must be contiguous");
     TORCH_CHECK(x.size(3) % 2 == 0, "x.size(3) must be even");
+    TORCH_CHECK(((uintptr_t) x.data_ptr()) % 4 == 0, "mul_sigmoid_broadcast_: x must be aligned to element pairs");
 
     size_t numel = x.numel();
+    if (!numel) return;
     size_t dim = x.size(3);
     size_t blocks = CEIL_DIVIDE(numel, 2 * NUM_THREADS);
     mul_sigmoid_broadcast_kernel_h<<<blocks, NUM_THREADS, 0, stream>>>
@@ -635,8 +774,10 @@ void mul_softplus_broadcast__gr
     TORCH_CHECK(x.is_contiguous(), "x must be contiguous");
     TORCH_CHECK(y.is_contiguous(), "y must be contiguous");
     TORCH_CHECK(x.size(3) % 2 == 0, "x.size(3) must be even");
+    TORCH_CHECK(((uintptr_t) x.data_ptr()) % 4 == 0, "mul_softplus_broadcast_: x must be aligned to element pairs");
 
     size_t numel = x.numel();
+    if (!numel) return;
     size_t dim = x.size(3);
     size_t blocks = CEIL_DIVIDE(numel, 2 * NUM_THREADS);
     mul_softplus_broadcast_kernel_h<<<blocks, NUM_THREADS, 0, stream>>>
@@ -683,7 +824,12 @@ void add_sigmoid_gate_proj_gr
     TORCH_CHECK(gdim == 1, "gate must have size(-1) == 1")
     TORCH_CHECK_SHAPES(x, -1, w, -2, 1);
     TORCH_CHECK_SHAPES(x, -1, y, -1, 1);
+    TORCH_CHECK_NUMEL(y, x);
+    TORCH_CHECK_NUMEL(z, x);
+    TORCH_CHECK(x.is_contiguous() && y.is_contiguous() && z.is_contiguous() && w.is_contiguous(),
+                "add_sigmoid_gate_proj: x, y, z and w must be contiguous");
 
+    if (!x.numel()) return;
     size_t bsz = x.numel() / dim;
     add_sigmoid_proj_kernel_f<<<bsz, NUM_THREADS_P, 0, stream>>>
     (
@@ -752,9 +898,13 @@ void deinterleave_qg_gr
     TORCH_CHECK_DTYPE(qg, kHalf);
     TORCH_CHECK_DTYPE(q, kHalf);
     TORCH_CHECK_DTYPE(g, kHalf);
-    TORCH_CHECK(head_dim % 8 == 0, "head_dim must be a multiple of 8");
+    TORCH_CHECK(head_dim > 0 && head_dim % 8 == 0, "head_dim must be a positive multiple of 8");
     TORCH_CHECK(qg.is_contiguous() && q.is_contiguous() && g.is_contiguous(), "tensors must be contiguous");
     TORCH_CHECK(q.numel() == g.numel() && q.numel() * 2 == qg.numel(), "size mismatch");
+    TORCH_CHECK(q.numel() % head_dim == 0, "size mismatch (not a whole number of heads)");
+    TORCH_CHECK(((uintptr_t) qg.data_ptr()) % 16 == 0 && ((uintptr_t) q.data_ptr()) % 16 == 0 &&
+                ((uintptr_t) g.data_ptr()) % 16 == 0, "deinterleave_qg: tensors must be 16-byte aligned");
+    if (!q.numel()) return;
 
     int hd8 = head_dim / 8;
     size_t n8 = q.numel() / 8;

@@ -1071,3 +1071,34 @@ notes).
 - **Not covered by the check:** home-relative paths (`~/...`; most are generic), commit metadata.
 - **Validation:** **Validated**: `rocm_tools/check_private_info.py` clean on `develop` and its
   `--self-test` (13 cases).
+
+### L-045 Native ROCm and Hy4-flash
+
+- **Status.** Experimental on `feat/modernizacao-172`. The service and release branches use their existing builds.
+- **Base.** Integrate turboderp v1.7.2 (`896a4f12`) over `develop` (`b5536591`). Use the package,
+  native HIP sources, source selector and build system from the tag together. The old Python patch
+  layer and hand-maintained kernel replacements belong to the legacy line. The CI comparison pins the
+  selector, build script and registry to the audited tag. Review that baseline on each update.
+- **Build.** Use a fresh Python 3.14 environment with the ROCm 10 development SDK, torch 2.13
+  for gfx1100, setuptools, wheel and ninja. Set `ROCM_HOME` and `ROCM_PATH` to the SDK root.
+  Build on disk in a disposable copy of the candidate (torch generates files next to the sources).
+  Run `PYTORCH_ROCM_ARCH=gfx1100 python setup.py egg_info --tag-build=+rocmexl3.3 bdist_wheel`
+  in that environment. Install the resulting wheel outside the checkout. Verify the distribution
+  version, loaded extension, architecture registry and the Python package directory before serving.
+- **Server.** Apply the MIT-licensed standalone server changes from `0ff8db7` through `8f68d229`
+  (Pablo Aguiar, based on CarouselAether's server). Reconcile the fork's request limits,
+  cancellation, multiple choices, final usage event, Harmony history and fatal-exit policy.
+  The SSE response owns cancellation until its iterator starts. Recovery is opt-in and requires
+  successful shutdown of the previous generator. DDS rejects non-finite confidence values in
+  sequential and block drafting (L-004). The Hy4 template, reasoning and native tool tags use `hy4.py`.
+- **Checks.** Run the server's plain-script tests independently, and run
+  `test_review_2026_12_01.py` with pytest. Tier 1 checks that each required script reports passes. Exercise full-cache Hy4-flash text generation,
+  prefix reuse, streaming, disconnect and a subsequent request. Keep circular MLA experimental.
+  Remaining work includes downstream patch review and the four-model release matrix.
+- **Validated on gfx1100, 2026-12-13.** 81 installed registry entries matched the tag.
+  The CPU run passed 273 server checks and four draft-confidence cases. Hy4-flash B3
+  generated text with and without MTP. Both profiles streamed, cancelled and served another
+  request. With MTP and DDS the second long prompt reused 40,565 of 40,582 tokens and both
+  archive codes matched. The worker and server loaded the same extension. The memory tracker
+  warned about one shared segment on each shutdown. Both names disappeared after cleanup.
+  Per-job sampling error containment (L-020) still needs porting before integration.

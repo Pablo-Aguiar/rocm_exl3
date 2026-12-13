@@ -1,5 +1,14 @@
 # ROCm edits to upstream Python files
 
+## Native candidate based on v1.7.2
+
+L-004 and L-045 retain non-finite score handling in `generator/draft_confidence.py`.
+The block paths in `generator/generator.py` use the same validity rule for DFly and
+DFlash. Drop the delta once the upstream calibrator ignores non-finite labels and its
+sequential and block paths pass `tests/test_draft_confidence_nonfinite.py`.
+
+## Legacy backend
+
 Kernel changes follow the sibling rule: new files go under `exllamav3/exllamav3_ext/rocm/`, and upstream `.cu`/`.cpp` files are never edited. This log covers edits to **upstream-owned Python** under `exllamav3/`, excluding `rocm_py/` and `exllamav3_ext/`. The maintainer allows these edits for ROCm, provided each one is recorded here so it can be re-applied after a rebase:
 
 Layer A (CarouselAether) maintained these edits with a helper script, `exlproject/rocm_py_patches.sh`,

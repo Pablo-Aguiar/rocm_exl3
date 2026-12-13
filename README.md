@@ -1,6 +1,11 @@
 
 # <img src="doc/cat.png" width="40"> ExLlamaV3 for AMD ROCm, with a built-in chat UI
 
+> **Experimental native ROCm candidate.** Based on turboderp v1.7.2. See
+> [L-045](docs/changes/local.md#l-045-native-rocm-and-hy4-flash) for the build and test scope.
+> The legacy backend, `rocm_py` switches and measurements below describe the v1.5.3 line.
+
+
 **Chat with EXL3 models on an AMD Radeon GPU from your browser, with one command.** This fork of
 [ExLlamaV3](https://github.com/turboderp-org/exllamav3), based on
 [CarouselAether's ROCm port](https://github.com/CarouselAether/rocm_exl3), runs on ROCm and bundles
@@ -362,7 +367,7 @@ Every flag has a short and a long form; the short form is shown. Run `server.py 
 | `-tp_moe_ts` | (TP) tensor-split MoE layers instead of expert parallelism |
 | `-swa_full` | use a full cache for sliding-window layers instead of recurrent mode with snapshots |
 | `-ambs N` | max batch size to account for when autosplitting, default 4. On recurrent models (Qwen3.5/3.8 GDN) it is also the number of recurrent-state slots, i.e. how many requests run at once: Qwen3.8-27B with `-mtp -ndt 3` keeps 2.5 GiB more VRAM free at `-ambs 1` than at 4, and further requests wait their turn |
-| `-rs16` | keep the GatedDeltaNet recurrent state (and its speculative history) in fp16: half that memory (Qwen4-35B-A3B at `-ambs 4 -mtp -ndt 2`: 334 MiB measured). Quality at 128K: not measurable on Qwen4-35B-A3B, about a cq6 → cq4 cache step on Qwen3.8-27B (L-044); off by default |
+| `-rs32` | v1.7.2 uses fp16 for GDN/KDA state by default. Drop the legacy `-rs16` option. Set `-rs32` for fp32 state and checkpoints. |
 | `-chunk_size N` | load-time chunk size (measuring forward and warmup); the server follows `-pcs` unless it is given |
 | `-lv` | verbose loading |
 | `-asnf` | skip the forward pass during autosplit (debug) |
@@ -376,7 +381,7 @@ Every flag has a short and a long form; the short form is shown. Run `server.py 
 | `-mcs N` | per-layer split: run the tail N routed experts of every eligible MoE layer on the CPU, overlapped with the GPU experts; dynamic hot/cold placement is on (`EXL3_MOE_CPU_SWAP=0` for static). Mutually exclusive with `-mcl` |
 | `-mct N` | worker threads for the two above (default `EXL3_MOE_CPU_THREADS`, else half the cores) |
 | `-ngr` | load a PLE model's n-gram embedding table fully into RAM (tens of GB) instead of streaming rows from disk per forward, e.g. Qwen3.8-Flash-Next. See "N-gram table: three modes" below |
-| `-ngl` | (server only) like `-ngr`, then lock the table's pages in RAM (`mlock`) so they are never swapped out or reclaimed. Needs `RLIMIT_MEMLOCK` >= the table size; see below |
+| `-ngl` | like `-ngr`, then lock the table's pages in RAM (`mlock`) so they are never swapped out or reclaimed. Needs `RLIMIT_MEMLOCK` >= the table size; see below |
 
 **N-gram table: three modes** (PLE models such as Qwen3.8-Flash-Next, whose table is ~36 GiB)
 
@@ -384,9 +389,13 @@ Every flag has a short and a long form; the short form is shown. Run `server.py 
 |---|---|---|---|
 | disk streaming | *(default)* | stays on disk; each forward reads only the rows it needs (the page cache keeps hot rows) | the default; costs no RAM up front. On a quiet 128 GB box it measured the same speed as `-ngr` (Qwen3.8 tg128 26.7 vs 26.6 t/s, pp and regeneration within noise) because the page cache holds the hot rows |
 | RAM | `-ngr` | loaded whole into ordinary process memory | no disk reads at all. The pages are ordinary anonymous memory: with swap on, the kernel may swap parts of the table out under pressure, and a swapped row then costs a page-in inside a forward |
-| locked RAM | `-ngl` | loaded like `-ngr` (the same single copy), then `mlock`ed | guarantees the table stays resident: it is never swapped or reclaimed. Only the server has this flag |
+| locked RAM | `-ngl` | loaded like `-ngr` (the same single copy), then `mlock`ed | guarantees the table stays resident: it is never swapped or reclaimed. |
 
-`-ngl` checks two things **before** it loads anything, so a refusal takes seconds:
+`-ngl` is handled by the v1.7.2 library. Check `RLIMIT_MEMLOCK` and available RAM
+before loading the model. See the [server guide](rocm_tools/exl3_server/README.md).
+The 8 GiB headroom check and patch reporting described below apply only to the legacy backend.
+
+**Legacy backend (v1.5.3).** `-ngl` checks two things **before** it loads anything, so a refusal takes seconds:
 - **Lock limit.** The process's `RLIMIT_MEMLOCK` must cover the table (or the process needs `CAP_IPC_LOCK`). An
   unprivileged process raises its soft limit to the hard limit on its own. If the hard limit is too low, the server
   exits and prints how to raise it: `ulimit -l unlimited` in the launching shell (the hard limit comes from

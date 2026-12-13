@@ -46,10 +46,7 @@ class TableEmbedding:
 
     def decode(self, rows: torch.Tensor, pin, U: int) -> torch.Tensor:
         if self.signs is None:
-            # unquantized rows: same dtype with or without rows (an empty batch slot included)
             return rows if rows.dtype == torch.bfloat16 else rows.half()
-        if U == 0:
-            return torch.empty((0, self.hidden_size), dtype = torch.half, device = rows.device)
         rings = rows.view(U * self.groups, -1)
         if rows.is_cuda:
             out = torch.empty((U * self.groups, GROUP_DIM), dtype = torch.half, device = rows.device)
@@ -61,9 +58,6 @@ class TableEmbedding:
 
     def forward(self, ids: torch.Tensor, synced: bool = False) -> torch.Tensor:
         shape = ids.shape
-        if ids.numel() == 0:
-            dt = self.table.row_dtype if (self.signs is None and self.table.row_dtype == torch.bfloat16) else torch.half
-            return torch.empty((*shape, self.hidden_size), dtype = dt, device = self.device)
         ids = ids.to("cpu", torch.int64).contiguous()
         out = self.table.lookup(ids, ids.numel(), self.resolve, self.decode, self.device, synced)
         return out.view(*shape, self.hidden_size)
@@ -191,6 +185,12 @@ class Embedding(Module):
         if "input_ids" not in params:
             params["input_ids"] = x
 
+        # A drafting loop that already holds the rows for these ids (the sparse draft head hands back the
+        # winning tokens' embeddings) skips the table lookup, and with it the host round trip of the ids
+        draft_emb = params.get("draft_embedding")
+        if draft_emb is not None and tuple(draft_emb.shape[:-1]) == tuple(x.shape):
+            return to2(draft_emb, out_dtype, self.out_dtype)
+
         indexed_emb = params.get("indexed_embeddings")
         input_ids = x
         out_dtype = out_dtype or self.out_dtype or x.dtype
@@ -258,7 +258,9 @@ class Embedding(Module):
             if isinstance(self.embedding, TableEmbedding):
                 x = self.embedding.forward(x, bool(params.get("pinned_staging")))
             else:
-                x = self.embedding.forward(x)
+                # Drafting loops hand over device-resident ids; a CPU-resident table gathers on the host
+                w_dev = self.embedding.weight.device
+                x = self.embedding.forward(x if x.device == w_dev else x.to(w_dev))
             if self.multiplier != 1.0:
                 x *= self.multiplier
             x = to2(x, out_dtype, self.out_dtype)

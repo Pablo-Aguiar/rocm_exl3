@@ -29,6 +29,8 @@ import json
 import re
 import uuid
 
+from reasoning import _partial_suffix
+
 OPEN_TAG = "<tool_call>"
 CLOSE_TAG = "</tool_call>"
 
@@ -38,14 +40,6 @@ PARAM_CLOSE = "</parameter>"
 FUNCTION_CLOSE = "</function>"
 _FUNCTION_RE = re.compile(r"<function=([^>\n]+)>(.*?)</function>", re.S)
 _PARAM_RE = re.compile(r"<parameter=([^>\n]+)>(.*?)</parameter>", re.S)
-
-
-def _partial_suffix(buf: str, tag: str) -> int:
-    """Length of the longest suffix of buf that is a proper prefix of tag."""
-    for n in range(min(len(buf), len(tag) - 1), 0, -1):
-        if tag.startswith(buf[-n:]):
-            return n
-    return 0
 
 
 def _is_text(types: set[str]) -> bool:

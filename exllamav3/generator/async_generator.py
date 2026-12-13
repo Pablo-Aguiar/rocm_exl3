@@ -16,6 +16,7 @@ class AsyncGenerator:
         self.generator = Generator(*args, **kwargs)
         self.jobs = {}
         self.error = None
+        self._closed = False
         self.condition = asyncio.Condition()
         self.iteration_task = asyncio.create_task(self._run_iteration())
 
@@ -26,7 +27,18 @@ class AsyncGenerator:
                 # is notified by enqueue() or close(), so this background task does not spin between requests.
                 async with self.condition:
                     # Wake when the first job arrives or when close() has cancelled the iteration task.
-                    await self.condition.wait_for(lambda: len(self.jobs) > 0 or self.iteration_task.cancelled())
+                    # While idle, continue the disk flush in steps (Generator.idle_work). Each step is short, so a
+                    # new job waits for at most one step
+                    while not (len(self.jobs) > 0 or self.iteration_task.cancelled()):
+                        if self.generator.has_idle_work():
+                            try:
+                                await asyncio.wait_for(self.condition.wait(), timeout = 0.25)
+                            except asyncio.TimeoutError:
+                                pass
+                            if not self.jobs:
+                                self.generator.idle_work()
+                        else:
+                            await self.condition.wait()
 
                 # Drive exactly one synchronous generator step and fan out any returned events to the owning
                 # AsyncJob queues. Missing jobs can happen if a job was cancelled after iterate() started.
@@ -49,6 +61,10 @@ class AsyncGenerator:
             # them. The iteration task ends here and the generator is unusable, so record the error and deliver
             # it to any job enqueued later as well, instead of letting those jobs wait forever on a dead loop.
             self.error = e
+            # The cache contents are not known to be correct now: the disk tier must not keep them
+            disk = getattr(self.generator, "disk_page_cache", None)
+            if disk is not None:
+                disk.abort()
             for async_job in self.jobs.values():
                 async_job.put_result(e)
             self.jobs.clear()
@@ -78,6 +94,9 @@ class AsyncGenerator:
                 del self.jobs[job]
 
     def enqueue(self, job: AsyncJob):
+        if self._closed:
+            raise RuntimeError("AsyncGenerator is closed")
+
         # The iteration task died on a generator exception; surface it to the new job's consumer immediately
         if self.error is not None:
             job.put_result(self.error)
@@ -104,6 +123,7 @@ class AsyncGenerator:
             self.condition.notify_all()
 
     async def close(self):
+        self._closed = True
         self.iteration_task.cancel()
 
         # Force a re-check of the condition to unlock the loop
@@ -129,12 +149,15 @@ class AsyncGenerator:
         # After a generator exception the sync generator's state is suspect and every job was already delivered
         # the error; don't poke it from consumers' cleanup handlers, or their except/finally blocks can be hit
         # with a second exception.
-        if self.error is None:
-            self.generator.cancel(job.job)
-        if job.job not in self.jobs:
-            return
-        del self.jobs[job.job]
-        job.put_result(_CANCELLED_SENTINEL)
+        # The mapping goes even if the sync generator raises, or the iteration loop would keep spinning on a job
+        # that produces nothing
+        try:
+            if self.error is None:
+                self.generator.cancel(job.job)
+        finally:
+            if job.job in self.jobs:
+                del self.jobs[job.job]
+                job.put_result(_CANCELLED_SENTINEL)
 
 
 class AsyncJob:
@@ -181,6 +204,26 @@ class AsyncJob:
         shared iteration task but still queued for this consumer precede the injection in the stream.
         """
         self.job.constrain_output_now(output)
+
+    def set_sampler(self, sampler):
+        """
+        Replace the sampler mid-generation; see Job.set_sampler. Safe to call from any coroutine on the
+        generator's event loop, including the body of an `async for` over this job. Results already queued
+        for this consumer were sampled before the change.
+        """
+        self.job.set_sampler(sampler)
+
+    def set_filters(self, filters):
+        """
+        Replace the filters mid-generation; see Job.set_filters and set_sampler above.
+        """
+        self.job.set_filters(filters)
+
+    def set_banned_strings(self, banned_strings):
+        """
+        Replace the banned strings mid-generation; see Job.set_banned_strings and set_sampler above.
+        """
+        self.job.set_banned_strings(banned_strings)
 
     async def cancel(self):
         # Delegate cancellation to the wrapper so it can update both the sync generator queue and the async job map,

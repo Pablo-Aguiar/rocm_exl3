@@ -75,7 +75,7 @@ def normalize(deltas):
     return out
 
 
-def replay(req, chunks, tail, eos = None, budget_at = None, control_at = None, **st):
+def replay(req, chunks, tail, eos = None, control_at = None, **st):
     """(deltas, job, out): chunks are (text, n_tokens) or (text, [ids]) pairs; the last result
     carries eos. control_at: chunk index after which /control's end_reasoning() is called."""
     setup(tail, **st)
@@ -381,7 +381,7 @@ def test_harmony_piece_path_through_chat_output():
     assert acc == {"reasoning_content": "the <|end|> tok", "content": "ok"}, acc
 
 
-# -- Muse-Glimmer (L-037) -----------------------------------------------------------------------------
+# -- Muse-Glimmer (rocm_exl3 L-037) -----------------------------------------------------------------------------
 
 import harmony as Hm
 GL = {"<|start|>": 200022, "<|message|>": 200023, "<|eom|>": 200007, "<|eot|>": 200008}
@@ -437,7 +437,7 @@ def test_glimmer_budget_effort_continuation_detection():
     use_format(None); S.state.reasoning_default, S.state.stop_token_ids = None, []
 
 
-# -- exact injection tracking (L-037) -------------------------------------------------------------------
+# -- exact injection tracking (rocm_exl3 L-037) -------------------------------------------------------------------
 
 class CountingJob(FakeJob):
     """FakeJob with the Job counters the server reads: new_tokens, rq_new_tokens, forced_ids/index."""

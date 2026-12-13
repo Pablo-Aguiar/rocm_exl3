@@ -410,6 +410,7 @@ class Qwen4ExpModel(Model):
         ]
 
         self.logit_layer_idx = len(self.modules) - 1
+        GatedResidual.link_sites(self.modules)
 
         if config.use_moe:
             self.calibration_all_experts = True

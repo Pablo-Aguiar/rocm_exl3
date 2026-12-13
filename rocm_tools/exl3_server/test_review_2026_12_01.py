@@ -147,13 +147,14 @@ def test_chat_output_failure_cancels_the_job(client, monkeypatch):
 # --- fatal generator error: the process ends with code 3 (maintainer's decision)
 
 def test_fatal_generator_error_exits(monkeypatch):
+    monkeypatch.setattr(S.state, "args", S.build_parser().parse_args(["-m", "/model"]))
     codes = []
     monkeypatch.setattr(S.os, "_exit", lambda code: codes.append(code) or (_ for _ in ()).throw(SystemExit(code)))
     saved = S.state.generator
     S.state.generator = SimpleNamespace(error = RuntimeError("HIP error: invalid device function"))
     try:
         with pytest.raises(SystemExit):
-            asyncio.run(S.exit_on_fatal_generator_error(poll = 0.01, grace = 0.01))
+            asyncio.run(S.generator_watchdog(poll = 0.01, grace = 0.01))
     finally:
         S.state.generator = saved
     assert codes == [3]
@@ -177,3 +178,20 @@ def test_two_results_for_one_call_id_are_refused():
                          {"role": "tool", "tool_call_id": "a", "content": "1"},
                          {"role": "tool", "tool_call_id": "a", "content": "2"}])
     assert "more than one tool result" in e.value.detail
+
+def test_cancel_failure_preserves_primary_error_and_attempts_all_jobs():
+    attempts = []
+
+    class Job:
+        async def cancel(self):
+            attempts.append(self)
+            if self is jobs[0]:
+                raise RuntimeError("secondary error")
+
+    async def fail():
+        raise ValueError("primary error")
+
+    jobs = [Job() for _ in range(3)]
+    _, response = asyncio.run(S.gather_jobs([fail()], jobs, "chat"))
+    assert response.status_code == 500 and b"primary error" in response.body
+    assert attempts == jobs

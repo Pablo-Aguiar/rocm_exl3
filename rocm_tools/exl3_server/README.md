@@ -1,60 +1,30 @@
 # exl3_server
 
-A llama.cpp-server-style, OpenAI-compatible HTTP server for exllamav3. Single
-file, no config — model loading and default sampling flags are the same ones
-`examples/chat.py` uses (they come from `exllamav3.model_init.add_args`), plus a
-handful of server flags.
+The server: llama.cpp-server-style and OpenAI-compatible, for exllamav3. Installation is in the
+[main README](../../README.md).
 
 ```sh
-python rocm_tools/exl3_server/server.py -m /path/to/models/Laguna-S-2.1-exl3-4.00bpw -cs 32768
-# serves on http://127.0.0.1:3953
-# python server.py --help lists every flag with its default (except -cs: its help
+python rocm_tools/exl3_server/server.py -m /path/to/model-exl3 -cs 32768
+# serves on http://127.0.0.1:3953 (and the WebUI on 3954)
+# python rocm_tools/exl3_server/server.py --help lists every flag with its default (except -cs: its help
 # shows 32768, but the real default is the model's max context)
 ```
 
-Dependencies (fastapi, uvicorn, sse-starlette, transformers, jinja2) come with
-`pip install -r requirements_rocm.txt`.
+Model loading and sampling flags are exllamav3's own, the ones its `examples/chat.py` uses (from
+`exllamav3.model_init.add_args`), so they follow the installed library: `-gs`, `-cs`, `-cq`, `-tp`,
+`-mcl/-mcs/-mct`, draft flags (`-dm`, `-ndt`, `-dds`, `-ngram`, `-mtp`),
+`-temp/-minp/-topk/-topp/-repp/-presp/-freqp/-penr`, etc. Command-line sampling values are the
+*defaults*; each request can override them. The server's own flags are in the table below.
 
-The complete flag reference, every flag with what it does, is in the main
-[README's Server section](../../README.md#server). In short, all chat.py loader/sampler flags work: `-gs`, `-cs`, `-cq`, `-tp`,
-`-mcl/-mcs/-mct`, draft model flags (`-dm`, `-ndt`, `-dds`, `-ngram`, `-mtp`),
-`-temp/-minp/-topk/-topp/-repp/-presp/-freqp/-penr`, etc. CLI sampling values
-are the *defaults*; each request can override them.
+Speculative decoding works like llama.cpp's `--model-draft`: `-dm <dir>` loads a separate draft
+model (including the DFlash drafters exllamav3 supports), `-mtp` uses the model's own MTP head,
+`-ngram 2` drafts from repeats in the context with no extra model, and `-dds` adapts the draft length
+to the acceptance rate. Draft acceptance shows up in the server log and in the `timings` of
+responses (`draft_n` / `draft_n_accepted`). Greedy (temperature 0) output is not guaranteed to be
+identical from run to run on every GPU backend, with or without drafting.
 
-Speculative decoding works like llama.cpp's `--model-draft`: `-dm <dir>` loads
-a separate draft model — including **DFlash / EAGLE-3-style drafters**
-(exllamav3 has dedicated `DFlashDraftModel` and `DFlashLagunaForCausalLM`
-architectures; `-dm /path/to/models/Laguna-S-2.1-DFlash` loads Poolside's BF16
-drafter directly, no quantization needed) — `-mtp` uses the model's own MTP
-head (DeepSeek V4 etc.), `-ngram 2` drafts from repeats in the context with no
-extra model, and `-dds` skips drafting while the acceptance rate is low. Draft acceptance shows
-up in the server log and in the native `/completion` `timings` as
-`draft_n`/`draft_n_accepted`.
-
-> **Superseded verdict, kept for the record.** The paragraph below dates from 2026-08, before
-> the multi-row GEMV (`847a571c`) and the decode leftovers (`b22b243a`). Speculative decoding
-> is now a gain on both machines:
->
-> - On gfx1151 (README performance table): DS4 goes from 29.9 to 37.5 t/s with `-mtp -ndt 2`.
->   Laguna with its 4 bpw EXL3 DFlash drafter reaches 40.4 t/s, against 34.2 without a draft.
-> - On gfx1100 (`develop`): Qwen3.8-27B with `-mtp -ndt 3` serves at 60–115 t/s on short
->   replies, against about 40 t/s without MTP.
->
-> Use `-mtp` for models that have an MTP head.
-
-Measured on gfx1151 (2026-08): with DS4-Flash 2.04bpw (baseline 15.5 t/s), `-mtp` = 13.7
-t/s (net loss — DS4's MTP head is known-bad at low bpw, ~70% acceptance) and
-`-ngram 2 -dds` = ~14.6 t/s novel / 21.3 t/s (+37%) repetitive — the
-recommended cheap default for chat workloads. With Laguna-S 4bpw (baseline
-23.2 t/s), the Laguna DFlash drafter reaches good acceptance (~8-9 of 15 per
-block) but lands at 21-24 t/s steady with an 8-11 t/s dip on cold context —
-parity at best, because batched verify passes on RDNA cost nearly as much as
-the highly-optimized single-token decode they replace (`-ndt 8` truncation
-makes it worse; the block drafter wants its full window). Verdict: on this
-GPU, use `-ngram`; skip `-mtp`/DFlash until batched decode (mgemv) gets
-faster. Note: greedy (temp 0) output is not run-to-run deterministic on this
-port — split-K atomics jitter logits at ULP level and near-ties flip — so
-draft vs no-draft output equivalence can't be checked by string comparison.
+With v1.7.2, recurrent GDN/KDA state uses fp16 by default. Omit the former `-rs16` flag
+or use `-rs32` to request fp32. Mamba2 keeps fp32 state.
 
 Server flags:
 
@@ -65,21 +35,23 @@ Server flags:
 | `-key` | require an API key (`Authorization: Bearer` or `x-api-key`) |
 | `-smn` | model name reported by the API (default: model dir name) |
 | `-maxr` | server-side cap on response tokens (default: fill remaining context) |
+| `-ntsamp JSON` | Sampling defaults for prompts rendered with reasoning off. Explicit request values take priority. |
 | `-maxn` | largest `n` (choices per request) accepted, default 16; `n`, `max_tokens` and `max_completion_tokens` below 1 are refused with 400 |
 | `-kof` | keep the process up after a generator failure that is not contained to one request (decode, drafting, a device error): it answers 503 until restarted. By default the server exits with code 3 so a supervisor restarts it clean |
 | `-ctk` | default chat-template kwargs as JSON, e.g. `'{"enable_thinking": false}'` |
 | `-rf` | default `reasoning_format` for chat completions: `none` (`<think>`, or the reasoning messages of gpt-oss / Muse-Glimmer with their markup, stays in the content) or `auto` (returned as `reasoning_content`); requests override it. Default: `auto` on Harmony (gpt-oss) and Muse-Glimmer models, `none` otherwise |
-| `-chf` | chat output format: `auto` (default; detects Harmony, i.e. gpt-oss, or Muse-Glimmer from the vocabulary and chat template), `harmony` / `glimmer` (forced) or `plain` (this parsing off: only `<think>` and `<tool_call>`) |
+| `-chf` | chat output format: `auto` (default; detects Harmony, i.e. gpt-oss, Muse-Glimmer or Hy4 from the vocabulary and chat template), `harmony` / `glimmer` / `hy4` (forced) or `plain` (this parsing off: only `<think>` and `<tool_call>`) |
 | `-lw` / `-lmr` | loop-detection stop: `-lw N` with N > 0 turns it on (off by default); it fires after 1024 tokens of exact repetition (8192 of near repetition); `-lmr` is ignored |
 | `-pcs N` | prefill chunk size (Generator `max_chunk_size`, default 2048); without `-chunk_size`, the load-time warmup runs at it too, which keeps 0.7-0.9 GiB less VRAM reserved than model_init's 4096 |
-| `-nwu` (alias of model_init's `-nw`) | skip the startup warmups (v1.5.3 `model.warmup()` and the server's two-job Generator warmup) |
-| `-ngl` | n-gram table (PLE models, e.g. Qwen3.8-Flash-Next) in RAM like `-ngr`, **and locked** there (`mlock`): never swapped out or reclaimed |
+| `-nwu` (alias of model_init's `-nw`) | skip the startup warmups (exllamav3's `model.warmup()` and the server's two-job Generator warmup) |
+| `-ngl` | n-gram table (PLE models, e.g. Qwen3.8-Flash-Next) in RAM like `-ngr`, **and locked** there (`mlock`): never swapped out or reclaimed (see below) |
 | `-vision` | load the model's vision encoder and accept images in chat messages (see below) |
 | `-vmp N` | with `-vision`, downscale images above N pixels before encoding (default 1048576, ~1 MP, ~1024 prompt tokens on Qwen-VL models) |
 | `-no_webui` | do not start the llama.cpp WebUI (see below) |
 | `-webui_port N` | WebUI port (default 3954) |
 | `-webui_tools LIST` / `-webui_tools_root DIR` | WebUI server tools, as `run.sh --tools` / `--tools-root` (relative paths from the current directory) |
 | `-webui_mcp_proxy` | WebUI `/cors-proxy` for MCP servers without CORS (`run.sh --mcp-proxy`) |
+| `-grec N` | generator recoveries per hour after a non-GPU error (default 0, disabled; see Notes) |
 
 ### WebUI
 
@@ -113,11 +85,13 @@ PLE models (Qwen3.8-Flash-Next) carry a ~36 GiB hashed n-gram embedding table. Y
 - **`-ngr`: in RAM.** The table is loaded into ordinary process memory, so there are no disk reads. With swap on, the
   kernel may still swap parts of it out under memory pressure.
 - **`-ngl`: in RAM, locked.** The table is loaded as with `-ngr` (one copy), then `mlock`ed, so it cannot be swapped
-  out or reclaimed while the server runs.
+  out or reclaimed while the server runs. On exllamav3 1.6.7 and later the flag is the library's own and the library
+  locks the table; on the rocm_exl3 fork, whose library has no such flag, the server declares it and does the
+  lock with the checks below.
 
 `-ngl` needs a locked-memory limit (`RLIMIT_MEMLOCK`) at least as large as the table. Check it with `ulimit -l`
-(the value is in KiB; `unlimited` is fine). If it is too low, the server stops **before** loading the model and
-prints how to raise it:
+(the value is in KiB; `unlimited` is fine). On the legacy fork, if it is too low, the server stops **before** loading the
+model and prints how to raise it:
 
 ```sh
 ulimit -l unlimited && python rocm_tools/exl3_server/server.py -m /path/to/models/Qwen3.8-Flash-Next-... -cs 65536 -ngl
@@ -126,10 +100,10 @@ ulimit -l unlimited && python rocm_tools/exl3_server/server.py -m /path/to/model
 # or, as root:                prlimit --pid <pid> --memlock=unlimited:unlimited
 ```
 
-It also refuses when model weights + table + KV cache + 8 GiB headroom (`EXL3_NGRAM_LOCK_HEADROOM_GB`) do not fit
-in available RAM, because a locked table can never be given back. When the lock succeeds, the log shows
-`n-gram table locked in RAM: 36.4 GiB ... VmLck ...`, `/props` shows `"ngram_table": "ram_locked"`, and
-`grep VmLck /proc/<pid>/status` shows the locked amount.
+The native v1.7.2 backend handles locking in the library. The 8 GiB server preflight applies only to the legacy backend. That backend refuses when model weights + table + KV cache + 8 GiB headroom
+(`EXL3_NGRAM_LOCK_HEADROOM_GB`) do not fit in available RAM, because a locked table can never be given back, and the
+log shows `n-gram table locked in RAM: 36.4 GiB ... VmLck ...` when the lock succeeds. With either library, `/props`
+shows `"ngram_table": "ram_locked"` and `grep VmLck /proc/<pid>/status` the locked amount.
 
 ## Endpoints
 
@@ -161,6 +135,11 @@ in available RAM, because a locked table can never be given back. When the lock 
   `content` is split into it too, so the template renders one clean `<think>` block.
   Without `max_tokens` a response may fill the remaining context, less the speculative draft
   window (`-ndt`) the generator reserves past the limit.
+  **Hy4-flash** uses the checkpoint template and native reasoning and tool-call tags.
+  Check `/props` for `chat_format` set to `hy4`. Use `-rf auto` to return reasoning separately.
+  A text-only checkpoint supports text prompts. Run `test_hy4.py` with `EXL3_TEST_HY4_DIR`
+  pointing to a local checkpoint to include the real template in the tests.
+
   **Harmony models (gpt-oss, [harmony.py](harmony.py))**, detected at load (`-- Chat format: Harmony`
   in the log, `/props` `chat_format: "harmony"`): the response is a sequence of Harmony messages,
   and each goes where its header says. The analysis channel is returned as `reasoning_content`, the
@@ -180,7 +159,7 @@ in available RAM, because a locked table can never be given back. When the lock 
   template's `Reasoning:` line, as does `chat_template_kwargs.reasoning_effort`. A `stop` string
   that contains a Harmony control token returns 400 (`<|return|>` and `<|call|>` are dropped: they
   end the response anyway); a stop word that occurs in headers (`final`, `assistant`) ends the
-  response inside a header. Limitations: [KNOWN_ISSUES](../../docs/fork/KNOWN_ISSUES.md).
+  response inside a header.
   **Muse-Glimmer** (same parser, `harmony.py`; `/props` `chat_format: "glimmer"`): messages are
   `<|start|>assistant to=RECIPIENT<|message|>...<|eom|>`. `to=self` is returned as
   `reasoning_content`, `to=user` as `content`, and a message to a declared tool, whose body holds
@@ -248,6 +227,13 @@ Two ways to connect:
 
 ## Notes
 
+- With `-grec N` enabled, if the shared generator stops on an error that is not a GPU fault (a sampler that
+  raises during generation, or a NaN MTP draft score with `-dds` on turboderp's
+  exllamav3, which does not contain those per request), the server recreates it over the
+  same model and cache: the requests running or queued at that moment get the error,
+  later ones are served. At most `-grec` times per hour (default 0, disabled);
+  after that, or on a GPU fault, the process exits with code 3 unless `-kof` keeps it serving 503.
+  `/props.generator_recoveries` shows the count and the last error.
 - If the model has no chat template, `/v1/chat/completions` returns 400 (a
   warning is printed at startup) and `/v1/completions` still works.
 - A prompt that can't fit the cache alongside at least one response token is
@@ -266,11 +252,11 @@ Two ways to connect:
   `-vision -cs 153600 -cq 6 -mcl 38 -mtp`: it crashed in warmup every time with
   `-asnf`, and without `-asnf` the loader refused with "Insufficient VRAM". At `-mcl 40`
   it fits, and MTP decodes at ~29.8 t/s.
-- HIP graphs are off by default in the server (`EXL3_ROCM_HIP_GRAPHS=1` turns them
-  back on). With them on, long sessions on hybrid models (Qwen3.8 27B, Flash-Next)
-  died with `Memory access fault ... on address 0x1000` after a few hundred thousand
-  decode tokens; with them off the same load ran twice as long without a fault, at
-  the same speed (graphs buy nothing in decode on ROCm, see RDNA_NOTES).
+- On ROCm, HIP graphs are off by default (`EXL3_GRAPHS=1` turns them on with turboderp's
+  exllamav3, `EXL3_ROCM_HIP_GRAPHS=1` with the rocm_exl3 fork; the startup log names the one that
+  applies). With them on, long sessions on hybrid models (Qwen3.8 27B, Flash-Next) on the fork died
+  with `Memory access fault ... on address 0x1000` after a few hundred thousand decode tokens; with
+  them off the same load ran twice as long without a fault, at the same decode speed.
 - With CPU expert offload (`-mcl` / `-mcs`) the server pins the expert workers one per
   physical core (`EXL3_MOE_CPU_PIN=1`, also the library's default since turboderp `b28e19da`;
   `=0` leaves placement to the scheduler). Qwen3.8-Flash-Next at `-mcl 38 -mct 18` on an i9-9980XE decoded 28.7 t/s
@@ -285,7 +271,7 @@ Two ways to connect:
   warns: kernels first used later load their device code into VRAM and can fail.
   With PyTorch expandable segments on (`PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`;
   exllamav3 leaves them off on ROCm) it refuses to start instead: a server that was
-  this full answered every request with garbage and no error (R-019). Free some
+  this full answered every request with garbage and no error. Free some
   VRAM (a larger `-mcl`, a smaller `-cs`, `-ambs 1`) or set
   `EXL3_SERVER_MIN_FREE_VRAM_MB` (0 disables the check). It checks only at startup
   (with `-no_warmup` the reading is optimistic and says so), and free VRAM can drop

@@ -56,18 +56,17 @@ os.environ.setdefault("EXL3_ROCM_HIP_GRAPHS", "0")
 # pinned, steady across restarts. Read when the worker starts. EXL3_MOE_CPU_PIN=0 unpins.
 os.environ.setdefault("EXL3_MOE_CPU_PIN", "1")
 
-# Prefer an installed exllamav3; fall back to the repo this script lives in
-# (rocm_tools/exl3_server -> repo root), then to sibling checkouts
+# exllamav3 must be installed in this Python environment (or on PYTHONPATH): turboderp's release
+# wheels, a source build, or the rocm_exl3 fork. The server does not go looking for checkouts.
 try:
     import exllamav3  # noqa: F401
-except ImportError:
-    here = Path(__file__).resolve()
-    candidates = [here.parents[2]] + [here.parents[2].parent / d for d in ("rocm_exl3", "exllamav3")]
-    for p in candidates:
-        if (p / "exllamav3" / "__init__.py").exists():
-            sys.path.insert(0, str(p))
-            break
-    import exllamav3  # noqa: F401
+except ImportError as e:
+    sys.exit(f" !! exl3_server needs the exllamav3 library in this Python environment ({e}).\n"
+             f" !! Install a release wheel matching your torch build from "
+             f"https://github.com/turboderp-org/exllamav3/releases (see README \"Install\"), or put a source "
+             f"checkout on PYTHONPATH.")
+
+import compat
 
 import argparse
 import asyncio
@@ -80,31 +79,43 @@ import time
 import traceback
 import uuid
 from collections import OrderedDict
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 
 import torch
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 from sse_starlette.sse import EventSourceResponse
 
 
 class CancellingStreamResponse(EventSourceResponse):
-    """EventSourceResponse that guarantees the body iterator is closed when streaming
-    stops for any reason. Under ASGI spec >= 2.4 a client disconnect surfaces as an
-    OSError from send() in *this* class's frame -- the suspended generator would
-    otherwise be abandoned un-closed and its job would keep generating until GC
-    (issue seen with SillyTavern's stop button). aclose() forces the generator's
-    finally block, which cancels the job."""
-    async def _stream_response(self, send) -> None:
+    """Own the enqueued job until stream_job starts and takes over cancellation."""
+    def __init__(self, job, stream):
+        self.pending_job = job
+        self.stream = stream
+        super().__init__(self._events())
+
+    async def _events(self):
+        self.pending_job = None
         try:
-            await super()._stream_response(send)
+            async for event in self.stream:
+                yield event
         finally:
-            aclose = getattr(self.body_iterator, "aclose", None)
-            if aclose is not None:
-                await aclose()
-from pydantic import BaseModel, ConfigDict, Field
+            await self.stream.aclose()
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # Closing an unstarted async generator skips its finally block.
+            if self.pending_job is not None:
+                await cancel_jobs([self.pending_job])
+            else:
+                await self.body_iterator.aclose()
+
+
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from exllamav3 import AsyncGenerator, AsyncJob, Generator, Job, Model, model_init
 from exllamav3.constants import PAGE_SIZE
@@ -113,11 +124,12 @@ from exllamav3.generator.sampler import (
     SS_Temperature, SS_MinP, SS_TopK, SS_TopP, SS_XTC, SS_AdaptiveP, SS_Sample,
 )
 from dry_sampler import SS_DRY, breaker_token_ids
-from messages import normalize_messages, substitute_placeholders
+from messages import _content, normalize_messages, substitute_placeholders, text_of
 from reasoning import CLOSE_TAG, OPEN_TAG, ReasoningSplitter
 from tool_calls import ToolCallParser
 from harmony import START as MSG_START, MessageParser
 import harmony
+import hy4
 
 DEFAULT_DRY_BREAKERS = ("\n", ":", "\"", "*")
 
@@ -143,13 +155,17 @@ class ServerState:
     stop_token_ids: list[int] = []
     has_chat_template: bool = False
     default_template_kwargs: dict = {}
+    no_think_sampling: dict | None = None     # -ntsamp: defaults for requests with reasoning off
     msg_format = None                       # harmony.HARMONY / GLIMMER for message-structured models
+    tag_dialect = None                      # "hy4": Hy4 tags translated to the plain ones (hy4.py)
     control_ids: dict | None = None         # their control token id -> string (harmony.py)
     reasoning_default: str | None = None    # -rf, or the per-format default when not given
     ngram_lock: dict | None = None          # -ngl report (exllamav3/rocm_py/ngram_lock.py)
     vision_model = None                     # -vision: the model's image encoder component
     image_cache: OrderedDict = OrderedDict()  # sha256 of image bytes -> MMEmbedding (LRU)
     running_chats: dict = {}                # completion id -> ChatOutput, for /v1/chat/completions/control
+    recoveries: list = []                   # time.monotonic() of each generator recreation (last hour)
+    last_generator_error: str | None = None # the error that stopped the generator most recently
     lock = None  # asyncio.Lock for load-time init
 
 state = ServerState()
@@ -159,8 +175,18 @@ state = ServerState()
 # Request schemas (extra fields are ignored so any OpenAI-ish client works)
 # ---------------------------------------------------------------------------
 
-class SamplingFields(BaseModel):
+class ExtendedSamplers(BaseModel):
+    """llama.cpp-style samplers: the same fields in the OpenAI-style and the native requests"""
     model_config = ConfigDict(extra = "ignore")
+    xtc_probability: float | None = None
+    xtc_threshold: float | None = None
+    dry_multiplier: float | None = None
+    dry_base: float | None = None
+    dry_allowed_length: int | None = None
+    dry_penalty_last_n: int | None = None
+    dry_sequence_breakers: list[str] | str | None = None
+
+class SamplingFields(ExtendedSamplers):
     temperature: float | None = None
     top_p: float | None = None
     top_k: int | None = None
@@ -171,27 +197,26 @@ class SamplingFields(BaseModel):
     penalty_range: int | None = None          # extension: sustain/decay range in tokens
     logit_bias: dict[str, float] | None = None
     seed: int | None = None
-    # llama.cpp-style extended samplers
-    xtc_probability: float | None = None
-    xtc_threshold: float | None = None
-    dry_multiplier: float | None = None
-    dry_base: float | None = None
-    dry_allowed_length: int | None = None
-    dry_penalty_last_n: int | None = None
-    dry_sequence_breakers: list[str] | str | None = None
     # exllamav3 extensions
     banned_strings: list[str] | None = None
     decode_special_tokens: bool = False
 
-class ChatCompletionRequest(SamplingFields):
+class OpenAIRequest(SamplingFields):
     model: str | None = None
-    messages: list[dict]
     max_tokens: int | None = None
-    max_completion_tokens: int | None = None
     stream: bool = False
     stream_options: dict | None = None
     stop: str | list[str] | None = None
     n: int = 1
+
+class ChatCompletionRequest(OpenAIRequest):
+    messages: list[dict]
+    # Hy4: what the prompt already holds of the assistant turn (set by chat_prompt_ids; hy4.py)
+    _hy4_prefix: str | None = PrivateAttr(default = None)
+    # Set by chat_prompt_ids: the rendered prompt leaves the model outside reasoning (enable_thinking false and
+    # the like), so the sampling defaults come from -ntsamp where it has them
+    _no_think: bool = PrivateAttr(default = False)
+    max_completion_tokens: int | None = None
     tools: list[dict] | None = None
     # "auto" (the default with tools) or "none"; forcing a call ("required" or a named function)
     # would need constrained decoding, which is not implemented
@@ -210,22 +235,15 @@ class ChatCompletionRequest(SamplingFields):
     reasoning_effort: str | None = None
     timings_per_token: bool = False
 
-class CompletionRequest(SamplingFields):
-    model: str | None = None
+class CompletionRequest(OpenAIRequest):
     prompt: str | list = ""
-    max_tokens: int | None = None
-    stream: bool = False
-    stream_options: dict | None = None
-    stop: str | list[str] | None = None
-    n: int = 1
     # Extensions for raw-prompt clients (SillyTavern Text Completion etc.)
     add_bos: bool = True
     parse_special: bool = True
 
-class NativeCompletionRequest(BaseModel):
+class NativeCompletionRequest(ExtendedSamplers):
     """llama.cpp-native /completion request (subset). DRY and XTC are honored;
     other native samplers (mirostat, dynatemp, typical_p, grammar) are ignored."""
-    model_config = ConfigDict(extra = "ignore")
     prompt: str | list = ""
     n_predict: int = -1
     stream: bool = False
@@ -241,13 +259,6 @@ class NativeCompletionRequest(BaseModel):
     seed: int | None = None
     ignore_eos: bool = False
     logit_bias: list | dict | None = None
-    xtc_probability: float | None = None
-    xtc_threshold: float | None = None
-    dry_multiplier: float | None = None
-    dry_base: float | None = None
-    dry_allowed_length: int | None = None
-    dry_penalty_last_n: int | None = None
-    dry_sequence_breakers: list[str] | str | None = None
     return_tokens: bool = False
     cache_prompt: bool = True   # accepted for compatibility; exl3 dedups prefix pages anyway
     add_bos: bool = True
@@ -310,10 +321,58 @@ def dry_breakers(req: SamplingFields) -> list[str]:
     return breakers
 
 
-def make_sampler(req: SamplingFields):
-    """Merge request-level sampling params over the CLI defaults. Invalid values are a 400 here,
-    before a job exists: a sampler that raises later does so inside the generator's shared loop."""
+NO_THINK_SAMPLING_KEYS = {"temperature": float, "top_p": float, "top_k": int, "min_p": float,
+                          "repetition_penalty": float, "presence_penalty": float, "frequency_penalty": float}
+# (low, high, low excluded): the sampler steps' own domains, so a typo fails at startup, not on every request
+NO_THINK_SAMPLING_RANGES = {"temperature": (0.0, None, False), "top_p": (0.0, 1.0, False), "min_p": (0.0, 1.0, False),
+                            "repetition_penalty": (0.0, None, True)}
+
+
+def parse_no_think_sampling(text: str | None) -> dict | None:
+    """-ntsamp: a JSON object of sampling defaults for chat requests that turn reasoning off, e.g. Qwen's
+    instruct set {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}. Raises ValueError."""
+    if text is None:
+        return None
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"--no_think_sampling is not valid JSON: {e}")
+    if not isinstance(raw, dict):
+        raise ValueError("--no_think_sampling must be a JSON object")
+    out = {}
+    for key, value in raw.items():
+        kind = NO_THINK_SAMPLING_KEYS.get(key)
+        if kind is None:
+            raise ValueError(f"--no_think_sampling: unknown key {key!r} (known: {', '.join(NO_THINK_SAMPLING_KEYS)})")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"--no_think_sampling: {key} must be a finite number")
+        if kind is int:
+            if value != int(value) or not 0 <= value <= 2**31 - 1:
+                raise ValueError(f"--no_think_sampling: {key} must be a whole number from 0 to 2^31-1")
+            value = int(value)
+        low, high, low_open = NO_THINK_SAMPLING_RANGES.get(key, (None, None, False))
+        if (low is not None and (value < low or (low_open and value == low))) or (high is not None and value > high):
+            raise ValueError(f"--no_think_sampling: {key} out of range "
+                             f"({'>' if low_open else '>='} {low}{f' and <= {high}' if high is not None else ''})")
+        out[key] = kind(value)
+    return out
+
+
+def sampling_defaults(req: SamplingFields):
+    """The defaults the request's own values are merged over: the CLI's, with the -ntsamp set on top for
+    a chat request whose template kwargs turned reasoning off."""
     a = state.args
+    if not (getattr(req, "_no_think", False) and state.no_think_sampling):
+        return a
+    merged = argparse.Namespace(**vars(a))
+    vars(merged).update(state.no_think_sampling)
+    return merged
+
+
+def make_sampler(req: SamplingFields):
+    """Merge request-level sampling params over the CLI defaults (sampling_defaults). Invalid values are a
+    400 here, before a job exists: a sampler that raises later does so inside the generator's shared loop."""
+    a = sampling_defaults(req)
     def pick(rv, av):
         return rv if rv is not None else av
     logit_bias = None
@@ -423,10 +482,13 @@ def check_request_counts(n: int, *limits: tuple[str, int | None]):
 
 def token_budget(prompt_len: int, requested: int | None) -> int:
     """Largest completion length that still fits the cache (jobs occupy whole pages).
-    The job reserves max_new + 1 + num_draft_tokens past the prompt (one speculative window
-    beyond the limit, see Job.prepare_for_queue), so the draft window comes off the budget too."""
+    The job reserves max_new + 1 + the draft window past the prompt (one speculative window
+    beyond the limit, see Job.prepare_for_queue), so the draft window comes off the budget too.
+    The window is max_draft_tokens where the Generator has it (the larger of num_draft_tokens and
+    hybrid_draft_tokens, turboderp >= v1.6.7), else num_draft_tokens."""
     usable = state.context_length // PAGE_SIZE * PAGE_SIZE
-    budget = usable - prompt_len - 1 - state.generator.generator.num_draft_tokens
+    gen = state.generator.generator
+    budget = usable - prompt_len - 1 - getattr(gen, "max_draft_tokens", gen.num_draft_tokens)
     if budget <= 0:
         raise HTTPException(
             400,
@@ -525,14 +587,23 @@ class DisconnectWatch:
         self.task.cancel()
 
 
-async def collect_job(job: AsyncJob, request: Request | None = None) -> tuple[str, dict]:
-    """Run a job to completion, returning (text, final_result). Cancels on task cancellation."""
+def result_token_ids(r: dict) -> list[int]:
+    t = r.get("token_ids")
+    return t.flatten().tolist() if t is not None else []
+
+
+async def collect_job(job: AsyncJob, request: Request | None = None,
+                      token_ids: list[int] | None = None) -> tuple[str, dict]:
+    """Run a job to completion, returning (text, final_result); appends the generated token ids to
+    token_ids when given. Cancels on task cancellation."""
     text = ""
     final = {}
     watch = DisconnectWatch(request, job) if request is not None else None
     try:
         async for r in job:
             text += r.get("text", "")
+            if token_ids is not None:
+                token_ids += result_token_ids(r)
             if r.get("eos"):
                 final = r
     except asyncio.CancelledError:
@@ -592,12 +663,20 @@ def log_request(kind: str, final: dict, detail: str = ""):
 
 def generation_error(e: BaseException, kind: str) -> dict:
     """Log a failed generation once and build the client's error body (llama-server / OpenAI
-    shape). A failure contained to this job (reap_failed_job) leaves the server serving; one the
-    generator could not contain ends the process (exit_on_fatal_generator_error, unless -kof). A
-    streamed request gets this as its last event instead of a stream that just stops."""
+    shape). Either the library contained the failure to this job, or the shared generator stopped
+    and recover_generator() replaces it; a streamed request gets this as its last event instead
+    of a stream that just stops."""
     print(f" !! {kind}: generation failed: {type(e).__name__}: {e}", flush = True)
     traceback.print_exception(e)
     return {"error": {"code": 500, "message": f"{type(e).__name__}: {e}", "type": "server_error"}}
+
+
+async def cancel_jobs(jobs: list[AsyncJob]):
+    """Attempt every cancellation while preserving the original request failure."""
+    results = await asyncio.gather(*(job.cancel() for job in jobs), return_exceptions = True)
+    for error in results:
+        if isinstance(error, BaseException):
+            print(f" !! Job cancellation failed: {error}", flush = True)
 
 
 async def gather_jobs(coros, jobs: list[AsyncJob], kind: str):
@@ -607,14 +686,54 @@ async def gather_jobs(coros, jobs: list[AsyncJob], kind: str):
     try:
         return await asyncio.gather(*coros), None
     except Exception as e:
-        for job in jobs:
-            await job.cancel()
+        await cancel_jobs(jobs)
         return None, JSONResponse(generation_error(e, kind), status_code = 500)
 
 
 def sse(obj: dict) -> str:
     # Payload only: EventSourceResponse adds the "data: " framing
     return json.dumps(obj, ensure_ascii = False)
+
+
+def oai_body(kind: str, cmpl_id: str, created: int, choices: list, **extra) -> dict:
+    """An OpenAI-style response or stream chunk; extra fields that are None are left out"""
+    body = {"id": cmpl_id, "object": kind, "created": created, "model": state.model_name, "choices": choices}
+    body.update((k, v) for k, v in extra.items() if v is not None)
+    return body
+
+
+async def stream_job(request: Request, job: AsyncJob, kind: str, on_result, on_end,
+                     first: str | None = None, scope = None):
+    """The lifecycle every streamed endpoint shares, as the body of a CancellingStreamResponse.
+    on_result(r) yields the events for one job result, on_end(final) the closing events once the
+    job ended; first is sent before any result, scope is a context manager held while streaming.
+    A client disconnect cancels the job (DisconnectWatch) and ends the stream quietly; a generation
+    failure ends it with an {"error": ...} event (llama-server's shape); a stream closed for any
+    other reason before the job ended cancels the job."""
+    final = None
+    failed = False
+    watch = DisconnectWatch(request, job)
+    with scope or nullcontext():
+        try:
+            if first is not None:
+                yield first
+            async for r in job:
+                if r.get("eos"):
+                    final = r
+                for event in on_result(r):
+                    yield event
+            if not watch.disconnected:
+                for event in on_end(final or {}):
+                    yield event
+        except Exception as e:
+            failed = True
+            yield sse(generation_error(e, kind))
+        finally:
+            watch.stop()
+            if final is None and not watch.disconnected:
+                await job.cancel()
+                if not failed:
+                    print(" -- Client disconnected, job cancelled", flush = True)
 
 
 def check_auth(request: Request):
@@ -709,13 +828,36 @@ def chat_prompt_ids(req: ChatCompletionRequest) -> tuple[torch.Tensor, list]:
     # The request's field wins over the -ctk default; the request's own chat_template_kwargs win over
     # it. Muse-Glimmer's template calls it reasoning_strength
     effort_key = state.msg_format.effort_kwarg if state.msg_format is not None else "reasoning_effort"
-    if req.reasoning_effort and effort_key not in (req.chat_template_kwargs or {}):
+    if state.tag_dialect == hy4.NAME:
+        # Hy4 switches reasoning with reasoning_effort ("high" / "no_think") only
+        kwargs = hy4.template_kwargs(kwargs, req.chat_template_kwargs, req.reasoning_effort)
+    elif req.reasoning_effort and effort_key not in (req.chat_template_kwargs or {}):
         kwargs[effort_key] = req.reasoning_effort
     tools = tools_active(req)
     if tools:
         kwargs["tools"] = tools
 
     add_gen = req.add_generation_prompt
+    if state.tag_dialect == hy4.NAME:
+        last = messages[-1].get("role") == "assistant"
+        if req.continue_final_message and last:
+            # The template renders the last assistant turn verbatim and open (raw_last_assistant); the
+            # output parsers start from that text, not from a guess on the prompt's last tokens
+            original = req.messages[-1]
+            if original.get("tool_calls"):
+                # The template's tool_calls branch wins over raw_last_assistant: such a turn can't be continued
+                raise HTTPException(400, "continue_final_message: the last assistant message has tool_calls; "
+                                         "send the calls written so far as text in its content instead")
+            if isinstance(original.get("reasoning_content"), str):
+                messages[-1] = hy4.continued_message(dict(messages[-1]))
+            else:
+                # Raw output kept by the client: continued exactly as sent (no split, tags and spacing kept)
+                messages[-1] = {"role": "assistant", "content": text_of(_content(original.get("content"), "assistant", []))}
+            kwargs["raw_last_assistant"] = True
+            req._hy4_prefix = messages[-1]["content"]
+        else:
+            # The template adds no generation prompt after an assistant turn (last_is_assistant)
+            req._hy4_prefix = hy4.generation_prefix(kwargs, add_gen and not req.continue_final_message and not last)
     if req.continue_final_message:
         kwargs["continue_final_message"] = continued_field(messages)
         add_gen = False
@@ -741,6 +883,10 @@ def chat_prompt_ids(req: ChatCompletionRequest) -> tuple[torch.Tensor, list]:
         raise
     except Exception as e:
         raise HTTPException(400, f"Chat template rendering failed: {e}")
+    # -ntsamp applies when the prompt, as rendered, leaves the model outside a reasoning block: enable_thinking
+    # false, Qwen4's reasoning_effort "off", Hy4's no_think, but not a continuation inside an open block.
+    # Message-structured formats (Harmony, Muse-Glimmer) reason in their own channels: never.
+    req._no_think = bool(state.no_think_sampling) and state.msg_format is None and not prompt_in_reasoning(ids, req._hy4_prefix)
     return ids, embs
 
 
@@ -809,12 +955,30 @@ def timings_from_final(final: dict, prompt_len: int = 0) -> dict:
 
 def prompt_opens_reasoning(ids: torch.Tensor) -> bool:
     """True when the rendered prompt already opened a <think> block (Qwen3.x generation prompt)."""
+    if state.tag_dialect == hy4.NAME:
+        # The last turn's body: a continued assistant turn can be long
+        return hy4.prompt_opens_reasoning(state.tokenizer.decode(ids[:, -4096:], decode_special_tokens = True)[0])
     tail = state.tokenizer.decode(ids[:, -8:], decode_special_tokens = True)[0]
     return tail.rstrip().endswith(OPEN_TAG)
 
 
+def prompt_in_reasoning(ids: torch.Tensor, hy4_prefix: str | None) -> bool:
+    """True when the rendered prompt leaves the model inside a reasoning block: the generation prompt that opened
+    one, or a continued assistant turn whose own reasoning is still open. Only the last turn counts; unlike
+    prompt_opens_reasoning on the <think> dialect it reads that turn's body, not just its last tokens."""
+    if state.tag_dialect == hy4.NAME:
+        splitter = hy4.RawSplitter()
+        splitter.feed(hy4_prefix or "")
+        return splitter.in_reasoning
+    text = state.tokenizer.decode(ids[:, -4096:], decode_special_tokens = True)[0]
+    body = text[text.rfind("<|im_start|>"):] if "<|im_start|>" in text else text
+    return body.rfind(OPEN_TAG) > body.rfind(CLOSE_TAG)
+
+
 def chat_format() -> str:
-    return state.msg_format.name if state.msg_format is not None else "plain"
+    if state.msg_format is not None:
+        return state.msg_format.name
+    return state.tag_dialect or "plain"
 
 
 def sampled_tokens(job) -> int | None:
@@ -885,6 +1049,12 @@ class ChatOutput:
         self.splitter = None
         self.tool_parser = None
         self.harmony = None
+        # Hy4 (hy4.py): its reasoning is always split off (with reasoning_format "none" it goes back
+        # into the content with its tags), so tool calls are read from the answer only
+        self.hy4 = state.msg_format is None and state.tag_dialect == hy4.NAME
+        self.hy4_raw = self.hy4 and fmt == "none"
+        self.raw = None                 # hy4.RawSplitter in raw mode
+        self.inject_at = None           # sample position of the budget's injected </think:opensource>
         self.inject_window = None       # (first, end) sample positions of the injected reasoning end
         # Content post-processors (plain models), each with feed(text) -> dict and flush() -> dict
         self.content_parsers: list = []
@@ -893,6 +1063,26 @@ class ChatOutput:
                                          stream = bool(req.stream), raw = fmt == "none", fmt = state.msg_format)
             self.harmony.prime(harmony_prompt_tail(ids))
             self.reasoning_active = fmt != "none"
+        elif self.hy4:
+            # The parsers start from what the prompt holds of the assistant turn (an open think tag, an
+            # empty block, or a continued turn), read without output: the client has it
+            prefix = req._hy4_prefix
+            if prefix is None:
+                prefix = hy4.THINK_OPEN if prompt_opens_reasoning(ids) else ""
+            if self.hy4_raw:
+                self.raw = hy4.RawSplitter()
+                answer = self.raw.feed(prefix)[1]
+                self.raw.buf = ""
+            else:
+                self.splitter = ReasoningSplitter(False, hy4.THINK_OPEN, hy4.THINK_CLOSE)
+                answer = self.splitter.feed(prefix)[1]
+                self.splitter.buf = ""
+            self.reasoning_active = not self.hy4_raw
+            self.tool_parser = hy4.Hy4ToolCallParser(tools, req.parallel_tool_calls, stream = bool(req.stream)) \
+                if tools else None
+            if self.tool_parser:
+                self.tool_parser.prime(answer)
+                self.content_parsers.append(self.tool_parser)
         else:
             self.splitter = ReasoningSplitter(prompt_opens_reasoning(ids)) if fmt != "none" else None
             self.reasoning_active = self.splitter is not None
@@ -913,6 +1103,8 @@ class ChatOutput:
     def in_reasoning(self) -> bool:
         if self.harmony is not None:
             return self.harmony.in_reasoning
+        if self.raw is not None:
+            return self.raw.in_reasoning
         return self.splitter is not None and self.splitter.in_reasoning
 
     def _count(self, delta: dict) -> dict:
@@ -994,6 +1186,8 @@ class ChatOutput:
                     elif not self.harmony.may_reason:
                         self.end_deferred = False       # no analysis came: nothing to end
             return self._count(delta)
+        if self.hy4:
+            return self._hy4_feed(text, ids, n)
         if self.splitter is None:
             return self._delta("", text, False)
         was_reasoning = self.splitter.in_reasoning
@@ -1003,6 +1197,64 @@ class ChatOutput:
         if self.budget is not None and self.reasoning_tokens >= self.budget:
             self.end_reasoning()
         return self._delta(reasoning, content, False)
+
+    def _hy4_feed(self, text: str, ids, n: int) -> dict:
+        was_reasoning = self.in_reasoning
+        text = self._drop_injected(text, ids, n, was_reasoning)
+        if self.hy4_raw:
+            raw, answer = self.raw.feed(text)
+            reasoning = ""
+        else:
+            reasoning, answer = self.splitter.feed(text)
+            raw = ""
+        if was_reasoning or self.in_reasoning:
+            self.reasoning_tokens += n
+        if self.budget is not None and self.reasoning_tokens >= self.budget:
+            self.end_reasoning()
+        return self._hy4_delta(reasoning, raw, answer, False)
+
+    def _hy4_delta(self, reasoning: str, raw: str, answer: str, final: bool) -> dict:
+        """Hy4 delta fields: the answer goes through the tool call parser; in raw mode (reasoning_format
+        "none") the reasoning block, verbatim with its tags, goes into the content ahead of it."""
+        delta = self._delta(reasoning, answer, final)
+        if raw:
+            self.emitted["content"] += len(raw)
+            delta["content"] = raw + delta.get("content", "")
+        return delta
+
+    def _drop_injected(self, text: str, ids, n: int, was_reasoning: bool) -> str:
+        """The budget's injected </think:opensource>, if the model had closed its reasoning before it
+        arrived (the injection lands a few tokens late): found by its sample position, so a closing
+        tag the model writes later (in an answer or a tool argument) is never touched."""
+        if self.inject_at is None or not n:
+            return text
+        k = self.inject_at - (self.new_tokens - n)
+        if k >= n:
+            return text
+        self.inject_at = None
+        if k < 0:
+            return text
+        id_list = ids.flatten().tolist()
+        close_id = state.tokenizer.single_id(hy4.THINK_CLOSE)
+        if k >= len(id_list) or id_list[k] != close_id:
+            return text                     # not placeable: left as generated
+        table = state.tokenizer.get_id_to_piece_list(True)
+        pieces = [table[i] for i in id_list]
+        if "".join(pieces) == text:
+            pos = len("".join(pieces[:k]))
+        else:
+            # The text differs from the pieces (UTF-8 repaired across tokens, special tokens such as EOS
+            # left out): the injected tag is the m-th closing tag of the text, as it is of the ids
+            m = id_list[:k].count(close_id)
+            pos = -1
+            for _ in range(m + 1):
+                pos = text.find(hy4.THINK_CLOSE, pos + 1)
+                if pos < 0:
+                    return text
+        before = text[:pos]
+        if was_reasoning and hy4.THINK_CLOSE not in before:
+            return text                     # it closes the reasoning, as intended
+        return before + text[pos + len(hy4.THINK_CLOSE):]
 
     def _inject_harmony_end(self):
         """Inject the format's end of reasoning, and note where its tokens will be: right after every
@@ -1033,16 +1285,28 @@ class ChatOutput:
                 self.end_deferred = True
                 return True
             return False
-        if not self.splitter.in_reasoning:
+        if self.splitter is None or not self.splitter.in_reasoning:
             return False
         self.reasoning_ended = True
-        self.job.constrain_output_now(REASONING_BUDGET_END)
+        if self.hy4:
+            # One token, sampled after everything sampled or queued so far (_drop_injected)
+            before, queued = sampled_tokens(self.job), forced_pending(self.job)
+            self.job.constrain_output_now(hy4.BUDGET_END)
+            if before is not None and queued is not None:
+                self.inject_at = before + queued
+        else:
+            self.job.constrain_output_now(REASONING_BUDGET_END)
         return True
 
     def flush(self) -> dict:
         if self.harmony is not None:
             return self._count(self.harmony.flush(self.eos_token))
-        reasoning, content = self.splitter.flush() if self.splitter else ("", "")
+        if self.raw is not None:
+            raw, answer = self.raw.flush()
+            return self._hy4_delta("", raw, answer, True)
+        if self.splitter is None:
+            return self._delta("", "", True)
+        reasoning, content = self.splitter.flush()
         return self._delta(reasoning, content, True)
 
     def live_timings(self) -> dict:
@@ -1107,7 +1371,7 @@ def _child_dies_with_parent():
 
 
 def start_webui(args):
-    """Start the llama.cpp WebUI auxiliary (rocm_tools/exl3_webui/server.mjs) as a child that
+    """Start the llama.cpp WebUI auxiliary (exl3_webui/server.mjs, next to this directory) as a child that
     lives and dies with this server, like llama-server's built-in UI. Returns the Popen, or None
     when -no_webui is set or it cannot start (the server runs on either way)."""
     import shutil, subprocess
@@ -1146,7 +1410,9 @@ async def watch_webui_start(proc, port: int):
     await asyncio.sleep(1.5)
     code = proc.poll()
     if code is not None:
-        print(f" !! WebUI exited (code {code}); is port {port} in use? The API server keeps running.", flush = True)
+        # server.mjs exits with 2 on a bad option (its message is above), otherwise on a startup error
+        why = "a -webui_* option was refused." if code == 2 else f"is port {port} in use?"
+        print(f" !! WebUI exited (code {code}): {why} See its message above. The API server keeps running.", flush = True)
 
 
 def stop_webui(proc):
@@ -1159,11 +1425,12 @@ def stop_webui(proc):
         proc.kill()
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    # AsyncGenerator must be created inside a running event loop
+def make_async_generator() -> AsyncGenerator:
+    """The shared generator over the loaded model and cache. Must run inside the event loop. Called at
+    startup and again by recover_generator(): a new Generator over the same cache takes it over (the
+    library bumps cache.owner_serial), as the startup warmup's own Generator already does."""
     a = state.args
-    state.generator = AsyncGenerator(
+    return AsyncGenerator(
         model = state.model,
         cache = state.cache,
         tokenizer = state.tokenizer,
@@ -1177,20 +1444,115 @@ async def lifespan(app: FastAPI):
         max_chunk_size = a.prefill_chunk_size,
         cpu_cache_size = int(a.cpu_cache_size * 1024 ** 3),
         recurrent_cache_size = int(a.recurrent_cache_size * 1024 ** 3),
+        # Disk cache tier, hybrid drafting, sparse draft head: only on libraries that have them
+        **compat.optional_generator_kwargs(a, Generator),
     )
-    if torch.version.hip:
-        graphs = os.environ.get("EXL3_ROCM_HIP_GRAPHS") == "1"
-        print(f" -- HIP graphs {'ON (EXL3_ROCM_HIP_GRAPHS=1)' if graphs else 'off (EXL3_ROCM_HIP_GRAPHS=1 turns them on)'}", flush = True)
+
+
+# ---------------------------------------------------------------------------
+# Generator recovery
+#
+# The shared AsyncGenerator latches its first unhandled exception and stops for good: from then on
+# every request fails and /health answers 503 until the server is restarted. turboderp's exllamav3
+# contains per-job failures in prefill and page allocation, but not in sampling during generation
+# (a sampler or filter that raises) nor a non-finite score from the MTP draft calibrator with -dds
+# (ValueError from math.floor(nan)); the rocm_exl3 fork contains both (L-020, L-004). Instead of
+# patching the library, the server recreates the generator over the same model and cache when the
+# GPU still answers: the requests that were running get the error, later ones are served. A device
+# fault (HIP/CUDA error, a GPU that no longer answers) is never recovered from: that needs a restart.
+# ---------------------------------------------------------------------------
+
+RECOVERY_WINDOW_S = 3600
+DEVICE_ERROR_MARKERS = ("CUDA error", "HIP error", "hipError", "cudaError", "illegal memory access",
+                        "device-side assert", "illegal instruction", "unspecified launch failure")
+
+
+def device_fault(error: BaseException) -> str | None:
+    """Why the GPU itself is suspect after `error`, or None when the error names no device fault and
+    every visible device still completes a small kernel"""
+    text = f"{type(error).__name__}: {error}"
+    if type(error).__name__ == "AcceleratorError" or any(m in text for m in DEVICE_ERROR_MARKERS):
+        return text
+    try:
+        for i in range(torch.cuda.device_count()):
+            with torch.cuda.device(i):
+                torch.cuda.synchronize()
+                if (torch.ones(8, device = f"cuda:{i}") * 2).sum().item() != 16:
+                    return f"cuda:{i} returned a wrong result"
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+    return None
+
+
+async def recover_generator(gen: AsyncGenerator, error: BaseException) -> bool:
+    """Replace a generator stopped by `error` with a new one, within --generator_recoveries per hour.
+    False when it is left stopped (/health keeps answering 503 with the error)."""
+    limit = state.args.generator_recoveries
+    now = time.monotonic()
+    state.recoveries = [t for t in state.recoveries if now - t < RECOVERY_WINDOW_S]
+    state.last_generator_error = f"{type(error).__name__}: {error}"
+    print(f" !! Generator stopped: {state.last_generator_error}", flush = True)
+    traceback.print_exception(error)
+    if limit <= 0:
+        print(" !! Not recreating it (--generator_recoveries 0): restart the server", flush = True)
+        return False
+    if len(state.recoveries) >= limit:
+        print(f" !! Not recreating it: {limit} recoveries in the last hour already. Restart the server", flush = True)
+        return False
+    fault = device_fault(error)
+    if fault is not None:
+        print(f" !! Not recreating it, the GPU looks faulty ({fault}): restart the server, or the machine", flush = True)
+        return False
+    try:
+        await gen.close()
+    except Exception as e:
+        print(f" !! Closing the stopped generator raised {type(e).__name__}: {e}", flush = True)
+        return False
+    try:
+        state.generator = make_async_generator()
+    except Exception as e:
+        print(f" !! Recreating the generator failed ({type(e).__name__}: {e}): restart the server", flush = True)
+        return False
+    state.recoveries.append(now)
+    print(f" -- Generator recreated ({len(state.recoveries)} of {limit} recoveries in the last hour): the "
+          f"requests that were running got the error, new requests are served", flush = True)
+    return True
+
+
+async def generator_watchdog(poll: float = 0.25, grace: float = 2.0):
+    """Recreate the shared generator when it stops on an error (recover_generator)"""
+    while True:
+        await asyncio.sleep(poll)
+        gen = state.generator
+        error = getattr(gen, "error", None) if gen is not None else None
+        if error is None or await recover_generator(gen, error):
+            continue
+        if state.args.keep_on_fatal:
+            return
+        print(" !! Generator stopped. Exiting with code 3 for a clean restart", flush = True)
+        await asyncio.sleep(grace)
+        os._exit(3)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # AsyncGenerator must be created inside a running event loop
+    a = state.args
+    state.generator = make_async_generator()
+    watchdog = asyncio.create_task(generator_watchdog())
+    note = compat.graphs_note()
+    if note:
+        print(f" -- {note}", flush = True)
     print(f" -- Server ready: http://{a.host}:{a.port} (model: {state.model_name}, "
           f"context: {state.context_length} tokens)", flush = True)
     webui = start_webui(a)
     if webui is not None:
         asyncio.create_task(watch_webui_start(webui, a.webui_port))
-    if not a.keep_on_fatal:
-        asyncio.create_task(exit_on_fatal_generator_error())
     try:
         yield
     finally:
+        watchdog.cancel()
+        await asyncio.gather(watchdog, return_exceptions = True)
         stop_webui(webui)
         await state.generator.close()
 
@@ -1201,22 +1563,6 @@ app.add_middleware(
     allow_methods = ["*"],
     allow_headers = ["*"],
 )
-
-
-async def exit_on_fatal_generator_error(poll: float = 1.0, grace: float = 2.0):
-    """The generator loop latched an error that was not contained to one job (decode, drafting, a
-    device error): every later request would fail, and the GPU state may be invalid. End the process
-    with an error code so a supervisor restarts it clean (maintainer's decision, 2026-12-01 review);
-    -kof keeps the old behaviour (503 on /health until restarted by hand). The grace period lets the
-    failed requests receive their error first."""
-    while True:
-        await asyncio.sleep(poll)
-        error = getattr(state.generator, "error", None) if state.generator is not None else None
-        if error is not None:
-            print(f" !! Generator failed and cannot serve: {type(error).__name__}: {error}", flush = True)
-            print(" !! Exiting with code 3 (-kof keeps the server up, answering 503)", flush = True)
-            await asyncio.sleep(grace)
-            os._exit(3)          # no teardown: the device may be unusable (RDNA_NOTES)
 
 
 @app.get("/health")
@@ -1231,16 +1577,10 @@ async def health():
 
 
 def rocm_patch_status() -> dict | None:
-    """exllamav3.rocm_py.status() (active, strict, applied lines, failed patches), or None off ROCm
-    or with a library that predates it. A failed correctness patch stops the import, so a running
-    server only ever lists non-fatal failures here"""
-    try:
-        from exllamav3 import rocm_py
-        if not rocm_py.is_rocm() or not hasattr(rocm_py, "status"):
-            return None
-        return rocm_py.status()
-    except Exception as e:
-        return {"error": f"{type(e).__name__}: {e}"}
+    """The rocm_exl3 fork's patch report (active, strict, applied lines, failed patches), or None off
+    ROCm or on a library without rocm_py, such as turboderp's (compat.rocm_patch_status). A failed
+    correctness patch stops the import, so a running server only ever lists non-fatal failures here"""
+    return compat.rocm_patch_status()
 
 
 @app.get("/props")
@@ -1256,20 +1596,35 @@ async def props():
         "default_generation_settings": {"n_ctx": state.context_length},
         "stop_token_ids": state.stop_token_ids,
         "default_template_kwargs": state.default_template_kwargs,
+        # -ntsamp: sampling defaults for chat requests with reasoning off (null: the CLI defaults)
+        "no_think_sampling": state.no_think_sampling,
         # llama.cpp field the WebUI gates attachments on (images need -vision)
         "modalities": {"vision": state.vision_model is not None, "audio": False, "video": False},
         # llama.cpp-style template capabilities, read from the template text
         "chat_template_caps": template_caps(str(getattr(hf_tok, "chat_template", None) or ""),
                                             harmony = state.msg_format is harmony.HARMONY),
-        # Output format: "harmony" (gpt-oss), "glimmer" (Muse-Glimmer) or "plain" (harmony.py)
+        # Output format: "harmony" (gpt-oss), "glimmer" (Muse-Glimmer), "hy4" (hy4.py) or "plain"
         "chat_format": chat_format(),
         "reasoning_format_default": state.reasoning_default,
         # n-gram table mode (PLE models): "disk" (default), "ram" (-ngr), "ram_locked" (-ngl)
-        "ngram_table": ("ram_locked" if state.ngram_lock else
+        # (-ngl with the library's own lock leaves state.ngram_lock unset: the flag decides)
+        "ngram_table": ("ram_locked" if state.ngram_lock or getattr(state.args, "ngram_lock", False) else
                         "ram" if getattr(state.args, "ngram_ram", False) else "disk"),
-        "ngram_locked_bytes": state.ngram_lock["bytes_locked"] if state.ngram_lock else 0,
-        # ROCm patch state: applied patches and the ones that failed without stopping the import
+        # Bytes locked by the server-side lock (rocm_exl3 fork); null when the library locked the table
+        # itself (turboderp's -ngl) and does not report a size, 0 without -ngl
+        "ngram_locked_bytes": (state.ngram_lock["bytes_locked"] if state.ngram_lock else
+                               None if getattr(state.args, "ngram_lock", False) else 0),
+        # ROCm patch state (rocm_exl3 fork only): applied patches and the ones that failed without
+        # stopping the import; null on other libraries
         "rocm_patches": rocm_patch_status(),
+        # The inference library under this server: name, version, torch build and GPU backend
+        "library": compat.library_description(),
+        # Generator recreations after an error in the last hour, the limit (-grec) and the last error
+        "generator_recoveries": {
+            "last_hour": sum(1 for t in state.recoveries if time.monotonic() - t < RECOVERY_WINDOW_S),
+            "limit": getattr(state.args, "generator_recoveries", None),
+            "last_error": state.last_generator_error,
+        },
     }
 
 
@@ -1338,71 +1693,47 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
         try:
             out = ChatOutput(body, ids, job)
         except BaseException:
-            await job.cancel()   # enqueued already: never leave it without a consumer (R-023)
+            await cancel_jobs([job])
             raise
+        live = body.timings_per_token
+        last_sent = time.time()
 
-        async def stream():
-            def chunk(delta: dict, fin: str | None = None, usage: dict | None = None,
-                      timings: dict | None = None):
-                d = {
-                    "id": cmpl_id,
-                    "object": "chat.completion.chunk",
-                    "created": created,
-                    "model": state.model_name,
-                    "choices": [{"index": 0, "delta": delta, "finish_reason": fin}],
-                }
-                if usage is not None:
-                    d["usage"] = usage
-                if timings is not None:
-                    d["timings"] = timings
-                return sse(d)
+        def chunk(delta: dict, fin: str | None = None, timings: dict | None = None):
+            return sse(oai_body("chat.completion.chunk", cmpl_id, created,
+                                [{"index": 0, "delta": delta, "finish_reason": fin}], timings = timings))
 
-            final = {}
-            done = False
-            failed = False
-            watch = DisconnectWatch(request, job)
+        def on_result(r):
+            nonlocal last_sent
+            delta = out.feed(r)
+            if r.get("eos"):
+                merge_delta(delta, out.flush())
+            # While output is held back (a typed tool argument, text that may open a call) the
+            # live timings still go out a few times a second, so the client's token counter moves
+            if delta or (live and time.time() - last_sent >= LIVE_TIMINGS_INTERVAL):
+                last_sent = time.time()
+                yield chunk(delta, timings = out.live_timings() if live else None)
+
+        def on_end(final):
+            yield chunk({}, fin = finish_reason(final.get("eos_reason"), out.made_tool_calls),
+                        timings = timings_from_final(final, prompt_len) if live else None)
+            if include_usage:
+                yield usage_chunk(cmpl_id, "chat.completion.chunk", created, usage_dict(final))
+            yield "[DONE]"
+            log_request("chat (stream)", final, out.describe())
+
+        @contextmanager
+        def controllable():
+            """/v1/chat/completions/control finds the running completion by id"""
             if out.reasoning_active:
                 state.running_chats[cmpl_id] = out
             try:
-                yield chunk({"role": "assistant", "content": ""})
-                last_sent = time.time()
-                async for r in job:
-                    delta = out.feed(r)
-                    if r.get("eos"):
-                        final = r
-                        done = True
-                        merge_delta(delta, out.flush())
-                    # While output is held back (a typed tool argument, text that may open a
-                    # call) the live timings still go out a few times a second, so the client's
-                    # token counter keeps moving
-                    if delta or (body.timings_per_token and time.time() - last_sent >= LIVE_TIMINGS_INTERVAL):
-                        yield chunk(delta, timings = out.live_timings() if body.timings_per_token else None)
-                        last_sent = time.time()
-                if watch.disconnected:
-                    done = True
-                    return
-                yield chunk({}, fin = finish_reason(final.get("eos_reason"), out.made_tool_calls),
-                            timings = timings_from_final(final, prompt_len) if body.timings_per_token else None)
-                if include_usage:
-                    yield usage_chunk(cmpl_id, "chat.completion.chunk", created, usage_dict(final))
-                yield "[DONE]"
-                log_request("chat (stream)", final, out.describe())
-            except Exception as e:
-                failed = True
-                yield sse(generation_error(e, "chat (stream)"))
+                yield
             finally:
                 state.running_chats.pop(cmpl_id, None)
-                watch.stop()
-                if not done:
-                    await job.cancel()
-                    if not failed:
-                        print(" -- Client disconnected, job cancelled", flush = True)
 
-        # EventSourceResponse (not StreamingResponse): under ASGI spec >= 2.4 starlette only
-        # notices a disconnect when a write fails, abandoning the generator un-closed and
-        # leaking the job until GC; sse_starlette listens for the disconnect and closes the
-        # iterator deterministically, so the finally-cancel above always runs
-        return CancellingStreamResponse(stream())
+        return CancellingStreamResponse(job, stream_job(request, job, "chat (stream)", on_result, on_end,
+                                                   first = chunk({"role": "assistant", "content": ""}),
+                                                   scope = controllable()))
 
     # Non-streaming, n completions
     jobs = []
@@ -1413,8 +1744,7 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
                                  special = state.msg_format is not None))
             outs.append(ChatOutput(body, ids, jobs[-1]))
     except BaseException:
-        for job in jobs:     # enqueued already: never leave them without a consumer (R-023)
-            await job.cancel()
+        await cancel_jobs(jobs)
         raise
     results, err = await gather_jobs((collect_chat(o, request) for o in outs), [o.job for o in outs], "chat")
     if err is not None:
@@ -1438,17 +1768,8 @@ async def chat_completions(request: Request, body: ChatCompletionRequest):
             "finish_reason": finish_reason(fin.get("eos_reason"), outs[i].made_tool_calls),
         })
         log_request("chat", fin, outs[i].describe())
-    response = {
-        "id": cmpl_id,
-        "object": "chat.completion",
-        "created": created,
-        "model": state.model_name,
-        "choices": choices,
-        "usage": usage_for_choices(finals),
-    }
-    if body.timings_per_token:
-        response["timings"] = timings_from_final(final, prompt_len)
-    return JSONResponse(response)
+    return JSONResponse(oai_body("chat.completion", cmpl_id, created, choices, usage = usage_for_choices(finals),
+                                 timings = timings_from_final(final, prompt_len) if body.timings_per_token else None))
 
 
 @app.post("/v1/chat/completions/control")
@@ -1486,64 +1807,36 @@ async def completions(request: Request, body: CompletionRequest):
         job = make_job(body, ids, max_new, body.stop)
         include_usage = bool((body.stream_options or {}).get("include_usage"))
 
-        async def stream():
-            def chunk(text: str, fin: str | None = None, usage: dict | None = None):
-                d = {
-                    "id": cmpl_id,
-                    "object": "text_completion",
-                    "created": created,
-                    "model": state.model_name,
-                    "choices": [{"index": 0, "text": text, "finish_reason": fin}],
-                }
-                if usage is not None:
-                    d["usage"] = usage
-                return sse(d)
+        def chunk(text: str, fin: str | None = None):
+            return sse(oai_body("text_completion", cmpl_id, created,
+                                [{"index": 0, "text": text, "finish_reason": fin}]))
 
-            final = {}
-            done = False
-            failed = False
-            watch = DisconnectWatch(request, job)
-            try:
-                async for r in job:
-                    text = r.get("text", "")
-                    if text:
-                        yield chunk(text)
-                    if r.get("eos"):
-                        final = r
-                        done = True
-                if watch.disconnected:
-                    done = True
-                    return
-                yield chunk("", fin = finish_reason(final.get("eos_reason")))
-                if include_usage:
-                    yield usage_chunk(cmpl_id, "text_completion", created, usage_dict(final))
-                yield "[DONE]"
-                log_request("completion (stream)", final)
-            except Exception as e:
-                failed = True
-                yield sse(generation_error(e, "completion (stream)"))
-            finally:
-                watch.stop()
-                if not done:
-                    await job.cancel()
-                    if not failed:
-                        print(" -- Client disconnected, job cancelled", flush = True)
+        def on_result(r):
+            if r.get("text"):
+                yield chunk(r["text"])
 
-        # EventSourceResponse (not StreamingResponse): under ASGI spec >= 2.4 starlette only
-        # notices a disconnect when a write fails, abandoning the generator un-closed and
-        # leaking the job until GC; sse_starlette listens for the disconnect and closes the
-        # iterator deterministically, so the finally-cancel above always runs
-        return CancellingStreamResponse(stream())
+        def on_end(final):
+            yield chunk("", fin = finish_reason(final.get("eos_reason")))
+            if include_usage:
+                yield usage_chunk(cmpl_id, "text_completion", created, usage_dict(final))
+            yield "[DONE]"
+            log_request("completion (stream)", final)
 
-    jobs = [make_job(body, ids, max_new, body.stop, identifier = i) for i in range(body.n)]
+        return CancellingStreamResponse(job, stream_job(request, job, "completion (stream)", on_result, on_end))
+
+    jobs = []
+    try:
+        for i in range(body.n):
+            jobs.append(make_job(body, ids, max_new, body.stop, identifier = i))
+    except BaseException:
+        await cancel_jobs(jobs)
+        raise
     results, err = await gather_jobs((collect_job(j, request) for j in jobs), jobs, "completion")
     if err is not None:
         return err
     choices = []
-    final = {}
     finals = []
     for i, (text, fin) in enumerate(results):
-        final = fin or final
         finals.append(fin or {})
         choices.append({
             "index": i,
@@ -1551,14 +1844,7 @@ async def completions(request: Request, body: CompletionRequest):
             "finish_reason": finish_reason(fin.get("eos_reason")),
         })
         log_request("completion", fin)
-    return JSONResponse({
-        "id": cmpl_id,
-        "object": "text_completion",
-        "created": created,
-        "model": state.model_name,
-        "choices": choices,
-        "usage": usage_for_choices(finals),
-    })
+    return JSONResponse(oai_body("text_completion", cmpl_id, created, choices, usage = usage_for_choices(finals)))
 
 
 # ---------------------------------------------------------------------------
@@ -1594,6 +1880,8 @@ async def apply_template(request: Request, body: ApplyTemplateRequest):
     kwargs = dict(state.default_template_kwargs)
     if body.chat_template_kwargs:
         kwargs.update(body.chat_template_kwargs)
+    if state.tag_dialect == hy4.NAME:
+        kwargs = hy4.template_kwargs(kwargs, body.chat_template_kwargs, None)
     try:
         rendered = state.tokenizer.hf_render_chat_template(
             messages, add_generation_prompt = body.add_generation_prompt, **kwargs
@@ -1620,13 +1908,7 @@ async def native_completion(request: Request, body: NativeCompletionRequest):
         penalty_range = body.repeat_last_n if body.repeat_last_n else None,
         logit_bias = native_logit_bias(body.logit_bias),
         seed = body.seed if (body.seed is not None and body.seed >= 0) else None,
-        xtc_probability = body.xtc_probability,
-        xtc_threshold = body.xtc_threshold,
-        dry_multiplier = body.dry_multiplier,
-        dry_base = body.dry_base,
-        dry_allowed_length = body.dry_allowed_length,
-        dry_penalty_last_n = body.dry_penalty_last_n,
-        dry_sequence_breakers = body.dry_sequence_breakers,
+        **body.model_dump(include = set(ExtendedSamplers.model_fields)),
     )
     ids = completion_prompt_ids(CompletionRequest(
         prompt = body.prompt, add_bos = body.add_bos, parse_special = body.parse_special
@@ -1646,9 +1928,6 @@ async def native_completion(request: Request, body: NativeCompletionRequest):
 
     def final_payload(text: str, tokens: list[int], final: dict) -> dict:
         stop_type, stopping_word = native_stop_type(final)
-        pt = final.get("prompt_tokens", prompt_len)
-        cached = final.get("cached_tokens", 0)
-        nt = final.get("new_tokens", 0)
         timings = timings_from_final(final, prompt_len)
         return {
             "index": 0,
@@ -1656,9 +1935,9 @@ async def native_completion(request: Request, body: NativeCompletionRequest):
             "tokens": tokens if body.return_tokens else [],
             "stop": True,
             "model": state.model_name,
-            "tokens_predicted": nt,
-            "tokens_evaluated": pt,
-            "tokens_cached": cached,
+            "tokens_predicted": timings["predicted_n"],
+            "tokens_evaluated": timings["prompt_n"] + timings["cache_n"],
+            "tokens_cached": timings["cache_n"],
             "truncated": False,
             "stop_type": stop_type,
             "stopping_word": stopping_word,
@@ -1670,69 +1949,26 @@ async def native_completion(request: Request, body: NativeCompletionRequest):
             "timings": timings,
         }
 
-    if body.stream:
-        async def stream():
-            # Native streaming: chunks carry {content, stop: false}; the last event
-            # carries stop: true with full stats. No "data: [DONE]" terminator.
-            text_all = ""
-            tokens_all: list[int] = []
-            final = {}
-            done = False
-            failed = False
-            watch = DisconnectWatch(request, job)
-            try:
-                async for r in job:
-                    text = r.get("text", "")
-                    tids = r.get("token_ids")
-                    if tids is not None:
-                        tokens_all += tids.flatten().tolist()
-                    if text:
-                        text_all += text
-                        yield sse({"index": 0, "content": text, "tokens": [], "stop": False})
-                    if r.get("eos"):
-                        final = r
-                        done = True
-                if watch.disconnected:
-                    done = True
-                    return
-                yield sse(final_payload("", tokens_all, final))
-                log_request("native completion (stream)", final)
-            except Exception as e:
-                failed = True
-                yield sse(generation_error(e, "native completion (stream)"))
-            finally:
-                watch.stop()
-                if not done:
-                    await job.cancel()
-                    if not failed:
-                        print(" -- Client disconnected, job cancelled", flush = True)
-
-        # EventSourceResponse (not StreamingResponse): under ASGI spec >= 2.4 starlette only
-        # notices a disconnect when a write fails, abandoning the generator un-closed and
-        # leaking the job until GC; sse_starlette listens for the disconnect and closes the
-        # iterator deterministically, so the finally-cancel above always runs
-        return CancellingStreamResponse(stream())
-
-    text = ""
     tokens_all: list[int] = []
-    final = {}
-    watch = DisconnectWatch(request, job)
+    if body.stream:
+        # Native streaming: chunks carry {content, stop: false}; the last event carries stop: true
+        # with full stats. No "data: [DONE]" terminator.
+        def on_result(r):
+            tokens_all.extend(result_token_ids(r))
+            if r.get("text"):
+                yield sse({"index": 0, "content": r["text"], "tokens": [], "stop": False})
+
+        def on_end(final):
+            yield sse(final_payload("", tokens_all, final))
+            log_request("native completion (stream)", final)
+
+        return CancellingStreamResponse(job, stream_job(request, job, "native completion (stream)", on_result, on_end))
+
     try:
-        async for r in job:
-            text += r.get("text", "")
-            tids = r.get("token_ids")
-            if tids is not None:
-                tokens_all += tids.flatten().tolist()
-            if r.get("eos"):
-                final = r
-    except asyncio.CancelledError:
-        await job.cancel()
-        raise
+        text, final = await collect_job(job, request, tokens_all)
     except Exception as e:
         await job.cancel()
         return JSONResponse(generation_error(e, "native completion"), status_code = 500)
-    finally:
-        watch.stop()
     log_request("native completion", final)
     return JSONResponse(final_payload(text, tokens_all, final))
 
@@ -1752,6 +1988,9 @@ def warmup(args):
         model = state.model, cache = state.cache, tokenizer = state.tokenizer,
         draft_model = state.draft_model, draft_cache = state.draft_cache,
         num_draft_tokens = args.num_draft_tokens, max_chunk_size = args.prefill_chunk_size,
+        # Same drafting shape as the serving Generator (hybrid drafting, sparse draft head), so their
+        # kernels are warmed too; never the disk cache tier, which would keep the random warmup pages
+        **compat.optional_generator_kwargs(args, Generator, disk_cache = False),
     )
     vocab = state.tokenizer.actual_vocab_size
     ids = torch.randint(int(vocab * 0.05), int(vocab * 0.95), (1, PAGE_SIZE * 2 + 37),
@@ -1774,7 +2013,7 @@ def warmup(args):
     print(f" -- Warmup done in {time.time() - t0:.1f}s", flush = True)
 
 
-# Driver-free VRAM a loaded server should keep (R-019). Kernels and libraries load their device code
+# Driver-free VRAM a loaded server should keep (rocm_exl3 R-019). Kernels and libraries load their device code
 # into VRAM on first launch and the HIP runtime allocates outside torch's pool, so what torch has
 # cached does not count. With PyTorch's expandable segments on (ROCm opt-in), a server this check
 # reads at 135 MiB free after warmup (14-30 MiB in rocm-smi once serving) answered every request with
@@ -1797,7 +2036,7 @@ def vram_headroom_verdict(free_mb: dict[int, int], expandable: bool, hip: bool,
               "EXL3_SERVER_MIN_FREE_VRAM_MB=0 skips this check.")
     if expandable and hip:
         return "fatal", (f"only {where} of VRAM free {when}, below {floor} MiB, with PyTorch expandable "
-                         f"segments on: on ROCm a server this full returned garbage with no error (R-019). "
+                         f"segments on: on ROCm a server this full returned garbage with no error. "
                          + advice)
     return "warn", (f"only {where} of VRAM free {when}, below {floor} MiB: kernels first used later "
                     f"(new shapes, images, sampling paths) load their code into VRAM and can fail. " + advice)
@@ -1832,7 +2071,7 @@ def check_vram_headroom(floor: int, warmed: bool):
     level, msg = vram_headroom_verdict(free_mb, expandable_segments_on(), bool(torch.version.hip), floor, when)
     print(f" {'--' if level == 'ok' else '!!'} {msg}", flush = True)
     if level == "fatal":
-        os._exit(2)          # skip interpreter teardown after a model load (RDNA_NOTES)
+        os._exit(2)          # skip interpreter teardown after a model load: it can segfault on ROCm
 
 
 def load_chunk_size(chunk_size: int | None, prefill_chunk_size: int) -> int:
@@ -1853,10 +2092,30 @@ def release_cached_vram():
     the load (model, MTP head, cache) and the warmup passes leave whole segments reserved that
     nothing holds. Measured after the load with the served flags (-chunk_size following -pcs):
     0.33 GiB on Qwen3.8-Flash-Next and 0.34 GiB on Qwen3.8-27B. Skipped with expandable segments
-    on, where empty_cache() fails on ROCm once a model is resident (R-013)."""
+    on, where empty_cache() fails on ROCm once a model is resident (rocm_exl3 R-013)."""
     if torch.cuda.is_available() and not expandable_segments_on():
         gc.collect()
         torch.cuda.empty_cache()
+
+
+def check_chat_template(args):
+    """Render a one-message chat with the -ctk defaults; raises if the template cannot. On Hy4 the
+    defaults go through hy4.template_kwargs first, as every request's do (its template refuses
+    reasoning_effort values other than high/no_think). The HF tokenizer, and so the template text
+    detection needs, only exists after a first render: a failure is retried once mapped."""
+    msgs = [{"role": "user", "content": "ping"}]
+    try:
+        state.tokenizer.hf_render_chat_template(msgs, add_generation_prompt = True, **state.default_template_kwargs)
+        return
+    except Exception:
+        hf_tok = getattr(state.tokenizer, "hf_tokenizer", None)
+        template = str(getattr(hf_tok, "chat_template", None) or "")
+        if getattr(args, "chat_format", "auto") not in ("auto", hy4.NAME) \
+                or not hy4.detect(state.tokenizer.single_id, template,
+                                  check_template = getattr(args, "chat_format", "auto") == "auto"):
+            raise
+    state.tokenizer.hf_render_chat_template(msgs, add_generation_prompt = True,
+                                            **hy4.template_kwargs(state.default_template_kwargs, None, None))
 
 
 def resolve_chat_format(args):
@@ -1869,9 +2128,17 @@ def resolve_chat_format(args):
     single_id = state.tokenizer.single_id
     mode = getattr(args, "chat_format", "auto") or "auto"
     fmt, ids = None, None
+    state.tag_dialect = None
     if mode == "auto":
         if state.has_chat_template:
             fmt, ids = harmony.detect_format(single_id, template)
+            if ids is None and hy4.detect(single_id, template):
+                state.tag_dialect = hy4.NAME
+    elif mode == hy4.NAME:
+        if hy4.detect(single_id, template, check_template = False):
+            state.tag_dialect = hy4.NAME
+        else:
+            print(f" !! --chat_format {mode}: the vocabulary lacks its tags; using plain", flush = True)
     elif mode != "plain":
         fmt = {f.name: f for f in harmony.FORMATS}[mode]
         ids = harmony.detect(single_id, template, fmt) or harmony.detect(single_id, None, fmt, check_template = False)
@@ -1879,7 +2146,9 @@ def resolve_chat_format(args):
             print(f" !! --chat_format {mode}: the vocabulary lacks its control tokens; using plain", flush = True)
             fmt = None
     state.msg_format, state.control_ids = (fmt, ids) if ids is not None else (None, None)
-    state.reasoning_default = args.reasoning_format or ("auto" if state.msg_format is not None else "none")
+    # Hy4's tags are no more meant for the answer than a message format's reasoning: "auto" too
+    state.reasoning_default = args.reasoning_format or (
+        "auto" if state.msg_format is not None or state.tag_dialect is not None else "none")
     if state.msg_format is not None:
         # The turn ends at the format's turn-end tokens; they come from generation_config.json,
         # which a quant may lack (config.json lists only <|return|> on gpt-oss)
@@ -1890,6 +2159,9 @@ def resolve_chat_format(args):
             print(f" -- {fmt.name}: stop tokens {sorted(missing)} added ({', '.join(sorted(fmt.turn_end))})", flush = True)
         print(f" -- Chat format: {fmt.name} (reasoning, answer and tool calls parsed; reasoning_format "
               f"default \"{state.reasoning_default}\")", flush = True)
+    elif state.tag_dialect is not None:
+        print(f" -- Chat format: {state.tag_dialect} (its own reasoning and tool call tags parsed; "
+              f"reasoning_format default \"{state.reasoning_default}\")", flush = True)
 
 
 def load_vision(args):
@@ -1898,7 +2170,7 @@ def load_vision(args):
     prompt tokens and a very large encoder pass). Runs BEFORE the text model loads, from its own
     Config: Model.load() frees cached VRAM (torch.cuda.empty_cache), and with expandable
     segments on, that fails on ROCm once the text model is resident (hipErrorInvalidValue, then
-    an allocator assert; R-013). exllamav3 now leaves them off on ROCm, but
+    an allocator assert; rocm_exl3 R-013). exllamav3 now leaves them off on ROCm, but
     PYTORCH_HIP_ALLOC_CONF=expandable_segments:True still opts in, so the order stays."""
     from exllamav3 import Config
     cfg = Config.from_directory(args.model_dir)
@@ -1954,12 +2226,26 @@ def default_moe_cpu_threads(args):
 
 def main(args):
     state.args = args
+    try:
+        state.no_think_sampling = parse_no_think_sampling(args.no_think_sampling)
+    except ValueError as e:
+        print(f" !! {e}", flush = True)
+        sys.exit(2)
+    if state.no_think_sampling:
+        print(f" -- Sampling with reasoning off: {state.no_think_sampling}", flush = True)
     state.model_name = args.served_model_name or Path(args.model_dir).name
     default_moe_cpu_threads(args)
     try:
         vram_floor = min_free_vram_floor(os.environ.get("EXL3_SERVER_MIN_FREE_VRAM_MB"))
     except ValueError as e:
         print(f" !! {e}", flush = True)
+        sys.exit(2)
+    print(f" -- Library: {compat.library_description()}", flush = True)
+    note = compat.guard_long_input_cuts()
+    if note:
+        print(f" -- {note}", flush = True)
+    if not (Path(args.model_dir) / "config.json").is_file():
+        print(f" !! -m {args.model_dir}: not a model directory (no config.json)", flush = True)
         sys.exit(2)
 
     # Default the cache to the model's native max context (like llama.cpp's n_ctx_train
@@ -1971,16 +2257,24 @@ def main(args):
         print(f" -- No -cs/--cache_size given; defaulting to the model's max context: "
               f"{args.cache_size} tokens", flush = True)
         if args.cache_size > 131072:
-            print(f" !! That is a very large KV cache allocation and may not fit in memory. "
-                  f"Pass -cs to cap it (e.g. -cs 32768), or -cq to quantize it.", flush = True)
+            print(" !! That is a very large KV cache allocation and may not fit in memory. "
+                  "Pass -cs to cap it (e.g. -cs 32768), or -cq to quantize it.", flush = True)
 
     args.chunk_size = load_chunk_size(args.chunk_size, args.prefill_chunk_size)
 
-    # -ngl: n-gram table in RAM (implies -ngr) and mlock'ed there. Checked before the load
-    # (RLIMIT_MEMLOCK, free RAM) so a refusal is immediate; the lock itself is applied to the
-    # table NGramEmbedding holds after the load -- no second copy (exllamav3/rocm_py/ngram_lock.py)
-    if args.ngram_lock:
-        from exllamav3.rocm_py import ngram_lock
+    # -ngl: n-gram table in RAM (implies -ngr) and mlock'ed there. On the rocm_exl3 fork the server
+    # does it: checked before the load (RLIMIT_MEMLOCK, free RAM) so a refusal is immediate, and
+    # the lock is applied to the table NGramEmbedding holds after the load -- no second copy
+    # (exllamav3/rocm_py/ngram_lock.py). turboderp's library (>= v1.6.7) declares -ngl in model_init
+    # and locks the table itself while loading (Config.infer_params.ngram_lock), so there the server
+    # only passes the flag on.
+    # The library's own lock wins when it has one
+    use_helper = args.ngram_lock and not args.ngram_lock_by_library
+    ngram_lock = compat.ngram_lock_helper() if use_helper else None
+    if use_helper and ngram_lock is None:
+        print(" !! -ngl: this exllamav3 has no n-gram table lock; use -ngr (table in RAM, not locked)", flush = True)
+        sys.exit(2)
+    if ngram_lock is not None:
         args.ngram_ram = True
         try:
             need = ngram_lock.preflight(args.model_dir, args.cache_size)
@@ -1995,12 +2289,12 @@ def main(args):
     # Load model, cache, tokenizer, optional draft model (same as chat.py)
     (state.model, state.config, state.cache, state.tokenizer,
      state.draft_model, _draft_config, state.draft_cache) = model_init.init(args)
-    if args.ngram_lock:
+    if ngram_lock is not None:
         try:
             state.ngram_lock = ngram_lock.lock_model(state.model)
         except ngram_lock.NGramLockError as e:
             print(f" !! {e}", flush = True)
-            os._exit(2)          # skip interpreter teardown after a model load (RDNA_NOTES)
+            os._exit(2)          # skip interpreter teardown after a model load: it can segfault on ROCm
         print(f" -- {ngram_lock.describe(state.ngram_lock)}", flush = True)
     state.context_length = state.cache.max_num_tokens
     if not args.no_warmup:
@@ -2025,11 +2319,7 @@ def main(args):
     # Validate the model's chat template up front so /v1/chat/completions fails loudly now,
     # not on the first request
     try:
-        state.tokenizer.hf_render_chat_template(
-            [{"role": "user", "content": "ping"}],
-            add_generation_prompt = True,
-            **state.default_template_kwargs,
-        )
+        check_chat_template(args)
         state.has_chat_template = True
         print(" -- Chat template OK (using the model's tokenizer_config template)")
     except Exception as e:
@@ -2046,7 +2336,9 @@ def main(args):
     os._exit(0)
 
 
-if __name__ == "__main__":
+def build_parser() -> argparse.ArgumentParser:
+    """The server's command line: model_init's flags (from whichever exllamav3 is installed) plus the
+    server's own. A function so the tests can check it against the installed library."""
     parser = argparse.ArgumentParser(
         allow_abbrev = False,
         description = "OpenAI-compatible server for exllamav3 (llama.cpp-server style)",
@@ -2072,8 +2364,9 @@ if __name__ == "__main__":
     parser.add_argument("-maxn", "--max_n", type = int, default = 16, help = "Largest n (choices per request) accepted, default: 16")
     parser.add_argument("-maxr", "--max_response_tokens", type = int, default = None, help = "Server-side cap on tokens per response, default: fill remaining context")
     parser.add_argument("-rf", "--reasoning_format", type = str, default = None, help = "Default reasoning_format for chat completions: \"none\" leaves <think> blocks (gpt-oss / Muse-Glimmer: the reasoning messages, with their markup) in the content, \"auto\"/\"deepseek\" return them as reasoning_content. Default: \"auto\" on Harmony (gpt-oss) and Muse-Glimmer models, \"none\" otherwise. Requests may override it, as the llama.cpp WebUI does")
-    parser.add_argument("-chf", "--chat_format", type = str, default = "auto", choices = ["auto", "harmony", "glimmer", "plain"], help = "Output format for chat completions: \"auto\" (default) detects Harmony (gpt-oss) or Muse-Glimmer from the vocabulary and chat template; \"harmony\" / \"glimmer\" force one; \"plain\" turns this parsing off (<think> and <tool_call> parsing only)")
+    parser.add_argument("-chf", "--chat_format", type = str, default = "auto", choices = ["auto", "harmony", "glimmer", "hy4", "plain"], help = "Output format for chat completions: \"auto\" (default) detects Harmony (gpt-oss), Muse-Glimmer or Hy4 from the vocabulary and chat template; \"harmony\" / \"glimmer\" / \"hy4\" force one; \"plain\" turns this parsing off (<think> and <tool_call> parsing only)")
     parser.add_argument("-ctk", "--chat_template_kwargs", type = str, default = None, help = "Default kwargs for the chat template as JSON, e.g. '{\"enable_thinking\": false}'")
+    parser.add_argument("-ntsamp", "--no_think_sampling", type = str, default = None, help = "Sampling defaults as JSON for chat requests whose rendered prompt leaves the model outside a reasoning block (enable_thinking false, Qwen4 reasoning_effort off, Hy4 no_think; not Harmony/Muse-Glimmer). For models whose prompt opens <think> when reasoning is on, e.g. Qwen's instruct set '{\"temperature\": 0.7, \"top_p\": 0.8, \"top_k\": 20, \"presence_penalty\": 1.5}'. Keys: temperature, top_p, top_k, min_p, repetition_penalty, presence_penalty, frequency_penalty. A value the request sends still wins; requests with reasoning on keep the -temp/-topp/... defaults")
     parser.add_argument("-lw", "--loop_window", type = int, default = 0, help = "Loop detection: any value > 0 enables it, 0 disables it (default). The detector has no fixed window: it stops a response after 1024 tokens of exact repetition, or 8192 tokens and 8 copies of near repetition")
     parser.add_argument("-lmr", "--loop_min_reps", type = int, default = 3, help = "Ignored, kept so existing command lines still parse (the loop detector sets its own thresholds)")
     parser.add_argument("-xtcp", "--xtc_probability", type = float, default = 0.0, help = "XTC probability, 0 to disable (default)")
@@ -2082,7 +2375,12 @@ if __name__ == "__main__":
     parser.add_argument("-dryb", "--dry_base", type = float, default = 1.75, help = "DRY base, default = 1.75")
     parser.add_argument("-dryal", "--dry_allowed_length", type = int, default = 2, help = "DRY allowed repeat length, default = 2")
     parser.add_argument("-pcs", "--prefill_chunk_size", type = int, default = 2048, help = "Prompt tokens per prefill forward pass (Generator max_chunk_size), default: 2048. Larger chunks amortize weight streaming on MoE models. Without -chunk_size, the load-time warmup uses this size too (less VRAM held than model_init's 4096); a smaller -chunk_size is raised to it")
-    parser.add_argument("-ngl", "--ngram_lock", action = "store_true", help = "Load the n-gram embedding table (PLE models, e.g. Qwen3.8-Flash-Next) into RAM like -ngr AND lock it there (mlock): its pages are never swapped out or reclaimed. Needs RLIMIT_MEMLOCK >= the table size (ulimit -l / systemd LimitMEMLOCK / CAP_IPC_LOCK); checked before loading, with instructions if too low. Without -ngl/-ngr the table streams from disk")
+    # -ngl: turboderp's model_init declares it from v1.6.7 (the library locks the table); on a library
+    # without it (the rocm_exl3 fork) the server declares it and does the lock itself (main)
+    lock_by_library = compat.has_option(parser, "--ngram_lock")
+    parser.set_defaults(ngram_lock_by_library = lock_by_library)
+    if not lock_by_library:
+        parser.add_argument("-ngl", "--ngram_lock", action = "store_true", help = "Load the n-gram embedding table (PLE models, e.g. Qwen3.8-Flash-Next) into RAM like -ngr AND lock it there (mlock): its pages are never swapped out or reclaimed. Needs RLIMIT_MEMLOCK >= the table size (ulimit -l / systemd LimitMEMLOCK / CAP_IPC_LOCK); checked before loading, with instructions if too low. Without -ngl/-ngr the table streams from disk")
     # v1.5.3: model_init now owns -nw/--no_warmup (it skips model.warmup(), upstream's post-load
     # forward-pass schedule that init() runs by default). -nwu stays as an alias of the same flag, and
     # skips both that and the server's own two-job Generator warmup below
@@ -2090,9 +2388,14 @@ if __name__ == "__main__":
     parser.add_argument("-dryln", "--dry_penalty_last_n", type = int, default = -1, help = "DRY scan range in tokens, -1 = whole context (default), 0 disables")
     parser.add_argument("-vision", "--vision", action = "store_true", help = "Load the model's vision encoder and accept images (image_url parts with base64 data: URLs) in chat messages. Loads before the text model, on the first GPU (~0.5 GiB of weights for Qwen3.8-Flash-Next, about 1.1 GiB less free VRAM in total), so lower -gs if the text model no longer fits")
     parser.add_argument("-vmp", "--vision_max_pixels", type = int, default = 1048576, help = "With -vision, resize images larger than this many pixels down to it before encoding (one prompt token per 32x32 pixels on Qwen-VL models), default: 1048576 (~1 MP, ~1024 tokens)")
-    parser.add_argument("-no_webui", "--no_webui", action = "store_true", help = "Do not start the llama.cpp WebUI. By default it starts once the model is loaded (rocm_tools/exl3_webui, needs node and prepare.sh) and stops with this server")
+    parser.add_argument("-no_webui", "--no_webui", action = "store_true", help = "Do not start the llama.cpp WebUI. By default it starts once the model is loaded (exl3_webui, needs node and its prepare.sh) and stops with this server")
     parser.add_argument("-webui_port", "--webui_port", type = int, default = 3954, help = "WebUI port, default: 3954")
     parser.add_argument("-webui_tools", "--webui_tools", type = str, default = None, help = "WebUI server tools, as its --tools: \"all\" (files) or a list, e.g. all,exec_shell_command; needs -webui_tools_root")
     parser.add_argument("-webui_tools_root", "--webui_tools_root", type = str, default = None, help = "Directory the WebUI server tools are confined to (its --tools-root)")
     parser.add_argument("-webui_mcp_proxy", "--webui_mcp_proxy", action = "store_true", help = "Enable the WebUI's /cors-proxy for MCP servers without CORS (its --mcp-proxy)")
-    main(parser.parse_args())
+    parser.add_argument("-grec", "--generator_recoveries", type = int, default = 0, help = "Maximum generator restarts per hour after non-device errors. Default: 0 (exit on failure unless -kof)")
+    return parser
+
+
+if __name__ == "__main__":
+    main(build_parser().parse_args())

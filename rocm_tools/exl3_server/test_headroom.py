@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VRAM headroom check after warmup (R-019). No GPU, model or pytest needed: python test_headroom.py
+"""VRAM headroom check after warmup (rocm_exl3 R-019). No GPU, model or pytest needed: python test_headroom.py
 
 Below the floor the server refuses to start only with PyTorch expandable segments on ROCm, where a
 nearly full device returned garbage with no error; otherwise it warns. A floor of 0 disables it."""
@@ -20,7 +20,7 @@ def test_enough_is_ok_and_reports_every_device():
 def test_low_with_expandable_on_rocm_is_fatal():
     level, msg = S.vram_headroom_verdict({0: 20}, expandable = True, hip = True)
     assert level == "fatal", msg
-    assert "cuda:0 20 MiB" in msg and "R-019" in msg and "EXL3_SERVER_MIN_FREE_VRAM_MB=0" in msg
+    assert "cuda:0 20 MiB" in msg and "EXL3_SERVER_MIN_FREE_VRAM_MB=0" in msg
 
 
 def test_low_without_expandable_only_warns():

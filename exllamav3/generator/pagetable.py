@@ -20,10 +20,24 @@ from ..tokenizer.mm_embedding import FIRST_MM_EMBEDDING_INDEX
 from ..util import profile_opt
 
 
-def _tensor_blake2b_checksum(tensor: torch.Tensor, prev_hash: bytes | None) -> bytes:
+def cache_salt_hash(cache_salt: str | None) -> bytes | None:
+    if not cache_salt:
+        return None
+    hasher = hashlib.blake2b(digest_size = 16)
+    hasher.update(b"cache_salt\0")
+    hasher.update(cache_salt.encode("utf-8"))
+    return hasher.digest()
+
+def _tensor_blake2b_checksum(
+    tensor: torch.Tensor,
+    prev_hash: bytes | None,
+    salt_hash: bytes | None = None,
+) -> bytes:
     hasher = hashlib.blake2b(digest_size = 16)
     if prev_hash is not None:
         hasher.update(prev_hash)
+    elif salt_hash is not None:
+        hasher.update(salt_hash)
     hasher.update(tensor.numpy().tobytes())
     return hasher.digest()
 
@@ -76,6 +90,14 @@ class CachePage:
     children: list[CachePage]
     longest_chain: int
 
+    # False when a multimodal placeholder id precedes the end of this page's chain: such a chain's hashes are
+    # only meaningful within this process (see Sequence.allocate_pages), so the disk tier does not keep the page
+    persistable: bool = True
+
+    # Optional tenant cache-salt digest applied to root (page 0) hashing so different salts never share pages
+    salt_hash: bytes | None = None
+    salt_hash_revert: bytes | None = None
+
     def __repr__(self):
         return (
             f"CachePage: idx = {self.page_index}, ref_count = {self.ref_count}, "
@@ -109,6 +131,7 @@ class CachePage:
     def backup(self):
         self.phash_revert = self.phash
         self.prev_hash_revert = self.prev_hash
+        self.salt_hash_revert = self.salt_hash
         self.access_serial_revert = self.access_serial
         self.kv_position_revert = self.kv_position
         self.can_revert = True
@@ -118,6 +141,7 @@ class CachePage:
         assert self.can_revert
         self.phash = self.phash_revert
         self.prev_hash = self.prev_hash_revert
+        self.salt_hash = self.salt_hash_revert
         self.access_serial = self.access_serial_revert
         self.kv_position = self.kv_position_revert
         self.can_revert = False
@@ -142,6 +166,7 @@ class CachePage:
         self.ref_count += 1
         self.access_serial = serial
         self.prev_hash = None
+        self.salt_hash = None
         self.can_revert = False
         self.kv_position = 0
 
@@ -156,6 +181,7 @@ class CachePage:
         self.ref_count += 1
         self.access_serial = serial
         self.prev_hash = None
+        self.salt_hash = None
         self.kv_position = 0
 
     # Decrease reference count
@@ -168,6 +194,8 @@ class CachePage:
             if self.phash in self.pagetable.referenced_pages or self.phash in self.pagetable.unreferenced_pages:
                 self.phash = _randomhash()
                 self.prev_hash = None
+                self.salt_hash = None
+                self.kv_position = 0
             assert self.phash not in self.pagetable.unreferenced_pages
             self.pagetable.unreferenced_pages[self.phash] = self
 
@@ -177,6 +205,7 @@ class CachePage:
         del self.pagetable.unreferenced_pages[self.phash]
         self.phash = _randomhash()
         self.prev_hash = None
+        self.salt_hash = None
         self.kv_position = 0
         self.can_revert = False
         self.sequence[:, :] = 0
@@ -186,7 +215,7 @@ class CachePage:
     # Update hash
     def update_hash(self, newhash = None):
         if newhash is None:
-            newhash = tensor_hash_checksum(self.sequence, self.prev_hash)
+            newhash = tensor_hash_checksum(self.sequence, self.prev_hash, self.salt_hash)
         assert self.ref_count > 0
         assert self.kv_position == PAGE_SIZE
         del self.pagetable.referenced_pages[self.phash]
@@ -203,14 +232,16 @@ class CachePage:
         assert self.phash not in self.pagetable.referenced_pages
         self.pagetable.referenced_pages[self.phash] = self
         self.prev_hash = None
+        self.salt_hash = None
         self.kv_position = 0
 
 
 class Sequence:
 
-    def __init__(self, ids: torch.Tensor, seq_ids: torch.Tensor):
+    def __init__(self, ids: torch.Tensor, seq_ids: torch.Tensor, salt_hash: bytes | None = None):
         self.input_ids = SeqTensor.from_tensor(ids, seq_dim = -1)
         self.sequence_ids = SeqTensor.from_tensor(seq_ids, seq_dim = -1)
+        self.salt_hash = salt_hash
         self.kv_position = 0
         self.page_hashes = None
         self.max_cached_pages = None
@@ -222,6 +253,11 @@ class Sequence:
 
         # Multimodal token spans
         self.multimodal_mask = ids[0] >= FIRST_MM_EMBEDDING_INDEX
+        # First page whose chain holds a placeholder id (the hash chain of page i covers the first (i + 1) pages
+        # of sequence_ids), None if the prompt has none. Placeholder ids are allocated per process, so pages
+        # from here on, generated ones included, are not persistable across processes
+        mm = (seq_ids[0] >= FIRST_MM_EMBEDDING_INDEX).nonzero()
+        self.mm_first_page = int(mm[0]) // PAGE_SIZE if mm.numel() else None
 
         # MTP carry hidden — last hidden state of the previous prefill chunk, used to seed
         # the prev_hidden shift in update_kv_from_target. None until first prefill chunk runs.
@@ -242,7 +278,7 @@ class Sequence:
             # TODO: profile/optimize hash function
             page_ids = self.sequence_ids.torch_slice(i * PAGE_SIZE, (i + 1) * PAGE_SIZE)
             assert page_ids.shape[-1] == PAGE_SIZE
-            r_hash = tensor_hash_checksum(page_ids, r_hash)
+            r_hash = tensor_hash_checksum(page_ids, r_hash, self.salt_hash if i == 0 else None)
             self.page_hashes.append(r_hash)
             unique_hashes.add(r_hash)
 
@@ -273,8 +309,7 @@ class Sequence:
         if recurrent_cache is not None:
             recurrent_pages = []
             for pi, ph in enumerate(page_hashes):
-                rs = recurrent_cache.get(ph)
-                if rs:
+                if recurrent_cache.has(ph):
                     recurrent_pages.append(pi)
             # CPU-tier restores past the last checkpoint can't advance the resume point; replay prefill
             # rewrites those pages anyway
@@ -282,17 +317,38 @@ class Sequence:
 
         # Allocate pages in KV cache, limit prefix caching to available recurrent states
         self.allocated_pages, self.kv_position, cached_pages, non_sequential_pages = \
-            pagetable.allocate_pages(page_hashes, new_unique_pages, recurrent_pages, protected_hashes, restore_limit)
+            pagetable.allocate_pages(
+                page_hashes,
+                new_unique_pages,
+                recurrent_pages,
+                protected_hashes,
+                restore_limit,
+                salt_hash = self.salt_hash,
+            )
+
+        # A page's hash fixes its whole chain, so every sequence that claims the page computes the same flag
+        for i, page in enumerate(self.allocated_pages):
+            page.persistable = self.mm_first_page is None or i < self.mm_first_page
 
         # Prepare block index
         self.build_block_index_tensor()
 
-        # If recurrent model, grab cached state for prefix length
+        # If recurrent model, grab cached state for prefix length. has() also counts checkpoints on disk, and a
+        # disk read can fail (for example, a damaged file). Then use the next lower checkpoint. If no checkpoint
+        # is left, start from the beginning. The pages after the resume point stay allocated, and the replay
+        # prefill writes them again, as it does when the page table limits the prefix to the last checkpoint.
         stashed_recurrent_state = None
         if recurrent_cache is not None:
-            if cached_pages > 0:
+            while cached_pages > 0:
                 stashed_recurrent_state = recurrent_cache.get_stashed(page_hashes[cached_pages - 1])
-                assert stashed_recurrent_state is not None, "Failed to get cached recurrent state"
+                if stashed_recurrent_state is not None:
+                    break
+                lower = [pi for pi in recurrent_pages if pi < cached_pages - 1]
+                resume = (max(lower) + 1) if lower else 0
+                pagetable.metrics["alloc_cached_pages"] -= cached_pages - resume
+                pagetable.metrics["alloc_kv_only_pages"] += cached_pages - resume
+                cached_pages = resume
+                self.kv_position = cached_pages * PAGE_SIZE
 
         return len(self.allocated_pages), cached_pages, non_sequential_pages, stashed_recurrent_state
 
@@ -340,9 +396,11 @@ class PageTable:
             "evictions": 0,               # unreferenced pages repurposed for new sequences
             "evictions_live": 0,          # of those, complete hashed pages (i.e. lost prompt-cache entries)
             "stashes_stranded": 0,        # live evictions that anchored a recurrent checkpoint, making it unusable
-            "alloc_pages": 0,             # pages claimed by starting jobs
+            "alloc_pages": 0,             # pages claimed by starting jobs, generation budget included
+            "alloc_prompt_pages": 0,      # of those, the complete prompt pages (the ones a cache hit can serve)
             "alloc_cached_pages": 0,      # of those, reused as part of a resumable cached prefix
             "alloc_tier_pages": 0,        # of those, restored from the CPU tier rather than found in VRAM
+            "alloc_disk_pages": 0,        # of those, read from the disk tier (by the prefetch or the allocation)
             "alloc_kv_only_pages": 0,     # cached KV pages not resumable because no recurrent stash covers them
         }
 
@@ -532,7 +590,8 @@ class PageTable:
         new_unique_pages: int,
         recurrent_pages: list[int] | None,
         protected_hashes: set | None = None,
-        restore_limit: int | None = None
+        restore_limit: int | None = None,
+        salt_hash: bytes | None = None,
     ):
         """
         Allocate physical cache pages for one sequence.
@@ -587,16 +646,25 @@ class PageTable:
                 else:
                     op = next_evictable()
                     op.add_ref_clear(self.access_serial, h)
-                    if (
-                        self.cpu_tier is not None and
-                        (restore_limit is None or lp < restore_limit) and
-                        h in self.cpu_tier
-                    ):
-                        entry = self.cpu_tier.fetch(h, op.page_index, self.access_serial)
-                        op.sequence.copy_(entry["tokens"])
-                        op.prev_hash = page_hashes[lp - 1] if lp > 0 else None
-                        op.kv_position = PAGE_SIZE
-                        self.metrics["alloc_tier_pages"] += 1
+                    op.salt_hash = salt_hash if lp == 0 else None
+                    tier = self.cpu_tier
+                    if tier is not None and (restore_limit is None or lp < restore_limit):
+                        entry = None
+                        if h in tier:
+                            entry = tier.fetch(h, op.page_index, self.access_serial)
+                        elif tier.disk_tier is not None and tier.disk_tier.has_page(h):
+                            # On disk only: promote into a slot (waiting for the read) and restore from there
+                            if tier.promote(h, self.access_serial, protected_hashes) is not None:
+                                entry = tier.fetch(h, op.page_index, self.access_serial)
+                        if entry is not None:
+                            op.sequence.copy_(entry["tokens"])
+                            op.prev_hash = page_hashes[lp - 1] if lp > 0 else None
+                            op.kv_position = PAGE_SIZE
+                            self.metrics["alloc_tier_pages"] += 1
+                            # A promotion is attributed to the disk the first time it is restored, whether
+                            # the prefetch or this allocation brought it in; from then on it is a tier entry
+                            if entry.pop("from_disk", False):
+                                self.metrics["alloc_disk_pages"] += 1
                     allocated_pages.append(op)
 
         # Allocate unique pages
@@ -609,7 +677,9 @@ class PageTable:
             # preceding page completes during generation, but when a requeued job resumes on a fully cached
             # prompt that moment lies in the previous round, and without the link every requeue round would
             # start a new root, fragmenting the sequence's chain for eviction and defragmentation purposes.
-            if prev is not None and prev.kv_position == PAGE_SIZE:
+            if prev is None:
+                op.salt_hash = salt_hash
+            elif prev.kv_position == PAGE_SIZE:
                 op.prev_hash = prev.phash
             allocated_pages.append(op)
             prev = op
@@ -634,6 +704,7 @@ class PageTable:
             cached_pages = max_recur
 
         self.metrics["alloc_pages"] += len(allocated_pages)
+        self.metrics["alloc_prompt_pages"] += len(page_hashes)
         self.metrics["alloc_cached_pages"] += cached_pages
 
         # Advance cache over prefilled pages
@@ -659,24 +730,29 @@ class PageTable:
     def is_resumable(self, phash: bytes) -> bool:
         """
         Whether a job claiming a prompt that ends in the page identified by phash could resume from it: an
-        unbroken chain of pages down to the root, each either complete in VRAM or restorable from the CPU tier.
-        This is the anchor condition for a recurrent checkpoint stashed under phash.
+        unbroken chain of pages down to the root, each either complete in VRAM or restorable from the CPU or
+        disk tier. This is the anchor condition for a recurrent checkpoint stashed under phash.
         """
         h = phash
         steps = 0
+        tier = self.cpu_tier
+        disk = tier.disk_tier if tier is not None else None
+        limit = self.max_pages + (len(tier) if tier is not None else 0) + (len(disk) if disk is not None else 0)
         while True:
             page = self.get_live_page(h)
             if page is not None:
                 prev = page.prev_hash
-            elif self.cpu_tier is not None and h in self.cpu_tier:
-                prev = self.cpu_tier.entries[h]["prev_hash"]
+            elif tier is not None and h in tier:
+                prev = tier.entries[h]["prev_hash"]
+            elif disk is not None and disk.has_page(h):
+                prev = disk.page_prev_hash(h)
             else:
                 return False
             if prev is None:
                 return True
             h = prev
             steps += 1
-            if steps > self.max_pages + (len(self.cpu_tier) if self.cpu_tier is not None else 0):
+            if steps > limit:
                 return False
 
 
@@ -804,15 +880,21 @@ class PageTable:
             hashes.add(page.phash)
         p_assert(len(hashes) == self.max_pages)
 
-        # Check individual hashes
+        # Check individual hashes and salt_hash invariants
         for page in self.all_pages:
+            if page.prev_hash is not None:
+                p_assert(page.salt_hash is None)
             if page.kv_position == PAGE_SIZE and page.phash[:8] != b'\x00\x00\x00\x00\x00\x00\x00\x00':
-                h = tensor_hash_checksum(page.sequence, page.prev_hash)
+                h = tensor_hash_checksum(page.sequence, page.prev_hash, page.salt_hash)
                 p_assert(page.phash == h)
 
         # Check job sequences
         for job in active_jobs:
             for seq in job.sequences:
+                if seq.allocated_pages:
+                    p_assert(seq.allocated_pages[0].salt_hash == seq.salt_hash)
+                    for page in seq.allocated_pages[1:]:
+                        p_assert(page.salt_hash is None)
                 k, j = 0, 0
                 while j < seq.kv_position:
                     i, j = j, min(j + PAGE_SIZE, seq.kv_position)
@@ -1052,3 +1134,15 @@ class PageTable:
             torch.cuda.synchronize()
             elapsed = time.time() - time_begin
             print(f"Defrag latency: {elapsed:.5f} s")
+
+
+def prev_ids(seqs: list, positions: list, n: int) -> torch.Tensor:
+    """(len(seqs), n) ids ending right before each sequence's position, -1 where the sequence has
+    fewer: the context a forward from that position hashes its first tokens with (Model caps
+    "prev_ids")"""
+    out = torch.full((len(seqs), n), -1, dtype = torch.long)
+    for i, (seq, pos) in enumerate(zip(seqs, positions)):
+        a = max(0, pos - n)
+        if pos > a:
+            out[i, n - (pos - a):] = seq.sequence_ids.torch_slice(a, pos).view(-1)
+    return out

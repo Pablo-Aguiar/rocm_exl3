@@ -140,10 +140,24 @@ cd "$REPO"
 if tier 1; then
   note " -- tier 1: server and WebUI"
   srv=(rocm_tools/exl3_server/test_*.py) web=(rocm_tools/exl3_webui/tests/*.test.mjs)
-  (( ${#srv[@]} )) || note "  server: no tests in this tree, SKIPPED"
+  if (( ! ${#srv[@]} )); then
+    note "  server: missing test modules"
+    fail=1
+  fi
   for t in "${srv[@]}"; do
     n=server_$(basename "$t" .py)
-    run "$n" 600 "$PY" "$t"; rc=$?
+    if [[ $t == */test_review_2026_12_01.py ]]; then
+      run "$n" 600 "$PY" -m pytest -q -p no:cacheprovider "$t"; rc=$?
+    elif [[ $t == */test_tokenizer_real.py && -z ${EXL3_TEST_MODEL_DIRS:-} ]]; then
+      note "  $n: optional real checkpoint tests, SKIPPED (EXL3_TEST_MODEL_DIRS unset)"
+      continue
+    else
+      run "$n" 600 "$PY" "$t"; rc=$?
+    fi
+    if (( rc == 0 )) && ! grep -Eq '(^| )([1-9][0-9]*)(/[0-9]+| tests)? passed' "$LOGDIR/$n.log"; then
+      note "  $n: no passing tests reported"
+      rc=1
+    fi
     (( rc )) && fail=1
     note "$(printf '  %-34s rc=%-3s %s' "$n" "$rc" "$(grep -iE 'passed|failed|ok|error' "$LOGDIR/$n.log" | tail -1)")"
   done
@@ -199,6 +213,7 @@ if tier 2; then
 fi
 
 # ---------------------------------------------------------------- tiers 3-4
+if tier 3 || tier 4; then
 # Upstream tests hardcode cuda:1/cuda:2 and are not edited in the repo: run a scratch copy,
 # next to symlinks for the tests that read ../exllamav3 or ../util sources.
 # Outside the repo, so pytest does not pick up the repo's own config as rootdir.
@@ -268,6 +283,8 @@ if tier 4; then
     (( rc )) && fail=1
     note "$(printf '  rc=%-3s %-40s %s' "$rc" "$f" "$(grep -E 'ALL PASS|FAIL' "$LOGDIR/$n.log" | tail -1)")"
   done
+fi
+
 fi
 
 # ---------------------------------------------------------------- models

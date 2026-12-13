@@ -16,11 +16,11 @@ from exllamav3.util.misc import prepend_hf_chat_context
 
 DATASETS = {
     "wiki2": {
-        "path": "wikitext", "name": "wikitext-2-raw-v1", "split": "test",
+        "path": "Salesforce/wikitext", "name": "wikitext-2-raw-v1", "split": "test",
         "text_column": "text", "display_name": "wikitext2",
     },
     "wikitext2": {
-        "path": "wikitext", "name": "wikitext-2-raw-v1", "split": "test",
+        "path": "Salesforce/wikitext", "name": "wikitext-2-raw-v1", "split": "test",
         "text_column": "text", "display_name": "wikitext2",
     },
     "openwebtext10k": {
@@ -82,6 +82,9 @@ def resolve_project_paths(project: dict, project_file: str):
     project["logit_cache"]["dir"] = resolve(project["logit_cache"]["dir"])
     for m in project["models"]:
         m["source"] = resolve(m["source"])
+        extra = (m.get("options") or {}).get("extra_shards")
+        if extra:
+            m["options"]["extra_shards"] = [resolve(f) for f in ([extra] if isinstance(extra, str) else extra)]
     output = project.get("output", {})
     for key in ("plot_ppl", "plot_kld", "plot_ppl_vram", "plot_kld_vram", "plot_kld_spread",
                 "plot_kld_spread_vram", "plot_kld_hist", "plot_kld_hist_combined",

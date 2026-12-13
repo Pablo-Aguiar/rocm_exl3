@@ -25,7 +25,13 @@ static int exl3_gemv_int8_mode()
 {
     if (_exl3_gemv_int8_mode_chk) return _exl3_gemv_int8_mode;
     const char* e = getenv("EXL3_INT8_GEMV");
+#if defined(USE_ROCM)
+    // Off by default on ROCm: the RDNA fdot2 GEMVs (rocm/quant) are faster at these shapes
+    _exl3_gemv_int8_mode = e ? atoi(e) : 0;
+#else
     _exl3_gemv_int8_mode = e ? atoi(e) : 2;
+#endif
+    _exl3_gemv_int8_mode_chk = true;
     return _exl3_gemv_int8_mode;
 }
 
@@ -150,7 +156,8 @@ static bool exl3_gemv_int8_sq
     {
         int rows_total = size_k / 16;
         int nb256 = size_n / 256;
-        int r = CEIL_DIVIDE(rows_total * nb256, grid_);
+        int kmax = MAX(1, grid_ / nb256);
+        int r = CEIL_DIVIDE(rows_total, kmax);
         rows_per = (MAX(r, MIN(2 * r, 32)) + 7) & ~7;
         rows_per = MAX(rows_per, SQ_MINROWS);
         rows_per = MIN(rows_per, rows_max);

@@ -3,8 +3,9 @@
 // Templated trellis-quantization (Viterbi) kernel, instantiated per (K, cb) in
 // comp_units/quantize_tiles_inst_k*.cu
 //
-// L is the tile length (number of weights per tail-biting trellis ring). 256 = the 16x16 EXL3 tile;
-// 160 instances (mul1 only) quantize n-gram embedding rows as single vectors. L must be even.
+// L is the tile length (number of weights per tail-biting trellis ring). LT = 256 is the 16x16 EXL3 tile.
+// The LT = 0 instances (mul1 only) take the length at launch (tile_len) and quantize embedding rows as
+// single vectors, whatever their width. L must be even.
 
 #include <cuda_fp16.h>
 #include <cuda_bf16.h>
@@ -13,6 +14,25 @@
 #include "../util.h"
 #include "../util.cuh"
 #include "codebook.cuh"
+
+// Smallest K whose two cost arrays (2 * (65536 >> K) halves) are kept in shared memory; below it they live in
+// the caller's global scratch. RDNA's 64 KB of LDS per workgroup cannot hold K = 2's arrays next to the tile
+#if defined(USE_ROCM)
+    #define QT_SHARED_COSTS_MIN_K 3
+#else
+    #define QT_SHARED_COSTS_MIN_K 2
+#endif
+
+// Shared-memory layout of the dense kernels. CUDA keeps the measured layout (input tile staged in
+// shared, separate argmin scratch, then the cost arrays). ROCm keeps only the cost arrays in shared:
+// at K = 1 and 2 they fill the 64 KB LDS limit of RDNA workgroups exactly, so the input tile is read
+// from global (1 KB, L1/L2-resident) and the cross-warp argmin scratch aliases the costs, which are
+// dead by argmin/backward time. The algorithm is the same in both layouts.
+#if defined(USE_ROCM)
+#define QT_OPTIMIZED_COSTS_ONLY 1
+#else
+#define QT_OPTIMIZED_COSTS_ONLY 0
+#endif
 
 #ifndef H_INF
 #define H_INF __ushort_as_half(0x7c00)
@@ -53,7 +73,7 @@ __device__ __forceinline__ uint32_t qt_warp_min(uint32_t value)
 #endif
 }
 
-template <int K, int cb, int L = 256>
+template <int K, int cb, int LT = 256>
 __global__ __launch_bounds__(qt_num_threads(K, QT_ARCH), qt_min_blocks(K, QT_ARCH))
 void quantize_tiles_kernel
 (
@@ -62,9 +82,13 @@ void quantize_tiles_kernel
     uint16_t* __restrict__ output_indices_ptr,
     half* __restrict__ temp_costs_ptr,
     uint16_t* __restrict__ temp_edges_ptr,
-    const half2* __restrict__ lut
+    const half2* __restrict__ lut,
+    const int tile_len
 )
 {
+    static_assert(LT % 2 == 0);
+    const int L = LT ? LT : tile_len;
+    __builtin_assume(L >= 16);
     extern __shared__ uint8_t shbuf[];
     uint8_t* sh = shbuf;
 
@@ -86,7 +110,7 @@ void quantize_tiles_kernel
     int* sh_idx = (int*) sh; sh += 32 * sizeof(int);
 
     half* sh_temp_costs = (half*) sh;
-    half* temp_costs = K >= 2 ? sh_temp_costs : temp_costs_ptr + (size_t) 2 * edges * tile_idx;
+    half* temp_costs = K >= QT_SHARED_COSTS_MIN_K ? sh_temp_costs : temp_costs_ptr + (size_t) 2 * edges * tile_idx;
     half* temp_costs_inc = temp_costs + edges;
 
     for (int i = thread; i < L; i += NT) sh_input_tile[i] = __float2half_rn(input_tile[i]);

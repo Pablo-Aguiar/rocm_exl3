@@ -212,7 +212,7 @@ def test_harmony_review_fixes():
             raise AssertionError(f"expected 400 ({why})")
 
 
-# -- Muse-Glimmer history (L-037) ------------------------------------------------------------------
+# -- Muse-Glimmer history (rocm_exl3 L-037) ------------------------------------------------------------------
 
 GRAW = " to=self<|message|>Think.<|eom|><|start|>assistant to=user<|message|>Paris."
 

@@ -300,7 +300,7 @@ void ngram_gather_cpu
     int64_t U = uids.numel();
     TORCH_CHECK(out.size(0) >= U && out.size(1) * out.element_size() == row_bytes,
                 "ngram_gather_cpu: out shape");
-    if (!U) return;
+    if (!U || !row_bytes) return;
     const int64_t* up = (const int64_t*) uids.data_ptr();
     uint8_t* op = (uint8_t*) out.data_ptr();
 
@@ -345,6 +345,36 @@ void ngram_gather_cpu
                (long long) U, n_runs,
                ctx.n_sync.load(), ctx.n_pend.load(), ctx.t_worker.load(), ctx.t_caller.load());
     TORCH_CHECK(!ctx.failed.load(), "ngram_gather_cpu: read failed");
+}
+
+int64_t ngram_gather_start_cpu
+(
+    int64_t fd,
+    int64_t base_offset,
+    int64_t row_bytes,
+    const at::Tensor& uids,
+    int64_t uid_base,
+    int64_t num_rows,
+    at::Tensor out
+)
+{
+    TORCH_CHECK(uids.device().is_cpu() && uids.dtype() == at::kLong && uids.is_contiguous(),
+                "ngram_gather_start_cpu: uids must be contiguous int64 CPU");
+    int64_t U = uids.numel();
+    const int64_t* up = (const int64_t*) uids.data_ptr();
+    const int64_t uid_end = uid_base + num_rows;
+    for (int64_t i = 0; i < U; ++i)
+    {
+        TORCH_CHECK_INDEX(up[i] >= uid_base && up[i] < uid_end,
+                          "ngram_gather_start_cpu: row index out of range");
+    }
+    ngram_gather_cpu(fd, base_offset, row_bytes, uids, uid_base, out);
+    return 0;
+}
+
+void ngram_gather_wait_cpu(int64_t handle)
+{
+    (void) handle;
 }
 
 #endif

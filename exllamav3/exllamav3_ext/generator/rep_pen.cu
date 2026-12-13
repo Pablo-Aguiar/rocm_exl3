@@ -8,7 +8,7 @@
 
 #define BLOCK_VOCAB_SPAN 4096
 #define NUM_THREADS 1024
-#define CLAMP(x, min, max) ((x) < (min) ? (min) : ((x) > (max) ? (max) : (x)))
+#define CLAMP2(x, min, max) ((x) < (min) ? (min) : ((x) > (max) ? (max) : (x)))
 
 __device__ __forceinline__
 float shmemAtomicMaxF(float* addr, float val)
@@ -64,7 +64,7 @@ void apply_rep_pens_kernel
             float sustain_rangef = (float)sustain_range;
             float decay_rangef = (float)decay_range;
             float factor = decay_range > 0 ? 1.0f - (distf - sustain_rangef) / decay_rangef : 1.0f;
-            factor = CLAMP(factor, 0.0f, 1.0f);
+            factor = CLAMP2(factor, 0.0f, 1.0f);
             shmemAtomicMaxF(factors + tid - range_min, factor);
         }
     }
@@ -105,12 +105,13 @@ void apply_rep_pens
 
     TORCH_CHECK_DTYPE(out_logits, kFloat);
     TORCH_CHECK_DTYPE(past_ids, kLong);
-    TORCH_CHECK(in_logits.size(0) == 1, "rep. penalties only implemented for bsz 1");  // TODO
+    TORCH_CHECK(in_logits.size(0) <= 1, "rep. penalties only implemented for bsz 1");  // TODO
     TORCH_CHECK_SHAPES(past_ids, 0, in_logits, 0, 1);
     TORCH_CHECK_SHAPES_FULL(in_logits, out_logits);
 
     int past_len = past_ids.size(1);
     int vocab_size = in_logits.size(1);
+    if (!in_logits.size(0) || !vocab_size) return;
     int num_blocks = CEIL_DIVIDE(vocab_size, BLOCK_VOCAB_SPAN);
 
     #define kernel_args \
@@ -176,7 +177,7 @@ void apply_pres_freq_pens_kernel
         float sustain_rangef = (float)sustain_range;
         float decay_rangef = (float)decay_range;
         float factor = decay_range > 0 ? 1.0f - (distf - sustain_rangef) / decay_rangef : 1.0f;
-        factor = CLAMP(factor, 0.0f, 1.0f);
+        factor = CLAMP2(factor, 0.0f, 1.0f);
         atomicAdd(frequency + tid - range_min, factor * freq_p);
         shmemAtomicMaxF(presence + tid - range_min, factor);
     }
@@ -216,12 +217,13 @@ void apply_pres_freq_pens
 
     TORCH_CHECK_DTYPE(out_logits, kFloat);
     TORCH_CHECK_DTYPE(past_ids, kLong);
-    TORCH_CHECK(in_logits.size(0) == 1, "rep. penalties only implemented for bsz 1");  // TODO
+    TORCH_CHECK(in_logits.size(0) <= 1, "rep. penalties only implemented for bsz 1");  // TODO
     TORCH_CHECK_SHAPES(past_ids, 0, in_logits, 0, 1);
     TORCH_CHECK_SHAPES_FULL(in_logits, out_logits);
 
     int past_len = past_ids.size(1);
     int vocab_size = in_logits.size(1);
+    if (!in_logits.size(0) || !vocab_size) return;
     int num_blocks = CEIL_DIVIDE(vocab_size, BLOCK_VOCAB_SPAN);
 
     #define kernel_args \

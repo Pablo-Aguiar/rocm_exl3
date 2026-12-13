@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 from . import Model, Config, Cache, Tokenizer
 from .loader import SafetensorsCollection, VariantSafetensorsCollection
+import torch
 from .cache import CacheLayer_fp16, CacheLayer_quant
 from .generator.sampler import ComboSampler
 from argparse import ArgumentParser
@@ -14,6 +15,7 @@ def add_args(
     default_cache_size = 8192,
     default_recurrent_cache_size = 4.0,
     default_cpu_cache_size = 0.0,
+    default_disk_cache_size = 50.0,
     add_sampling_args: bool = False,
     default_sampling_args: dict = None,
     default_autosplit_max_batch_size: int = 1,
@@ -38,6 +40,9 @@ def add_args(
     :param default_cpu_cache_size:
         Default value for -ccs / --cpu_cache_size argument
 
+    :param default_disk_cache_size:
+        Default value for -dcs / --disk_cache_size argument
+
     :param add_sampling_args:
         bool, add sampling arguments
 
@@ -55,15 +60,17 @@ def add_args(
     """
     parser.add_argument("-m", "--model_dir", type = str, help = "Path to model directory", required = True)
     parser.add_argument("-gs", "--gpu_split", type = str, help = "Maximum amount of VRAM to use per device, in GB.")
+    parser.add_argument("-ad", "--attn_device", type = int, default = None, help = "Split load: device for the attention layers of models that share K/V pools across layers (DeepSeek-V4.1), default: first device of the split")
     parser.add_argument("-lm", "--load_metrics", action = "store_true", help = "Show metrics from loader")
     parser.add_argument("-or", "--override", type = str, help = "Tensor override spec (YAML)", default = None)
 
     parser.add_argument("-tp", "--tensor_parallel", action = "store_true", help = "Load model in Tensor-parallel mode, attempts to respect --gpu_split")
     parser.add_argument("-mcl", "--moe_cpu_offload", type = int, help = "Experimental: run the routed experts of the first N block-sparse MoE layers on the CPU, with expert weights in system RAM. Layer-split mode only; requires mul1-codebook experts (ineligible layers fall back to the GPU)", default = 0)
-    parser.add_argument("-mcs", "--moe_cpu_split", type = int, help = "Experimental: per-layer expert split — run the TAIL N routed experts of every eligible block-sparse MoE layer on the CPU, overlapping the CPU GEMMs with each layer's own GPU expert compute. Dynamic hot/cold expert placement is on by default (EXL3_MOE_CPU_SWAP=0 for static placement). Mutually exclusive with --moe_cpu_offload. Layer-split mode only; requires mul1-codebook experts", default = 0)
+    parser.add_argument("-mcs", "--moe_cpu_split", type = int, help = "Experimental: per-layer expert split — run the TAIL N routed experts of every eligible block-sparse MoE layer on the CPU, overlapping the CPU GEMMs with each layer's own GPU expert compute. Dynamic hot/cold expert placement is on by default (EXL3_MOE_CPU_SWAP=0 for static placement). Mutually exclusive with --moe_cpu_offload. Layer-split mode only; requires mul1-codebook experts. Main model only: a draft model or MTP head stays on the GPU unless --draft_moe_cpu_split is given", default = 0)
+    parser.add_argument("-mcpa", "--moe_cpu_pinned_arena", action = "store_true", help = "Experimental: back the CPU MoE worker's expert arena with shared, page-locked memory, so streamed prefill DMAs experts straight out of it and --moe_cpu_split promotes experts into spare GPU slots on the fly (promote-on-miss placement). Costs ~0.2 s per GiB at load and counts the arena in both processes' RSS")
     parser.add_argument("-mct", "--moe_cpu_threads", type = int, help = "Worker thread count for --moe_cpu_offload / --moe_cpu_split (default: EXL3_MOE_CPU_THREADS env, else physical cores minus EXL3_MOE_HOST_CORES)", default = None)
+    parser.add_argument("-ngl", "--ngram_lock", action = "store_true", help = "As --ngram_ram, and lock the table's pages in RAM (mlock) so they are never swapped out or reclaimed; needs RLIMIT_MEMLOCK (ulimit -l) to cover the table, or CAP_IPC_LOCK")
     parser.add_argument("-ngr", "--ngram_ram", action = "store_true", help = "Load an n-gram embedding table (PLE models, e.g. Qwen3.8-Flash-Next) fully into system RAM instead of streaming rows from disk per forward (tens of GB of RAM; avoids per-token disk reads)")
-    parser.add_argument("-rs16", "--recurrent_state_fp16", action = "store_true", help = "Store the recurrent state of GatedDeltaNet layers (and their speculative history) in fp16 instead of fp32: half the state memory; the scans compute in fp32 either way. KDA and Mamba2 layers keep fp32")
     parser.add_argument("-embd", "--embed_disk", action = "store_true", help = "Stream the token embedding table from disk per forward instead of holding it in system RAM")
     parser.add_argument("-tpb", "--tp_backend", type = str, help = "Tensor-parallel backend, either 'native' (default) or 'nccl'", default = "native")
     parser.add_argument("-tp_attn", "--tp_max_parallelism_attn", type = int, help = "(TP) Maximum parallelism for attention layers", default = None)
@@ -112,19 +119,25 @@ def add_args(
     if cache:
         parser.add_argument("-cs", "--cache_size", type = int, help = f"Total cache size in tokens, default: {default_cache_size}", default = default_cache_size)
         parser.add_argument("-cq", "--cache_quant", type = str, help = "Use quantized cache. Specify either kv_bits or k_bits,v_bits pair")
+        parser.add_argument("-rs32", "--recurrent_state_fp32", action = "store_true", help = "Store the recurrent state of GatedDeltaNet/KDA layers in fp32 instead of the default fp16 (twice the state pool and checkpoints; the scans compute in fp32 either way). Mamba2 layers always use fp32")
         parser.add_argument("-cca", "--cache_compand_a", type = float, help = "Compand a value for simulated cache, default: 0.0", default = 0.0)
         parser.add_argument("-ccs", "--cpu_cache_size", type = float, help = f"CPU second-tier cache size, in GB, default: {default_cpu_cache_size}", default = default_cpu_cache_size)
-        parser.add_argument("-rcs", "--recurrent_cache_size", type = float, help = f"Recurrent state checkpoint cache size (system RAM), in GB; 0 disables checkpoint storage; checkpoints larger than the budget are skipped; default: {default_recurrent_cache_size}", default = default_recurrent_cache_size)
+        parser.add_argument("-dcd", "--disk_cache_dir", type = str, help = "Directory for a persistent third-tier page/checkpoint cache behind the CPU tier (needs -ccs > 0), default: disabled", default = None)
+        parser.add_argument("-dcs", "--disk_cache_size", type = float, help = f"Disk third-tier cache budget for the whole directory (all models and cache modes), in GB, default: {default_disk_cache_size}", default = default_disk_cache_size)
+        parser.add_argument("-rcs", "--recurrent_cache_size", type = float, help = f"Recurrent state checkpoint cache size (system RAM), in GB, 0 disables checkpoints, default: {default_recurrent_cache_size}", default = default_recurrent_cache_size)
 
     if add_draft_model_args:
         parser.add_argument("-dm", "--draft_model_dir", type = str, help = "Path to draft model directory", default = None)
         parser.add_argument("-ndt", "--num_draft_tokens", type = int, help = "Number of draft tokens (default: draft model default, else 4)", default = None)
         parser.add_argument("-mtp", "--mtp", action = "store_true", help = "Use MTP drafting")
         parser.add_argument("-ngram", "--ngram_match_min", type = int, help = "N-gram draft minimum match length, default = 0 (disabled)", default = 0)
+        parser.add_argument("-hdt", "--hybrid_draft_tokens", type = int, help = "Hybrid drafting: when a job's current suffix matches at least this many tokens of its earlier context, draft that many tokens of the continuation (on top of any other drafting mode)", default = 0)
         parser.add_argument("-ngram_corpus", "--ngram_corpus", type = str, help = "Frozen SAM corpus file for n-gram drafting (requires --ngram_match_min > 0)", default = None)
         parser.add_argument("-dds", "--dynamic_draft", action = "store_true", help = "Dynamically adapt draft length to acceptance rate (num_draft_tokens acts as ceiling)")
+        parser.add_argument("-sdh", "--sparse_draft_head", type = int, default = 0, help = "Draft through a dynamic sparse LM head of this many vocabulary columns (MTP/DFlash drafting; 0 = full head)")
         parser.add_argument("-dc", "--draft_confidence", type = float, help = "Confidence target for dynamic draft truncation, default: 0.4", default = 0.4)
         parser.add_argument("-dmcl", "--draft_moe_cpu_layers", type = int, help = "Experimental: like --moe_cpu_offload, but for the draft model (or MTP head)", default = 0)
+        parser.add_argument("-dmcs", "--draft_moe_cpu_split", type = int, help = "Experimental: like --moe_cpu_split, but for the draft model (or MTP head), counted against its own number of routed experts per layer. Mutually exclusive with --draft_moe_cpu_layers", default = 0)
 
 
 def get_arg_sampler(args):
@@ -151,25 +164,6 @@ def get_arg_sampler(args):
         adaptive_target = args.adaptive_target,
         adaptive_decay = args.adaptive_decay,
     )
-
-
-def cache_max_history(args, draft_model = None, min_draft_len: int = None) -> int:
-    """
-    Speculative history the cache keeps: recurrent layers hold max_history + 1 states per slot, so
-    this is the draft length the Generator resolves from the same arguments (Generator.__init__):
-    -ndt when given, else the draft model's default; for n-gram drafting -ndt when given, else 4.
-    It used to take the draft model's default even when -ndt was smaller: Qwen4-35B-A3B's MTP
-    head defaults to 4, and at -ndt 2 that held two never-used fp32 GatedDeltaNet states per slot
-    (~480 MiB over its 30 GDN layers at 4 slots).
-    """
-    ndt = vars(args).get("num_draft_tokens")
-    if draft_model:
-        draft_len = ndt if ndt else draft_model.caps.get("default_draft_size", 4)
-    elif vars(args).get("ngram_match_min"):
-        draft_len = ndt if ndt is not None else 4
-    else:
-        draft_len = 0
-    return max(min_draft_len or 0, draft_len)
 
 
 def init(
@@ -236,30 +230,40 @@ def init(
         config.infer_params.moe_cpu_split = args.moe_cpu_split
     if getattr(args, "moe_cpu_threads", None) is not None:
         config.infer_params.moe_cpu_threads = args.moe_cpu_threads
+    if getattr(args, "moe_cpu_pinned_arena", False):
+        config.infer_params.moe_cpu_pinned_arena = True
     if getattr(args, "ngram_ram", False):
         config.infer_params.ngram_stream_from_disk = False
+    if getattr(args, "ngram_lock", False):
+        config.infer_params.ngram_lock = True
     if getattr(args, "embed_disk", False):
         config.infer_params.embed_stream_from_disk = True
-    if getattr(args, "recurrent_state_fp16", False):
-        config.infer_params.gdn_state = "fp16"
     if override_dynamic_seq_len: config.override_dynamic_seq_len(override_dynamic_seq_len)
     dmcl = getattr(args, "draft_moe_cpu_layers", 0)
+    dmcs = getattr(args, "draft_moe_cpu_split", 0)
     dmclt = getattr(args, "moe_cpu_threads", None)
     if dmcl:
         assert not args.tensor_parallel, "--draft_moe_cpu_layers currently requires layer-split mode"
         assert draft_model_dir, "--draft_moe_cpu_layers requires a draft model (or --mtp)"
+    if dmcs:
+        assert not args.tensor_parallel, "--draft_moe_cpu_split currently requires layer-split mode"
+        assert draft_model_dir, "--draft_moe_cpu_split requires a draft model (or --mtp)"
+        assert not dmcl, "--draft_moe_cpu_split and --draft_moe_cpu_layers are mutually exclusive"
     if use_mtp:
         draft_config = config
-        # Shared config: the MTP head is a separate component with its own budget and worker
+        # Shared config: the MTP head is a separate component with its own budgets and worker
         config.infer_params.draft_moe_cpu_offload = dmcl
+        config.infer_params.draft_moe_cpu_split = dmcs
         if dmclt is not None:
             config.infer_params.draft_moe_cpu_threads = dmclt
     elif draft_model_dir:
         draft_config = Config.from_directory(draft_model_dir)
-        # Separate config: the draft model's own text component takes the budget
+        # Separate config: the draft model's own text component takes the budgets
         draft_config.infer_params.moe_cpu_offload = dmcl
+        draft_config.infer_params.moe_cpu_split = dmcs
         if dmclt is not None:
             draft_config.infer_params.moe_cpu_threads = dmclt
+        draft_config.infer_params.moe_cpu_pinned_arena = config.infer_params.moe_cpu_pinned_arena
     else:
         draft_config = None
 
@@ -293,7 +297,13 @@ def init(
     ) if draft_model_dir else None
 
     # Cache
-    max_history = cache_max_history(args, draft_model, min_draft_len)
+    max_history = max(
+        min_draft_len or 0,
+        draft_model.caps.get("default_draft_size", 4) if draft_model else 0,
+        vars(args).get("num_draft_tokens") or 0,
+        4 if (vars(args).get("ngram_match_min") and not vars(args).get("num_draft_tokens")) else 0,
+        vars(args).get("hybrid_draft_tokens") or 0,
+    )
     if "cache_size" in vars(args):
         if args.cache_quant is not None:
             split = [int(bits) for bits in args.cache_quant.split(",")]
@@ -312,13 +322,19 @@ def init(
                 compand_a = args.cache_compand_a,
                 max_history = max_history,
                 max_batch_size = args.autosplit_max_batch_size,
+                recurrent_dtype = torch.float if args.recurrent_state_fp32 else torch.half,
             )
+            # The draft cache gets the same speculative headroom and slot count: a recurrent drafter
+            # keeps its own state pool and checkpoints alongside the target's
             draft_cache = Cache(
                 draft_model,
                 max_num_tokens = args.cache_size,
                 layer_type = CacheLayer_quant,
                 k_bits = k_bits,
-                v_bits = v_bits
+                v_bits = v_bits,
+                max_history = max_history,
+                max_batch_size = args.autosplit_max_batch_size,
+                recurrent_dtype = torch.float if args.recurrent_state_fp32 else torch.half,
             ) if draft_model_dir else None
         else:
             cache = Cache(
@@ -327,11 +343,15 @@ def init(
                 layer_type = CacheLayer_fp16,
                 max_history = max_history,
                 max_batch_size = args.autosplit_max_batch_size,
+                recurrent_dtype = torch.float if args.recurrent_state_fp32 else torch.half,
             )
             draft_cache = Cache(
                 draft_model,
                 max_num_tokens = args.cache_size,
-                layer_type = CacheLayer_fp16
+                layer_type = CacheLayer_fp16,
+                max_history = max_history,
+                max_batch_size = args.autosplit_max_batch_size,
+                recurrent_dtype = torch.float if args.recurrent_state_fp32 else torch.half,
             ) if draft_model_dir else None
     else:
         cache = None
@@ -363,8 +383,10 @@ def init(
     if len(tp_dev_limits) and not args.tensor_parallel:
         printp(not quiet, " !! Warning, parallelism are do not applied to layer-split model")
 
-    # Load draft model
-    if draft_model_dir:
+    # Load draft model (one that reads the target's cache in place loads with the target below)
+    if draft_model_dir and draft_model.caps.get("load_with_target"):
+        printp(not quiet, f" -- Loading {draft_model_dir} with the target model")
+    elif draft_model_dir:
         printp(not quiet, f" -- Loading {draft_model_dir}")
         draft_model.load(
             use_per_device = split,
@@ -380,6 +402,7 @@ def init(
     printp(not quiet, f" -- Loading {args.model_dir}")
     model.load(
         use_per_device = split,
+        attn_device = args.attn_device,
         tensor_p = args.tensor_parallel,
         progressbar = progress,
         tp_dev_limits = tp_dev_limits,
@@ -389,6 +412,7 @@ def init(
         max_batch_size = args.autosplit_max_batch_size,
         autosplit_no_forward = args.autosplit_no_forward,
         max_chunk_size = args.chunk_size,
+        draft_model = draft_model,
         **kwargs
     )
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""/props reports the ROCm patch state (R-012). No GPU, model or pytest needed: python test_props.py
+"""/props reports the ROCm patch state (rocm_exl3 R-012). No GPU, model or pytest needed: python test_props.py
 
-On ROCm with a library that has rocm_py.status(), "rocm_patches" carries active / strict / applied /
-failed; otherwise it is null. A failure of the status call itself is reported, not raised. The
+On ROCm with a library that has rocm_py.status() (the rocm_exl3 fork), "rocm_patches" carries active /
+strict / applied / failed; otherwise (turboderp's exllamav3, CUDA) it is null. A failure of the status call itself is reported, not raised. The
 endpoint runs against a stub state; the model is never loaded."""
 
 import sys
@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fastapi.testclient import TestClient
+import compat
 import server as S
 
 client = TestClient(S.app)
@@ -23,7 +24,8 @@ def stub_state():
     single pytest run, and a stub installed at import would replace the one test_dry.py installs at its own"""
     saved = S.state.model_name, S.state.args
     S.state.model_name = "teste"
-    S.state.args = SimpleNamespace(model_dir = "/modelo", autosplit_max_batch_size = 4, ngram_ram = False)
+    S.state.args = SimpleNamespace(model_dir = "/modelo", autosplit_max_batch_size = 4, ngram_ram = False,
+                                   ngram_lock = False)
     try:
         yield
     finally:
@@ -31,11 +33,11 @@ def stub_state():
 
 
 def test_props_has_rocm_patches():
-    from exllamav3 import rocm_py
+    rocm_py = compat.rocm_py()
     with stub_state():
         p = client.get("/props").json()
     assert "rocm_patches" in p
-    if rocm_py.is_rocm() and hasattr(rocm_py, "status"):
+    if rocm_py is not None and rocm_py.is_rocm() and hasattr(rocm_py, "status"):
         rp = p["rocm_patches"]
         assert set(rp) == {"active", "strict", "applied", "failed"}, rp
         assert rp["active"] and rp["applied"] and rp["failed"] == []
@@ -44,8 +46,8 @@ def test_props_has_rocm_patches():
 
 
 def test_status_failure_is_reported():
-    from exllamav3 import rocm_py
-    if not rocm_py.is_rocm() or not hasattr(rocm_py, "status"):
+    rocm_py = compat.rocm_py()
+    if rocm_py is None or not rocm_py.is_rocm() or not hasattr(rocm_py, "status"):
         return
     orig = rocm_py.status
     def broken():

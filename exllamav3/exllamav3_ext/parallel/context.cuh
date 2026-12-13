@@ -13,6 +13,13 @@
 // ordered behind that block's own PCIe writes
 #define CPUREDUCE_MB_BLOCKS 4
 
+// Direct GPU-SHM decode all-reduce ring geometry: 8 slots x 128 KB per rank (indexed by dense
+// rank 0..world_size-1). Ranks stay within 1 stage of each other because stage s+1 cannot begin
+// until every peer has published stage s+1 (implying completion of stage s), so >=3 slots makes
+// slot overwrite impossible with zero recv-ack flags.
+#define DIRECT_REDUCE_SLOTS 8
+#define DIRECT_REDUCE_SLOT_BYTES (128 * 1024)
+
 // Sync delay in nanoseconds
 #define SYNC_MIN_SLEEP 64
 #define SYNC_MAX_SLEEP 1024
@@ -37,8 +44,14 @@ struct ReduceJob
 struct alignas(64) PGContext
 {
     uint32_t sync_timeout;
-    uint32_t barrier_epoch;
-    alignas(16) uint32_t barrier_epoch_device[MAX_DEVICES];
+    // Kernel that raised the sticky timeout, for the host to report (ROCm: see timeout.cuh)
+    char sync_timeout_name[64];
+    // Barrier handshake, per device: a participant bumps its arrive counter and waits for the
+    // coordinator to copy it into its release counter. Per-device counters keep barriers over
+    // different device subsets independent (a shared epoch would let a subset barrier's release
+    // free a device waiting in another barrier)
+    alignas(16) uint32_t barrier_arrive[MAX_DEVICES];
+    alignas(16) uint32_t barrier_release[MAX_DEVICES];
     alignas(16) uint32_t broadcast_stage_device[MAX_DEVICES];
     alignas(16) uint32_t reduce_stage_produced[MAX_DEVICES];
     alignas(16) uint32_t reduce_stage_consumed[MAX_DEVICES];
@@ -61,6 +74,10 @@ struct alignas(64) PGContext
     alignas(64) uint32_t cpusum_stage_recv[MAX_DEVICES * REDUCE_STAGE_STRIDE];
     alignas(64) uint32_t cpusum_stage_recv_mb[MAX_DEVICES * CPUREDUCE_MB_BLOCKS * REDUCE_STAGE_STRIDE];
     alignas(64) uint32_t cpusum_stage_cpu; char _pad4[64 - sizeof(uint32_t)];
+    // Per-rank stage flags for direct GPU-SHM decode all-reduce (separate from cpusum_stage_device
+    // so direct decode and multi-chunk CPU-helper prefill interleave without stage coupling).
+    // Bit 31 marks a non-contributing rank.
+    alignas(64) uint32_t direct_stage_rank[MAX_DEVICES * REDUCE_STAGE_STRIDE];
     ReduceJob reduce_jobs[MAX_REDUCE_JOBS];
 };
 

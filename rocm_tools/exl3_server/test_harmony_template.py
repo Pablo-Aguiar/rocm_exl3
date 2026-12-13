@@ -3,7 +3,7 @@
 Apache-2.0), rendered by transformers as the server does. No GPU or model; needs transformers
 (gate_min tier 1, skipped where it is missing): python test_harmony_template.py
 
-Each case is one of the defects found on 2026-11-10 (docs/plans/harmony-integration.md §2.3):
+Each case is one of the defects found on 2026-11-10 (rocm_exl3 L-036, §2.3 of its plan):
 the request messages go through messages.normalize_messages(..., "harmony") and the rendered
 prompt must have the structure the Harmony spec asks for, as far as the template allows."""
 
