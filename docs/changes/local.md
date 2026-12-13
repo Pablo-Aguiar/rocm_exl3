@@ -1142,3 +1142,19 @@ notes).
   output even though the event keeps the original end reason. The native token list
   retains sampled stop IDs as before. A ban spanning a nonterminal requeue needs separate
   handling. This evidence covers text generation only.
+
+### L-048 Isolate errors during filter activation and scheduling
+- **Problem.** A filter raising during attach, reset or background worker selection
+  could stop every consumer of an asynchronous generator.
+- **Solution.** Activate before claiming batch and cache resources. Charge fairness
+  skips only after a successful start. Use the sampling error classifier for
+  filter scheduling, drain outstanding filter work and keep each failed row in
+  place through the round. Device failures still terminate the generator.
+- **Tests.** `tests/test_filter_activation.py` exercises both admission orders,
+  recurrent and plain caches, worker selection, outstanding futures and fatal
+  errors. The external async reproduction checks both the neighboring request
+  and a subsequent request on the same generator. All 43 new CPU checks passed.
+  On gfx1100 the Qwen3.8-27B run passed all seven L-020 scenarios and three
+  additional async cases for attach, reset and background worker selection.
+- **Limits.** Applications must retire the generator after a fatal error. Filter
+  callbacks must return or raise so outstanding work can be joined.

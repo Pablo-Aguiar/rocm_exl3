@@ -1,5 +1,22 @@
 # Known issues, limitations and troubleshooting
 
+## Native v1.7.2 candidate
+
+- A fatal allocation or forward error can leave partial state or outstanding filter
+  work. Close the generator and create another instance before serving new requests.
+  L-048 covers job-local filter errors. It does not provide recovery after a device fault.
+- On ROCm the candidate leaves expandable segments disabled by default. Unlike
+  the earlier L-022 implementation, `EXL3_EXPANDABLE_SEGMENTS=1` explicitly enables
+  them. Leave this option unset on the validated profiles. The legacy allocator
+  test still expects that switch to be ignored.
+- The old cache-history and GDN rewind tests import helpers absent in the native
+  engine. The Qwen4 interrupt tests depend on the old `defer_sigint` helper.
+  Coverage of those contracts, fp16 versus fp32 recurrent state quality, and
+  the effect of the draft history size on memory remain open.
+- Performance comparisons for the prefill tiles (C-024), DFlash draft rows
+  (C-029) and CPU MoE dispatch (L-027) are pending. The platform notes below
+  describe the previous backend unless verified on the native candidate.
+
 ## Limitations by design
 
 | Area | State | Reference |

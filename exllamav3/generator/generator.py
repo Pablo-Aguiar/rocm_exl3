@@ -1907,16 +1907,42 @@ class Generator:
         if self.target_recurrent:
             batch_states = [job.recurrent_state.target for job in batch_jobs]
 
+        # A job whose filters, masks, past IDs or sampling raise is recorded here and skipped for the rest of the
+        # round, but keeps its batch row: logit_mapping, accepted_lengths and the draft/state index j stay aligned
+        # for the other jobs. Its pages are rolled back to the round's start right away (_rollback_failed_pages),
+        # pending background filter futures are drained, and it is reaped once the post-sampling bookkeeping
+        # (calibrator, draft-cache updates) is done. Without this the exception escaped iterate(), and
+        # AsyncGenerator latched it for every job.
+        failed_jobs = {}
+
+        def contain(job_, error_, a_, b_):
+            try:
+                newly_failed = self._contain_sampling_error(job_, error_, failed_jobs)
+            except BaseException:
+                self._drain_filter_futures(job_, propagate_fatal = False)
+                raise
+            self._drain_filter_futures(job_)
+            if newly_failed:
+                self._rollback_failed_pages(job_, seq_kvp[a_:b_], seq_bi[a_:b_])
+
         # GPU workload is scheduled here, so launch any sampling filters that can run in the background
-        for job in batch_jobs:
-            if job.new_tokens < 0: continue
-            assert len(job.filter_futures) == 0
-            for f in job.filters:
-                if not f.is_active: continue
-                if f.use_background_worker():
-                    job.filter_futures.append(self.filter_pool.submit(f.get_next_logit_mask))
-                else:
-                    job.filter_futures.append(None)
+        try:
+            for job, a, b in zip(self.active_jobs, logit_mapping[:-1], logit_mapping[1:]):
+                if a == b or job.new_tokens < 0: continue
+                try:
+                    assert len(job.filter_futures) == 0
+                    for f in job.filters:
+                        if not f.is_active: continue
+                        if f.use_background_worker():
+                            job.filter_futures.append(self.filter_pool.submit(f.get_next_logit_mask))
+                        else:
+                            job.filter_futures.append(None)
+                except Exception as e:
+                    contain(job, e, a, b)
+        except BaseException:
+            for job in batch_jobs:
+                self._drain_filter_futures(job, propagate_fatal = False)
+            raise
 
         # Get logit batch from model. Forward writes new K/V entries into the cache for the supplied positions and
         # returns logits for either one target token or a target-plus-draft verification window.
@@ -1947,40 +1973,34 @@ class Generator:
         p_cache_seqlens = params.get("cache_seqlens")
         params = None
 
-        # A job whose filters, masks, past IDs or sampling raise is recorded here and skipped for the rest of the
-        # round, but keeps its batch row: logit_mapping, accepted_lengths and the draft/state index j stay aligned
-        # for the other jobs. Its pages are rolled back to the round's start right away (_rollback_failed_pages),
-        # and it is reaped once the post-sampling bookkeeping (calibrator, draft-cache updates) is done. Without
-        # this the exception escaped iterate(), and AsyncGenerator latched it for every job.
-        failed_jobs = {}
-
-        def contain(job_, error_, a_, b_):
-            if self._contain_sampling_error(job_, error_, failed_jobs):
-                self._rollback_failed_pages(job_, seq_kvp[a_:b_], seq_bi[a_:b_])
-
         # Background filters were launched before forward(); synchronous filters run now to overlap CPU work with
         # queued GPU execution as much as possible.
-        for job, a, b in zip(self.active_jobs, logit_mapping[:-1], logit_mapping[1:]):
-            if a == b or job.new_tokens < 0: continue
-            try:
-                assert len(job.logit_masks) == 0
-                for f in job.filters:
-                    if not f.is_active: continue
-                    if f.use_background_worker():
-                        job.logit_masks.append(None)
-                    else:
-                        job.logit_masks.append(f.get_next_logit_mask())
-            except Exception as e:
-                contain(job, e, a, b)
+        try:
+            for job, a, b in zip(self.active_jobs, logit_mapping[:-1], logit_mapping[1:]):
+                if a == b or job.new_tokens < 0 or id(job) in failed_jobs: continue
+                try:
+                    assert len(job.logit_masks) == 0
+                    for f in job.filters:
+                        if not f.is_active: continue
+                        if f.use_background_worker():
+                            job.logit_masks.append(None)
+                        else:
+                            job.logit_masks.append(f.get_next_logit_mask())
+                except Exception as e:
+                    contain(job, e, a, b)
 
-        # Prepare past IDs (for sequences that need them for repetition penalty etc.) and logit masks where needed
-        for job, a, b in zip(self.active_jobs, logit_mapping[:-1], logit_mapping[1:]):
-            if a == b or id(job) in failed_jobs: continue
-            try:
-                job.prepare_logit_mask()
-                job.prepare_sampling_past_ids()
-            except Exception as e:
-                contain(job, e, a, b)
+            # Prepare past IDs (for sequences that need them for repetition penalty etc.) and logit masks where needed
+            for job, a, b in zip(self.active_jobs, logit_mapping[:-1], logit_mapping[1:]):
+                if a == b or id(job) in failed_jobs: continue
+                try:
+                    job.prepare_logit_mask()
+                    job.prepare_sampling_past_ids()
+                except Exception as e:
+                    contain(job, e, a, b)
+        except BaseException:
+            for job in batch_jobs:
+                self._drain_filter_futures(job, propagate_fatal = False)
+            raise
 
         # TODO: Batch sampling
         # Pass to jobs to sample
@@ -2505,6 +2525,34 @@ class Generator:
             self.pipeline.forget_owner(job)
 
 
+    @staticmethod
+    def _drain_filter_futures(job, propagate_fatal: bool = True):
+        """
+        Cancel or join any background filter futures already submitted for a job and clear its
+        per-round filter buffers so no worker thread keeps running after a failure. When
+        propagate_fatal is True, any non-local error raised by an already-running future is
+        re-raised once all futures have settled.
+        """
+        fatal = None
+        futures = getattr(job, "filter_futures", None)
+        if futures:
+            for fut in futures:
+                if fut is None or fut.cancelled():
+                    continue
+                if not fut.cancel():
+                    try:
+                        fut.result()
+                    except BaseException as e:
+                        if propagate_fatal and fatal is None and not _is_job_local_error(e):
+                            fatal = e
+            futures.clear()
+        masks = getattr(job, "logit_masks", None)
+        if masks:
+            masks.clear()
+        if fatal is not None:
+            raise fatal
+
+
     def reap_failed_job(self, job, error, results: list):
         """
         Contain a per-job failure so the generator stays usable for other jobs: release the
@@ -2515,6 +2563,7 @@ class Generator:
         escaping to _run_iteration, which latches AsyncGenerator.error permanently and kills
         the iteration task for every job.
         """
+        self._drain_filter_futures(job, propagate_fatal = False)
         try:
             job.deallocate_pages()
         except Exception:
@@ -2568,20 +2617,29 @@ class Generator:
                 for j in skipped_jobs:
                     if j.skips >= j.max_skips:
                         return
-                for j in skipped_jobs:
-                    j.skips += 1
 
-                # Add job to active list
+                # Activate filters before claiming batch or cache resources
+                try:
+                    job.activate()
+                except Exception as e:
+                    if not _is_job_local_error(e):
+                        raise
+                    self.pending_jobs.remove(job)
+                    self.reap_failed_job(job, e, results)
+                    continue
+
+                # Add job to active list and allocate pages for job
                 self.pending_jobs.remove(job)
                 self.active_jobs.append(job)
-                job.activate()
-
-                # Allocate pages for job
                 try:
                     job.allocate_pages()
                 except Exception as e:
+                    if not _is_job_local_error(e):
+                        raise
                     self.reap_failed_job(job, e, results)
                     continue
+                for j in skipped_jobs:
+                    j.skips += 1
                 current_max_batch += len(job.sequences)
 
                 r = {

@@ -17,6 +17,11 @@ L-047 changes `generator/job.py` in the native candidate. Preserve terminal text
 after UTF-8 repair and before the length or filter flush. Compare the banned-string
 checkpoint against `tests/test_terminal_strings.py` when updating the engine.
 
+L-048 extends L-046 in `generator/generator.py`. Before removing the change,
+verify filter activation before page allocation, isolation of worker selection
+failures, draining of pending work and propagation of fatal errors with
+`tests/test_filter_activation.py`.
+
 ## Legacy backend
 
 Kernel changes follow the sibling rule: new files go under `exllamav3/exllamav3_ext/rocm/`, and upstream `.cu`/`.cpp` files are never edited. This log covers edits to **upstream-owned Python** under `exllamav3/`, excluding `rocm_py/` and `exllamav3_ext/`. The maintainer allows these edits for ROCm, provided each one is recorded here so it can be re-applied after a rebase:
