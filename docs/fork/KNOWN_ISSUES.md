@@ -9,7 +9,10 @@
   mid-segment on a job queued without banned strings carries no hold reserve until the
   next requeue (holds at the boundary are suppressed rather than leaked), and a hold
   that defers a requeue past an aligned boundary can miss exact recurrent/MTP stash
-  reuse on the next segment. Real-Generator GPU testing with draft/MTP remains for M4.
+  reuse on the next segment. Live GPU verification with `Generator.iterate()` + MTP
+  (`-mtp -ndt 3`, `recurrent_checkpoint_interval=256`, `max_rq_tokens=256`,
+  `Qwen3.8-27B`) passed in M4 (3 requeues, 88 banned-string rewinds, 322 holds, 0
+  leaks, intact page table and recurrent slots including mid-generation cancel).
 - `Generator.close()` drops remaining active jobs without returning their recurrent
   slots to `cache.free_list` (L-050). Creating a replacement `Generator` resets slots
   automatically; callers reusing a `Cache` directly without a new `Generator` must
@@ -24,11 +27,17 @@
   only dim 0 of `routing_std_logits` bias/scale (not 1D rank) and omits a cross-device
   check in `ngram_dequant` (Python callers allocate `out` on `rows.device`).
   The legacy L-022 and L-044 tests have been reconciled to the native v1.7.2 APIs;
-  measuring fp16 versus `-rs32` recurrent state quality and draft-history VRAM
-  impact on live models remains for M4.
-- Performance comparisons for the prefill tiles (C-024), DFlash draft rows
-  (C-029) and CPU MoE dispatch (L-027) are pending. The platform notes below
-  describe the previous backend unless verified on the native candidate.
+  live M4 measurements on `Qwen3.8-27B` confirm default `fp16` GDN recurrent state
+  saves 576 MiB VRAM vs `-rs32` (`VRAM_min` 4,914 vs 4,340 MiB) with 10/10 top-1
+  agreement up to 98K tokens (`KL_med = 6.25e-5`, `KL_max = 1.13e-4`) and 2/2 ~100K
+  needle matches.
+- Paired M4 A/B benchmarks on all four local models (gfx1100, torch `2.13.0+rocm10.0.0`)
+  match official `v1.7.2` within ±1.6% across non-MTP decode, MTP decode, and 100K–125K
+  prefill/decode, and show no >5% regression against the legacy `develop` (`b5536591`)
+  fork (`~100K` prefill within −2.6%, decode +1.5% to +25.5%, +451 to +1,511 MiB free
+  VRAM). Deferred performance ports (C-024, C-029, L-027) remain intentionally unported.
+  The older platform notes below describe the previous backend unless verified on the
+  native candidate.
 
 ## Limitations by design
 
@@ -60,7 +69,7 @@ These are the confirmed open defects, in plan order (details in
 |---|---|---|
 | R-014 | MLA absorb pointer hint may be finite-but-wrong on Triton 3.7.1 (upstream `6b3d0fe8`) | Use the ROCm 10 / Triton 3.8 stack |
 | R-007 | CPU MoE stream memops never resolve on ROCm (flag kernels used); not a bug, a performance item | — |
-| R-015 | CPU MoE host affinity stays confined after unloading an offload model | Restart the process |
+| R-015 | CPU MoE host affinity stays confined after unloading an offload model | **Resolved on native v1.7.2** (verified in M4 on `Qwen4-35B-A3B` `-mcl 24` and `Qwen3.8-Flash-Next` `-mcl 45 -mct 18`: `model.unload()` restores the original 36-LP affinity mask, exits workers cleanly, and leaves zero `/dev/shm` leaks) |
 
 Fixed on 2026-10-21: the allocator failures (R-013), by leaving PyTorch's expandable segments
 off on ROCm. That also removes the trigger of R-019 (garbage output from a server left with

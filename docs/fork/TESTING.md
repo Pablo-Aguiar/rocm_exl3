@@ -579,6 +579,81 @@ Qwen4-35B-A3B 5.13bpw, `-vision -cs 262144 -cq 6 -mcl 21 -ndt 2`, gfx1100. Evide
 | fp16 state quality, 128K, step-0 KL against fp32 | Qwen4 0.00045 (fp32 vs fp32 noise 0.00046); Qwen3.8-27B 0.0042 (fp32 vs fp32 0) |
 | Unit tests | `test_cache_max_history_.py` 13/13, `test_gr_up_release_rocm_.py` 5/5, `test_gdn_state_fp16_.py` 11/11, `test_gated_delta_rule.py` 35 + the 4 known out-of-memory cases |
 
+## Native v1.7.2 candidate validation, 2026-12-14 (M3c / M4)
+
+Candidate commit `b160e5c1` (`feat/modernizacao-172`, base turboderp `v1.7.2` `896a4f12`), clean
+non-editable wheel `1.7.2+rocmexl3.4` (unmodified upstream C++ extension `7121a040…`, 288 `.py`
+files verified bit-for-bit outside the repo, 81/81 architectures). Platform: gfx1100
+(RX 7900 XT 20 GB), i9-9980XE (36 LPs), 62.5 GiB RAM, Python 3.14.10, torch `2.13.0+rocm10.0.0`,
+HIP `7.15.26333`, `EXL3_GRAPHS=0`, `EXL3_ROCM_HIP_GRAPHS=0`, cgroup `MemoryMax` (24/32/52 GiB)
+with `MemorySwapMax=0`, 5 Hz memory/VRAM monitor, `journalctl -k` verified clean (**0 kernel
+alerts**) after every GPU run. Evidence in work-log folders
+`rocm_exl3-work-2026-12-13/modernizacao/m3c/` and `rocm_exl3-work-2026-12-13/modernizacao/m4/`.
+
+### Gate Tiers 1–4 (`m3c`)
+
+| Tier | Result |
+|---|---|
+| 1. Server & WebUI | 23 server scripts + 26 Node WebUI tests PASS |
+| 2. Static & WMMA golden | 190 ROCm TUs match `896a4f12`, 81 architectures, no `rocm_py`, `check_private_info` clean, `wmma_design` 27/27, `wmma_gate --golden` **27/27 bit-exact** |
+| 3. Kernel & library pytest | **200 modules, 7,411 passed, 865 skipped, 105 deselected, 0 failures** (32/32 flat fork modules 657/657; 9 upstream single-GPU subdirs incl. `test_ptx_portable.py` 1/1 and GDN `history=False` 2047/2049) |
+| 4. WMMA GEMM check | `rocm_tools/wmma_gemm_check.py --quick` **56/56 PASS** |
+
+### Live model validation on all four local models (`m4`)
+
+- **Hy4-flash B3** (`-cs 131072 -cq 8 -mcs 475 -mcpa -pcs 3072 -mtp -ndt 2 -dds`, 52 GiB cgroup,
+  seeded flat split profile, paired against official `v1.7.2` `0823867e…`):
+  - Geometry: 4,008.0 MiB paged KV cache, 4 slots, 0 rings, extension SHA verified in server + MoE
+    worker.
+  - 22-point float64 logit sweep (511–4,097 tokens × 2 passes, identical IDs): 22/22 finite,
+    `argmax == emitted` 22/22, `cand → of172` `KL_med = 0.198`, `KL_max = 4.845` (within `of172`
+    self-variance `KL_max = 4.861`; `cand` self-variance `KL_med = 0.0605`, `KL_max = 2.075`).
+  - Needles: ~40K (`ORCHID=583194`, `LANTERN=726405`, `cache_n=40,565`) **2/2 PASS**; ~125K
+    (`CITADEL=914283` at 124,567 tokens, `MERIDIAN=482917` + 256-tok decode at 124,599 tokens +
+    post-125K recovery) **3/3 PASS**.
+  - Operational checks on candidate: streaming + `include_usage`, mid-stream disconnect + recovery,
+    concurrent batch, controlled 400 error, live AUD-22 stop-string non-leak (stream + non-stream):
+    **5/5 PASS**.
+  - Memory: `VRAM_min = 2,731–2,738 MiB` (above the 2,568 MiB historical gate; paired `of172`
+    2,719–2,724 MiB), `OOM = 0`, exact idle VRAM return (`633 → 633 MiB`).
+- **Qwen functional matrix** (`Qwen3.8-27B` 24 GiB, `Qwen4-35B-A3B` 32 GiB, `Qwen3.8-Flash-Next`
+  52 GiB, `-vision -ntsamp` profile, paired `cand` + `of172`):
+  - **42/42** (`21/21 cand` + `21/21 of172`) exact responses (2 real JPEGs `BARN`/`LAKE`, tool call
+    `BX791` + return `63842`, thinking `off`/`on`/`override` = `17`) and **42/42** verified
+    effective `ComboSampler` parameter tuples; **15/15** operational checks on `cand` (5 per model,
+    incl. live AUD-22 stop-string); `OOM = 0`, zero `/dev/shm` leaks, exact VRAM return.
+- **Deep probes (`m4`)**:
+  - **L-049 real-GPU MTP + `banned_strings` + requeue** (`Qwen3.8-27B`, `-cs 16384 -cq 4 -mtp -ndt 3`,
+    `recurrent_checkpoint_interval=256`, `max_rq_tokens=256`): **PASS** (3 requeues, 88 rewinds,
+    322 holds, 0 leaks, `pages=64 ref=0` and `rec_slots=4/4` intact across follow-up, prefix reuse,
+    and mid-generation cancel).
+  - **L-044 GDN `fp16` vs `-rs32` quality & VRAM** (`Qwen3.8-27B`, `-cs 128000 -cq 4 -mtp -ndt 3`,
+    5 depths 512–98,000 × 2 passes): default `fp16` saves **576 MiB** VRAM (`VRAM_min` 4,914 vs
+    4,340 MiB) with **10/10** top-1 match (`KL_med = 6.25e-5`, `KL_max = 1.13e-4`) and **2/2**
+    ~100K needles (`SOLSTICE=619482`, `EQUINOX=375194`).
+  - **R-015 CPU MoE unload & host affinity** (`Qwen4-35B-A3B` `-mcl 24`, `Qwen3.8-Flash-Next`
+    `-mcl 45 -mct 18`): worker exits cleanly (`1 → 0`), `shm_leaked = []`, host affinity restored
+    (`36 → 2 → 36` and `36 → 18 → 36` LPs).
+
+### Alternating A/B throughput (`m4`, ADR-011)
+
+**Paired control (`cand b160e5c1` vs official `v1.7.2` `896a4f12`, same torch `2.13.0+rocm10.0.0`):**
+
+| Model | Non-MTP decode (t/s) | MTP greedy (t/s) | Long prefill (t/s) | Long decode (t/s) | Min free VRAM (MiB) |
+|---|---|---|---|---|---|
+| Hy4-flash B3 (~125K) | 21.54 vs 21.51 (+0.16%) | 25.88 vs 26.07 (−0.73%) | 526.4 vs 514.3 (+2.35%) | 19.47 vs 19.10 (+1.94%) | 2,738 vs 2,724 |
+| Qwen3.8-27B (~100K) | 45.44 vs 45.48 (−0.09%) | 103.64 vs 102.14 (+1.47%) | 786.1 vs 784.5 (+0.20%) | 44.04 vs 43.96 (+0.18%) | 4,684 vs 4,684 |
+| Qwen4-35B-A3B (~100K) | 65.60 vs 65.60 (+0.00%) | 88.51 vs 87.84 (+0.76%) | 1,871.7 vs 1,860.4 (+0.61%) | 67.51 vs 68.00 (−0.72%) | 4,161 vs 4,142 |
+| Qwen3.8-Flash-Next (~100K) | 33.48 vs 32.95 (+1.61%) | 46.33 vs 45.59 (+1.62%) | 605.6 vs 602.9 (+0.45%) | 36.20 vs 35.70 (+1.40%) | 5,303 vs 5,305 |
+
+**Separate comparison vs legacy production fork (`develop b5536591`, torch `2.15.0.dev20261002`, ext `e8fa2f33…`):**
+
+| Model | Non-MTP decode | MTP greedy | ~100K prefill | ~100K decode | Free VRAM delta |
+|---|---|---|---|---|---|
+| Qwen3.8-27B | 45.44 vs 43.16 (+5.28%) | 103.64 vs 96.33 (+7.59%) | 786.1 vs 746.2 (+5.35%) | 44.04 vs 35.10 (+25.47%) | +1,511 MiB (4,684 vs 3,173) |
+| Qwen4-35B-A3B | 65.60 vs 56.03 (+17.08%) | 88.51 vs 79.41 (+11.46%) | 1,871.7 vs 1,913.0 (−2.16%) | 67.51 vs 61.84 (+9.17%) | +451 MiB (4,161 vs 3,710) |
+| Qwen3.8-Flash-Next | 33.48 vs 31.53 (+6.18%) | 46.33 vs 45.66 (+1.47%) | 605.6 vs 621.7 (−2.59%) | 36.20 vs 35.05 (+3.28%) | +890 MiB (5,303 vs 4,413) |
+
 ## Recording results
 
 Every validation claimed in a change record or PR should come with:

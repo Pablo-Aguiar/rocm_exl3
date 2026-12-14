@@ -1195,8 +1195,11 @@ notes).
   checkpoint boundary, missing exact stash reuse on the next segment. Calling
   `set_banned_strings()` mid-segment on a job queued without banned strings carries no
   hold reserve until the next requeue, so holds at the boundary are suppressed more
-  aggressively (without leaking). Unit tests drive `Job` directly rather than real
-  `Generator.iterate_gen` with GPU draft/MTP, which remains covered in M4.
+  aggressively (without leaking). Live GPU verification with `Generator.iterate()` and
+  real MTP drafting (`Qwen3.8-27B`, `-mtp -ndt 3`, `recurrent_checkpoint_interval=256`,
+  `max_rq_tokens=256`) passed in M4 (3 requeues, 88 banned-string rewinds, 322 holds,
+  0 leaks, page table and recurrent slots intact across follow-up, prefix reuse and
+  mid-generation cancel; work-log `rocm_exl3-work-2026-12-13/modernizacao/m4/`).
 
 ### L-050 Guard recurrent slot ownership, idle flushes, and constructor validation
 - **Problem.** After closing or superseding a `Generator` / `AsyncGenerator` over a
