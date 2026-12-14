@@ -33,34 +33,35 @@ Precautions:
 | Tier | Needs | Command | Proves |
 |---|---|---|---|
 | 1. Server and WebUI | Python env; Node ≥ 22; no GPU, no model | `python rocm_tools/exl3_server/test_{tool_calls,reasoning,messages,errors}.py`; `node --test rocm_tools/exl3_webui/tests/server.test.mjs rocm_tools/exl3_webui/tests/tools.test.mjs`; `EXL3_TEST_CHROMIUM=/usr/bin/google-chrome-stable node rocm_tools/exl3_webui/tests/browser.mjs` | Request/response contracts, parsers, proxy rules |
-| 2. Build checks | ROCm SDK | `rocm_tools/hipcc_probe.sh --all` (also `GPU_ARCH=gfx1201`); `python rocm_tools/gen_det_siblings.py --check` | Every source compiles with the shim; generated siblings are current |
-| 3. Kernel and library pytest | GPU, built extension | See "Running the pytest suite" | Kernel numerics against references |
-| 4. Scripted reference checks | GPU | `python tests/test_reconstruct_had.py`, `python tests/test_dsa_kernels.py` (run directly: pytest collects nothing) | Newest kernels against references |
+| 2. Build & static checks | ROCm SDK / `/opt/rocm` | `bench/gate_min.sh --tiers 2` (`extension_sources` 190-TU parity vs `896a4f12`, no `rocm_py`, 81 architectures, `check_private_info.py`, `wmma_gate --design-check` and bit-exact `--golden`) | Native ROCm build inputs match upstream tag; no private paths; WMMA helpers are bit-exact against golden |
+| 3. Kernel and library pytest | GPU, built extension | `bench/gate_min.sh --tiers 3` (1 module per process, `-m "not model"` across flat `tests/test_*.py` + upstream single-GPU subdirs) | Fork contracts and upstream kernel/module numerics against references |
+| 4. Scripted reference checks | GPU | `bench/gate_min.sh --tiers 4` (`rocm_tools/wmma_gemm_check.py --quick`; `test_reconstruct_had.py` and `test_dsa_kernels.py` are now pytest modules under `tests/kernels/` in tier 3) | WMMA GEMM vs hipBLAS and fp64 reference |
 | 5. Bitwise and agreement gates | GPU, a model, references saved on the old build | `rocm_tools/decode_bitwise.py --save ref.pt` / `--compare ref.pt`; `mgemv_bitwise.py`; `decode_agree.py` | Same-arithmetic refactors bit-identical; reorderings agree |
 | 6. Model-level checks | GPU, models | `rocm_tools/qsa_select_check.py`, `cpu_moe_half_check.py`, `nan_trace.py`, `chat_probe.py` (human-judged), `eval/ppl.py` | End-to-end correctness on real weights |
 | 7. Performance | GPU, models, quiet machine | `bench/run_bench.py`, `rocm_tools/bench_model.py`, `bench_mtp.py` | Throughput; see ADR-011 |
 
 ## Running the pytest suite on one GPU
 
-Upstream tests hardcode `cuda:1`/`cuda:2` and some fixtures are stale. Upstream files are not
-edited for that. Work on a scratch copy instead, the way `bench/run_gates.sh` does:
+On the native v1.7.2 candidate, `bench/gate_min.sh --tiers 3` runs directly against the repository
+(no scratch copy or `cuda:[1-9]` rewrite needed; `tests/generator/test_pipeline_ordering.py` uses
+`cuda:1`/`cuda:2` intentionally for CPU multi-device stage-planning tests). One pytest process runs
+per module with `-m "not model"` and `MOD_TIMEOUT=1800`:
 
-1. Copy `tests/` to a temporary dir, next to symlinks to `exllamav3/` and `util/`.
-2. Rewrite `"cuda:[1-9]"` → `"cuda:0"`.
-3. Give the scratch `FakeSTC` the loader's `arena=` keyword and a `get_codebook_marker` method
-   (the 2026-10-16 run needed the second for `test_mla.py`).
-4. Ignore the modules `run_gates.sh` ignores. They are not runnable on this box or are CUDA-only:
-   `test_routing_gemm_det.py`, `test_gr_mix_tiled.py`, `test_hgemm_f16acc.py`,
-   `test_moe_coop.py`, `test_device_copy_.py`, `test_qgemm.py`, `test_quant_fn.py`,
-   `test_ngram_prefetch_.py`, `test_dsv4_cached.py`, `test_dsv4_state.py`.
-5. Run tests that simulate Windows (`test_moe_pinned_arena_windows.py` patches `os.name`) **in a
-   separate process**. In the same process under `-vv` it crashes pytest's reporting
-   (`INTERNALERROR`), and later failures lose their messages.
-6. On a 20 GB card, `test_gated_delta_rule.py` at 2047/2049 tokens with history runs out of memory
-   inside `torch.testing.assert_close`, not in the kernel. Comparing in 64-position chunks with the
-   same tolerances passes.
-7. Record the module list (`-v` or `--collect-only -q`), every exit code, and the environment (see
-   "Recording results").
+1. Flat fork tests (`tests/test_*.py`, 32 modules): mandatory positive collection (`rc=5` fails, AUD-01).
+2. Upstream single-GPU subdirs (`tests/{cache,generator,tokenizer,loader,model_setup,moe_cpu,graph,kernels,modules}`):
+   `tests/e2e` and `tests/parity` require model weights, `tests/tp` requires multiple GPUs,
+   `tests/conversion` is untested on RDNA, and `tests/mla_query_lifetime_cpu` has a stale upstream
+   stub missing `self.sinks`.
+3. `tests/moe_cpu/test_pinned_arena_windows.py` simulates Windows by patching `os.name` and stays
+   isolated in its own process.
+4. On a 20 GB card, `tests/kernels/recurrent/test_gated_delta_rule.py` at 2047/2049 tokens with
+   `history=True` runs out of memory inside `torch.testing.assert_close`, not in the kernel, so
+   those 4 cases are deselected in `bench/gate_min.sh` (`DESELECT`). Other deselected upstream
+   cases (missing `@pytest.mark.model`, stale stubs in `test_disk_cache` /
+   `test_swap_sweep_inference_mode` / `test_dflash2`, exact fp16 k=16 tie covered by
+   `test_dflash2_topk_ties_.py`, and the 1-ulp rank-64 tie-flip on row 77 of
+   `test_mla_dsa_full_shared_and_export_sub_chunk`) are documented inline in `bench/gate_min.sh`.
+5. Record the module list, every exit code, `journalctl -k`, and the environment (`env.txt`).
 
 The installed package is **non-editable** (site-packages). Before testing changes, rebuild, or
 use `build_rocm10.sh -e`. Check which `exllamav3` and `exllamav3_ext` are imported:

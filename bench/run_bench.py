@@ -75,7 +75,7 @@ ap.add_argument("--regen", type=int, nargs="*", default=[],
 ap.add_argument("--label", default="")
 ap.add_argument("--out", default=os.path.join(HERE, "results"))
 ap.add_argument("--ngram_lock", action="store_true",
-                help="as the server's -ngl: n-gram table in RAM (-ngr) and mlock'ed (exllamav3/rocm_py/ngram_lock.py)")
+                help="as the server's -ngl: n-gram table in RAM (-ngr) and mlock'ed (native --ngram_lock or legacy rocm_py.ngram_lock)")
 ap.add_argument("--ngram_lock_max_gb", type=float, default=None,
                 help="test hook: lock only the first N GiB of the table (skips the preflight), for boxes whose "
                      "RLIMIT_MEMLOCK cannot cover the whole table")
@@ -300,11 +300,25 @@ def main():
                         default_autosplit_max_batch_size=4)   # server.py's defaults
     iargs = parser.parse_args(ia)
     lock_mod = None
+    native_lock = False
     if args.ngram_lock:
-        from exllamav3.rocm_py import ngram_lock as lock_mod
-        iargs.ngram_ram = True
-        if args.ngram_lock_max_gb is None:
-            lock_mod.preflight(args.model_dir, args.cache_size)
+        if hasattr(iargs, "ngram_lock") and args.ngram_lock_max_gb is None:
+            iargs.ngram_lock = True
+            iargs.ngram_ram = True
+            native_lock = True
+        else:
+            try:
+                from exllamav3.rocm_py import ngram_lock as lock_mod
+            except ImportError:
+                if args.ngram_lock_max_gb is not None:
+                    raise RuntimeError(
+                        "--ngram_lock_max_gb requires legacy rocm_py.ngram_lock; "
+                        "native --ngram_lock locks the full table"
+                    )
+                raise RuntimeError("--ngram_lock requires native model_init --ngram_lock or legacy rocm_py.ngram_lock")
+            iargs.ngram_ram = True
+            if args.ngram_lock_max_gb is None:
+                lock_mod.preflight(args.model_dir, args.cache_size)
 
     info = env_info(args.repo)
     info["amd_smi_before"] = sh("amd-smi metric -c -p -t -l --json")
@@ -319,6 +333,8 @@ def main():
         mx = None if args.ngram_lock_max_gb is None else int(args.ngram_lock_max_gb * 2**30)
         info["ngram_lock"] = lock_mod.lock_model(model, max_bytes=mx)
         print(f" -- {lock_mod.describe(info['ngram_lock'])}", flush=True)
+    elif native_lock:
+        info["ngram_lock"] = "native"
     gen = Generator(model=model, cache=cache, tokenizer=tokenizer, draft_model=draft_model,
                     draft_cache=draft_cache, num_draft_tokens=iargs.num_draft_tokens,
                     **({"max_chunk_size": args.gen_chunk} if args.gen_chunk else {}))
