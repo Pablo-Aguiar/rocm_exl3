@@ -22,6 +22,12 @@ verify filter activation before page allocation, isolation of worker selection
 failures, draining of pending work and propagation of fatal errors with
 `tests/test_filter_activation.py`.
 
+L-049 extends L-047 in `generator/job.py`. Before removing the change, verify
+nonterminal requeue deferral under banned strings, full-hold fallback rewind
+without partial-prefix leaks, deferred publication of unchecked pages (including
+through `settle_checkpoint` and `stop_token` chaining) and bounded hold reserves
+with `tests/test_requeue_strings.py` and `tests/test_terminal_strings.py`.
+
 ## Legacy backend
 
 Kernel changes follow the sibling rule: new files go under `exllamav3/exllamav3_ext/rocm/`, and upstream `.cu`/`.cpp` files are never edited. This log covers edits to **upstream-owned Python** under `exllamav3/`, excluding `rocm_py/` and `exllamav3_ext/`. The maintainer allows these edits for ROCm, provided each one is recorded here so it can be re-applied after a rebase:

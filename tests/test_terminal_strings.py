@@ -722,15 +722,35 @@ def test_split_char_hold_defers_the_page_it_completes(hit):
         assert page0.kv_position == PAGE_SIZE and is_content_hash(page0.phash)
 
 
-def test_split_char_hold_carries_over_a_requeue():
+def test_split_char_hold_carries_over_a_requeue_without_banned_strings():
     # Nothing rewinds past a requeue: the pieces are kept held for the next segment instead of emitted broken
     gen, _, ids = _gen_pieces([b"\xc3", b"\xa9"])
-    job = gen.start_job(max_new_tokens = 4, banned_strings = ["é"])
+    job = gen.start_job(max_new_tokens = 4, stop_conditions = ["STOP"])
     job.max_rq_tokens = job.rq_margin = 1
     (r,) = _feed(gen, job, ids[0])
     assert r["requeue"] and "text" not in r and "token_ids" not in r
     assert job.checkpoint is None
     assert job.held_tokens.torch().tolist() == [[ids[0]]]
+
+
+@pytest.mark.parametrize("hit", [True, False])
+def test_split_char_hold_defers_a_requeue_under_banned_strings(hit):
+    # Under banned strings the pieces can't go into the next segment's prompt, where nothing could rewind them
+    # (AUD-23): the requeue waits until the character is resolved. tests/test_requeue_strings.py drives real requeues
+    gen, tok, ids = _gen_pieces([b"\xc3", b"\xa9"], ok = b"ok")
+    job = gen.start_job(max_new_tokens = 4, banned_strings = ["é" if hit else "x"])
+    job.max_rq_tokens = job.rq_margin = 1
+    (r,) = _feed(gen, job, ids[0])
+    assert "requeue" not in r and "text" not in r and job.checkpoint["offset"] == 1
+    (r,) = _feed(gen, job, ids[1])
+    if hit:
+        _check_rewound(job, r, "é", ids, explored = [ids[0]])
+        assert "requeue" not in r
+        (r,) = _feed(gen, job, tok["ok"])
+        assert r["requeue"] and r["text"] == "ok"
+    else:
+        assert r["requeue"] and r["text"] == "é"
+    assert job.checkpoint is None
 
 
 # Banned strings are not checked while a character is held, so the checkpoint the hold opened never moves past

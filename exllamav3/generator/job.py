@@ -819,6 +819,17 @@ class Job:
         return self.new_tokens > self.max_rq_tokens - self.rq_margin
 
 
+    def segment_has_room(self):
+        """
+        The next forward pass (the last accepted token plus a full draft window) fits this segment's pages. Before
+        the requeue point the allocation guarantees it; past it (a requeue deferred by a banned-string hold) only
+        the hold reserve and page rounding do
+        """
+        seq = self.sequences[0]
+        return seq.allocated_pages is not None and \
+            seq.kv_position + 1 + self.generator.max_draft_tokens <= len(seq.allocated_pages) * PAGE_SIZE
+
+
     def receive_sample(
         self,
         logits: torch.Tensor | None,
@@ -854,6 +865,20 @@ class Job:
         # Accept token
         self.new_tokens += 1
         requeue_now = self.requeue_due()
+        rq_deferred = False   # requeue_now was held back for banned-string checking (set below)
+        rewound = False       # this token rewound the banned-string checkpoint (non-terminal)
+
+        # Banned-string matching is suspended for forced tokens (and while more remain queued), so a
+        # rewind can never truncate an injection
+        check_banned = (
+            self.banned_strings_utf32_offsets is not None
+            and self.new_tokens > 0
+            and not forced_sample
+            and self.forced_ids is None
+        )
+        # Pages this token completes while it may still be rewound by the banned-string check below: published
+        # (emit) once it is accepted, or handed to the checkpoint (set_checkpoint), which defers or truncates them
+        unchecked_pages = []
 
         for seq in self.sequences:
 
@@ -870,12 +895,18 @@ class Job:
                 # may still be rewound, so it can't be published under its content hash yet. Defer it until
                 # the hold resolves. The next page starts filling right away: link it to the completed
                 # page's current (unique) hash in the meantime, so it never reads as the root of a sequence
-                if self.checkpoint and self.checkpoint["offset"] > 0:
+                # The same goes for a page completed by a token that is still to be checked: publishing it
+                # first could adopt (or complete) another job's page under that hash, which the rewind would
+                # then truncate, or clear a cached page with that hash
+                if check_banned:
+                    unchecked_pages.append((seq, page_before))
+                elif self.checkpoint and self.checkpoint["offset"] > 0:
                     self.checkpoint["deferred_pages"].append((seq, page_before))
-                    if page_after < len(seq.allocated_pages):
-                        seq.allocated_pages[page_after].prev_hash = seq.allocated_pages[page_before].phash
                 else:
                     self.hash_completed_page(seq, page_before)
+                    continue
+                if page_after < len(seq.allocated_pages):
+                    seq.allocated_pages[page_after].prev_hash = seq.allocated_pages[page_before].phash
 
         # Stream output
 
@@ -895,6 +926,20 @@ class Job:
             # A finished job never requeues (Generator would prefer requeue over EOS if both signals coincide)
             if emit_eos:
                 requeue_now = False
+            # A requeue deferred by banned-string checking happens once no hold is open. Never together with a
+            # rewind: the generator's requeue path would roll the abandoned draft window back a second time, and
+            # the explored tokens of the checkpoint would be lost; the next token requeues instead
+            elif rq_deferred:
+                requeue_now = self.checkpoint is None and not rewound
+
+            # Nothing can be rewound past EOS or a requeue, so publish deferred pages before unchecked_pages
+            # (e.g. a stop_token completing page N+1 while an open hold still defers page N), keeping page hashes
+            # chained over final hashes. Otherwise deferred pages were already hashed or taken over by a checkpoint
+            if emit_eos or requeue_now:
+                self.hash_deferred_pages()
+            # The token is kept (a hold or a rewind would have taken its pages over): publish what it completed
+            while unchecked_pages:
+                self.hash_completed_page(*unchecked_pages.pop(0))
 
             r = {
                 "job": self,
@@ -959,8 +1004,6 @@ class Job:
                     r.update({ "suppressed_tokens": suppressed_tokens.torch() })
 
             if emit_eos or requeue_now:
-                # Nothing can be rewound past this point, so pages deferred by a held checkpoint are final
-                self.hash_deferred_pages()
                 self.time_last_token = time.time()
                 self.time_enqueued += self.time_first_prefill - self.time_enqueue
                 self.time_prefill += self.time_first_token - self.time_first_prefill
@@ -1101,8 +1144,12 @@ class Job:
                     self.checkpoint["explored_tokens"].append(next_token.item())
                     if self.recurrent_state is not None:
                         self.find_recurrent_stash(self.sequences[0].kv_position - 1)
+            # Pages this token completed are now held (or rewound) with it
+            self.checkpoint["deferred_pages"] += unchecked_pages
+            unchecked_pages.clear()
 
         def rewind_checkpoint(terminal: bool = False):
+            nonlocal rewound
             assert self.checkpoint is not None
             offset = self.checkpoint["offset"]
             self.new_tokens -= offset
@@ -1183,7 +1230,13 @@ class Job:
             # Every deferred page held rewound tokens and was truncated above
             self.checkpoint["deferred_pages"].clear()
             off_tokens = self.held_tokens.slice(len(self.checkpoint["held_tokens"]), None)
-            off_text = self.held_text[len(self.checkpoint["held_text"]):]
+            if self.held_text.startswith(self.checkpoint["held_text"]):
+                off_text = self.held_text[len(self.checkpoint["held_text"]):]
+            else:
+                off_text = self.generator.tokenizer.decode(
+                    off_tokens.torch(),
+                    decode_special_tokens = self.decode_special_tokens
+                )[0] if off_tokens else ""
             self.held_text = self.checkpoint["held_text"]
             self.held_tokens = self.checkpoint["held_tokens"].clone()
             self.held_probs = self.checkpoint["held_probs"].clone()
@@ -1200,6 +1253,9 @@ class Job:
                 self.mtp_last_hidden = None
                 self.mtp_last_aux = []
                 self.checkpoint_rewound = True
+                rewound = True
+                # A hold rewound before its character was settled (requeue fallback) starts afresh
+                self.checkpoint.pop("pending", None)
                 # The checkpoint stays in place (offset 0, explored tokens) in case the resampled token is
                 # rejected too. The caller emits the restored buffers right away, so what a second rewind
                 # must restore is the empty state after that emit, not the pre-match contents again
@@ -1244,15 +1300,41 @@ class Job:
                     if getattr(self, k):
                         c[k] = getattr(self, k).slice(None, j)
                 c["explored_tokens"] = [self.held_tokens.torch()[0, j].item()]
+                # Pages completed strictly before the advanced checkpoint can no longer be rewound; publish them
+                # now so a later rewind does not clear deferred_pages with random hashes (kv_position already
+                # includes the current token, whereas c["offset"] does not yet)
+                final = []
+                remaining_deferred = []
+                for seq_, page_idx in c["deferred_pages"]:
+                    target = seq_.kv_position - 1 - c["offset"]
+                    if (page_idx + 1) * PAGE_SIZE <= target:
+                        final.append((seq_, page_idx))
+                    else:
+                        remaining_deferred.append((seq_, page_idx))
+                c["deferred_pages"] = remaining_deferred
+                for seq_, page_idx in final:
+                    self.hash_completed_page(seq_, page_idx)
 
-        # Banned-string matching is suspended for forced tokens (and while more remain queued), so a
-        # rewind can never truncate an injection
-        check_banned = (
-            self.banned_strings_utf32_offsets is not None
-            and self.new_tokens > 0
-            and not forced_sample
-            and self.forced_ids is None
-        )
+        # A requeue makes everything sampled so far the next segment's prompt, which nothing rewinds into, so a
+        # banned string completed across it would go out whole (AUD-23). Under banned-string checking the
+        # requeue is decided after the checks instead: it goes ahead on a clean token, and an open hold (a
+        # partial match, or a split character) keeps the job in its segment until the hold resolves, using the
+        # reserve past the requeue point (prepare_for_queue). Without room for the next pass, the hold is
+        # suppressed like a match, and the resample at its start excludes the token that opened it, so a
+        # position never repeats with the same token. Without banned strings nothing changes
+        if requeue_now and check_banned and terminal_reason is None:
+            requeue_now = False
+            rq_deferred = True
+
+        def hold(decoded_text: str | None = None):
+            # Keep the hold open if the segment has room for the next pass, else suppress the hold so no
+            # partial match or split character crosses a requeue into the next segment's prompt
+            if rq_deferred and not self.segment_has_room():
+                if decoded_text is not None:
+                    self.held_text = decoded_text
+                off_tokens, off_text = rewind_checkpoint()
+                return emit(results, emit_held = True, suppressed_text = off_text, suppressed_tokens = off_tokens)
+            return emit(results)
 
         # Hold text while it contains an incomplete character (unless this is already the terminal token)
         if "�" in self.held_text:
@@ -1268,12 +1350,14 @@ class Job:
                     # (and keeps counting every held token), and a rewind takes the whole character
                     if requeue_now:
                         # Nothing rewinds past a requeue: the pieces carry over to the next segment instead
+                        # (only without banned-string checking, see rq_deferred)
                         unset_checkpoint()
                     elif check_banned:
                         opens = self.checkpoint is None or self.checkpoint["offset"] == 0
                         set_checkpoint()
                         if opens:
                             self.checkpoint["pending"] = True
+                        return hold(test_decode)
                     return emit(results)
             # Tail is complete (or no more tokens are coming): adopt the full decode as the held text.
             # Any remaining replacement characters are interior or truncated at EOS and cannot be repaired
@@ -1313,7 +1397,7 @@ class Job:
                     )
             elif match == -2:
                 set_checkpoint()
-                return emit(results)
+                return hold()
             else:
                 unset_checkpoint()
 
@@ -1498,6 +1582,18 @@ class Job:
                 # 31-token draft window could not be enqueued at all)
                 y = min(y, self.generator.max_total_tokens - self.rq_headroom)
                 self.max_rq_tokens = max(1, y - x)
+                # A banned-string hold open at the requeue point defers the requeue until it resolves (a held
+                # partial match can't be rewound once it is in the next segment's prompt), so reserve room for
+                # one: a partial match is shorter than the longest banned string, at most four UTF-8 bytes per
+                # character and at least one byte per token. Only what the cache has left past the segment is
+                # reserved, so a job that fit without banned strings still fits; a longer hold is suppressed
+                # rather than published (receive_sample). Nor more than the job can still generate past the
+                # requeue point: the last pass it can need samples token max_new_tokens
+                if self.banned_strings_utf32_offsets is not None:
+                    reserve = 4 * max(len(s) for s in self.banned_strings)
+                    spare = self.generator.max_total_tokens - (x + self.max_rq_tokens + self.rq_headroom)
+                    remaining = self.max_new_tokens - (self.max_rq_tokens - self.rq_margin) - 1
+                    self.rq_headroom += max(0, min(reserve, spare, remaining))
         else:
             # Default budget: the whole response plus one speculative window past the limit
             self.max_rq_tokens = self.max_new_tokens + 1 + self.generator.max_draft_tokens

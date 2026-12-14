@@ -1140,8 +1140,8 @@ notes).
   72 checks used the Hy4 tokenizer with prescribed samples.
 - **Limits.** A ban coinciding with filter completion can leave truncated structured
   output even though the event keeps the original end reason. The native token list
-  retains sampled stop IDs as before. A ban spanning a nonterminal requeue needs separate
-  handling. This evidence covers text generation only.
+  retains sampled stop IDs as before. Nonterminal requeues under banned strings are
+  handled in L-049. This evidence covers text generation only.
 
 ### L-048 Isolate errors during filter activation and scheduling
 - **Problem.** A filter raising during attach, reset or background worker selection
@@ -1158,3 +1158,42 @@ notes).
   additional async cases for attach, reset and background worker selection.
 - **Limits.** Applications must retire the generator after a fatal error. Filter
   callbacks must return or raise so outstanding work can be joined.
+
+### L-049 Keep banned-string checks across a requeue and defer page publication
+- **Problem.** A token at the requeue boundary bypassed banned-string matching, and
+  carrying a partial match or split UTF-8 character into the next segment's prompt
+  made it impossible to rewind (AUD-23). Independently, completing a cache page on a
+  token still pending a banned-string check could publish and deduplicate onto a
+  neighboring job's shared page before a rewind truncated it (256 to 255) or cleared
+  an unreferenced cached page with the same hash; settling a pending split-character
+  hold (`settle_checkpoint`) could also expose that page or drop finalized deferred
+  pages on partial advance (`j < last`).
+- **Solution.** Under active banned strings, decide nonterminal requeues after text
+  checks: clean tokens requeue immediately, while an open partial match or split
+  UTF-8 character stays in the current segment using a bounded reserve
+  (`min(reserve, spare, remaining)`) and checking room for the next forward pass plus
+  a full draft window (`segment_has_room`). When room runs out, rewind the whole hold
+  (after adopting repaired UTF-8 text for `suppressed_text`) so no unprotected partial
+  prefix is emitted and resampling excludes the hold's opening token; a rewind and a
+  requeue never consume the same draft window. Hold pages completed by an unchecked
+  token in `unchecked_pages` (checked before `checkpoint["offset"] > 0`), publish
+  `deferred_pages` before `unchecked_pages` on EOS/requeue, and publish finalized
+  `deferred_pages` when `settle_checkpoint` advances past a completed page. Without
+  banned strings, page-aligned scheduling and allocation are unchanged.
+- **Tests.** `tests/test_requeue_strings.py` (153 cases) and
+  `tests/test_terminal_strings.py` (131 cases) cover page boundaries, split UTF-8,
+  adversarial fallback resamples, shared and cached pages, `stop_token` hash chaining,
+  partial `settle_checkpoint` advances, metadata (`return_probs`, `return_top_tokens`,
+  `return_logits`), multi-segment filter replay, MTP margin and bounded reserves (284
+  CPU checks passed; 19 regression checks failed against the pre-review draft). On the
+  desktop executor: 455 fork + 116 upstream CPU cases, 36 audit checks, 8/8 concurrent
+  shared-page checks, 630/630 boundary combinations (234 requeues, 0 errors; 38
+  differences on `e451f0af`), 80 API + 72 Hy4 tokenizer cases, Tier 1 server + WebUI
+  PASS, and 10/10 Qwen3.8-27B GPU scenarios with 0 kernel alerts. Cross-reviewed and
+  approved by Claude Opus 5.5 (`high`, `exl3-m3-rev23-claude2`).
+- **Limits.** A deferred hold can delay a requeue past the aligned recurrent/MTP
+  checkpoint boundary, missing exact stash reuse on the next segment. Calling
+  `set_banned_strings()` mid-segment on a job queued without banned strings carries no
+  hold reserve until the next requeue, so holds at the boundary are suppressed more
+  aggressively (without leaking). Unit tests drive `Job` directly rather than real
+  `Generator.iterate_gen` with GPU draft/MTP, which remains covered in M4.

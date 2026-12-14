@@ -5,6 +5,11 @@
 - A fatal allocation or forward error can leave partial state or outstanding filter
   work. Close the generator and create another instance before serving new requests.
   L-048 covers job-local filter errors. It does not provide recovery after a device fault.
+- Under banned strings across a requeue (L-049), calling `set_banned_strings()`
+  mid-segment on a job queued without banned strings carries no hold reserve until the
+  next requeue (holds at the boundary are suppressed rather than leaked), and a hold
+  that defers a requeue past an aligned boundary can miss exact recurrent/MTP stash
+  reuse on the next segment. Real-Generator GPU testing with draft/MTP remains for M4.
 - On ROCm the candidate leaves expandable segments disabled by default. Unlike
   the earlier L-022 implementation, `EXL3_EXPANDABLE_SEGMENTS=1` explicitly enables
   them. Leave this option unset on the validated profiles. The legacy allocator
