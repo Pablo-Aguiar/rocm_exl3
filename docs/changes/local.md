@@ -1232,3 +1232,36 @@ notes).
   recurrent slots to `cache.free_list` (a replacement `Generator` calls
   `cache.reset_states()` automatically; callers reusing a `Cache` directly without a
   new `Generator` must call `cache.reset_states()` first).
+
+### L-051 Port L-043 RowTable, TableEmbedding, and host-lock interrupt hardening
+- **Problem.** On the native v1.7.2 base, `TableEmbedding.decode()` crashed with a
+  zero-element reshape error on mixed multimodal batches containing an image-only row
+  (`U == 0`); `RowTable` lacked 2D shard shape/dtype validation, Ctrl+C (`SIGINT`)
+  protection around staging-set ownership, upload-event recording on decode/upload
+  failures, and multi-handle C++ gather draining on error or `SIGINT` in
+  `_retire_decode`, `_gather_rows`, `_gather_rows_async`, `prefetch_decode`, and
+  `lookup`; and `util.memory.lock_host_tensors()` / `RowTable.open(..., lock=True)`
+  lacked `SIGINT` rollback for partially locked ranges.
+- **Solution.** Restored `exllamav3/util/sigint.py` (`defer_sigint`); added `U == 0` /
+  `ids.numel() == 0` guards in `TableEmbedding` (`exllamav3/modules/embedding.py`);
+  added 2D shard and shape/dtype assertions, `_make_room`/`_take_pin` split preserving
+  v1.7.2's `_decode_pending`, `_wait_handles`/`_drain_handles` with pop-before-wait
+  semantics and `failed`-entry draining, `defer_sigint()` around staging-set,
+  `ngram_gather_start_cpu`, and host-lock ownership transitions, and failure-path CUDA
+  event recording/pin retirement in `exllamav3/modules/row_table.py`; added
+  `defer_sigint()` + `BaseException` rollback to `lock_host_tensors()` in
+  `exllamav3/util/memory.py`. Adapted `tests/test_qwen4_review_r2_.py` and
+  `tests/test_row_table_and_ngram_dim_.py` to native `memory.lock_host_tensors`,
+  `RowTable.open(lock=True)` and unmodified upstream C++.
+- **Tests.** GPU desktop run (`rocm-exl3-m3c-l043`): `tests/test_qwen4_review_r2_.py`
+  25/25, `tests/test_row_table_and_ngram_dim_.py` 12/12,
+  `tests/modules/embedding/test_row_table_tp_export.py` 12 passed (2 skipped on low
+  `RLIMIT_MEMLOCK`), `tests/modules/embedding/test_embedding_table.py` 64/64,
+  `tests/test_cache_slot_ownership.py` 11/11. Cross-reviewed and approved by Claude
+  Opus 5.5 (`high`, `exl3-m3-rev-l043`), whose P2-1 (`defer_sigint` around
+  `ngram_gather_start_cpu` + `handles.append`) and P3-1 (`failed` flag on concurrent
+  short-read + `SIGINT`) suggestions were applied and re-tested.
+- **Limits.** Upstream C++ (`exllamav3/exllamav3_ext/`) remains unmodified to keep the
+  native 190-TU build identical to `896a4f12`: `routing_std_logits` checks only dim 0
+  of `bias`/`per_expert_scale` (not 1D rank) and `ngram_dequant` does not assert
+  cross-device `out` mismatch (Python callers allocate `out` on `rows.device`).

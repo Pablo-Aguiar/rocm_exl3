@@ -677,32 +677,63 @@ def prepare_host_lock(nbytes: int, what: str):
 
 _libc = None
 
-def lock_host_tensors(tensors: list[torch.Tensor], what: str) -> list[tuple[int, int]]:
-    """mlock() the storage of contiguous CPU tensors in place (no copy): the pages stay resident, never swapped or
-    reclaimed, until unlock_host_ranges() or process exit. Returns the locked (address, size) ranges; on failure
-    unlocks what it locked and raises"""
+
+def _get_libc():
     global _libc
-    import ctypes, ctypes.util, os
     if _libc is None:
+        import ctypes, ctypes.util
         _libc = ctypes.CDLL(ctypes.util.find_library("c") or "libc.so.6", use_errno = True)
         _libc.mlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
         _libc.munlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-    done = []
-    for t in tensors:
-        assert t.device.type == "cpu" and t.is_contiguous()
-        size = t.numel() * t.element_size()
-        if _libc.mlock(ctypes.c_void_p(t.data_ptr()), ctypes.c_size_t(size)) != 0:
-            e = ctypes.get_errno()
-            unlock_host_ranges(done)
-            raise RuntimeError(f"{what}: mlock of {size >> 20} MiB failed: {os.strerror(e)}. " + _how_to_raise_memlock())
-        done.append((t.data_ptr(), size))
-    return done
+    return _libc
+
+
+def lock_host_tensors(
+    tensors: list[torch.Tensor],
+    what: str,
+    done: list[tuple[int, int]] | None = None,
+) -> list[tuple[int, int]]:
+    """mlock() the storage of contiguous CPU tensors in place (no copy): the pages stay resident, never swapped or
+    reclaimed, until unlock_host_ranges() or process exit. Returns the locked (address, size) ranges; on any failure
+    (including KeyboardInterrupt) unlocks what this call locked and re-raises"""
+    import ctypes, os
+    from .sigint import defer_sigint
+    libc = _get_libc()
+    if done is None:
+        done = []
+    start = len(done)
+    try:
+        for t in tensors:
+            assert t.device.type == "cpu" and t.is_contiguous()
+            size = t.numel() * t.element_size()
+            if size <= 0:
+                continue
+            addr = t.data_ptr()
+            # Defer Ctrl+C across the mlock + record pair so a signal right after mlock
+            # succeeds still reaches the rollback below instead of leaking a locked range
+            with defer_sigint():
+                if libc.mlock(ctypes.c_void_p(addr), ctypes.c_size_t(size)) != 0:
+                    e = ctypes.get_errno()
+                    raise RuntimeError(
+                        f"{what}: mlock of {size >> 20} MiB failed: {os.strerror(e)}. " + _how_to_raise_memlock()
+                    )
+                done.append((addr, size))
+    except BaseException:
+        with defer_sigint():
+            if len(done) > start:
+                unlock_host_ranges(done[start:])
+                del done[start:]
+        raise
+    return done[start:]
 
 
 def unlock_host_ranges(ranges: list[tuple[int, int]]):
+    if not ranges:
+        return
     import ctypes
+    libc = _get_libc()
     for addr, size in ranges:
-        _libc.munlock(ctypes.c_void_p(addr), ctypes.c_size_t(size))
+        libc.munlock(ctypes.c_void_p(addr), ctypes.c_size_t(size))
 
 
 def windows_memory_status() -> tuple[int, int]:

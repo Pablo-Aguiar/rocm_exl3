@@ -19,9 +19,12 @@
   them. Leave this option unset on the validated profiles. The legacy allocator
   test still expects that switch to be ignored.
 - The old cache-history and GDN rewind tests import helpers absent in the native
-  engine. The Qwen4 interrupt tests depend on the old `defer_sigint` helper.
-  Coverage of those contracts, fp16 versus fp32 recurrent state quality, and
-  the effect of the draft history size on memory remain open.
+  engine. `TableEmbedding` `U==0`, `RowTable` rank/SIGINT/failure-path ownership and
+  host `mlock` rollback are restored in L-051; unmodified upstream C++ still checks
+  only dim 0 of `routing_std_logits` bias/scale (not 1D rank) and omits a cross-device
+  check in `ngram_dequant` (Python callers allocate `out` on `rows.device`).
+  Reconciling the legacy L-022/L-044 tests and measuring fp16 versus fp32 recurrent
+  state quality and draft-history VRAM impact remain open.
 - Performance comparisons for the prefill tiles (C-024), DFlash draft rows
   (C-029) and CPU MoE dispatch (L-027) are pending. The platform notes below
   describe the previous backend unless verified on the native candidate.

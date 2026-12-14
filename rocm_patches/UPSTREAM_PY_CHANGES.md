@@ -35,6 +35,13 @@ the change, verify generation-checked idempotent `Cache.release_state()`,
 `iterate`, `has_idle_work`, `flush_cache_to_disk` and `close`, and constructor
 validation before ownership takeover with `tests/test_cache_slot_ownership.py`.
 
+L-051 adds `util/sigint.py` and hardens `modules/embedding.py`,
+`modules/row_table.py` and `util/memory.py` (L-043 port). Before removing the
+change, verify `TableEmbedding` `U == 0` multimodal batches, 2D shard checks,
+staging-set / `_decode_pending` / C++ gather-handle ownership under errors and
+`SIGINT`, failure-path upload event recording, and `lock_host_tensors` rollback
+with `tests/test_qwen4_review_r2_.py` and `tests/test_row_table_and_ngram_dim_.py`.
+
 ## Legacy backend
 
 Kernel changes follow the sibling rule: new files go under `exllamav3/exllamav3_ext/rocm/`, and upstream `.cu`/`.cpp` files are never edited. This log covers edits to **upstream-owned Python** under `exllamav3/`, excluding `rocm_py/` and `exllamav3_ext/`. The maintainer allows these edits for ROCm, provided each one is recorded here so it can be re-applied after a rebase:
