@@ -31,8 +31,10 @@ class ReasoningSplitter:
     may turn out to be the padding around one, so the result does not depend on chunking.
     """
 
-    def __init__(self, opened: bool):
-        # "start": before any output, a leading <think> may still open the block
+    def __init__(self, opened: bool, open_tag: str = OPEN_TAG, close_tag: str = CLOSE_TAG):
+        # "start": before any output, a leading <think> may still open the block. Other tags for
+        # models that spell the block differently (Hy4: <think:opensource>, see hy4.py)
+        self.open_tag, self.close_tag = open_tag, close_tag
         self.state = "reasoning" if opened else "start"
         self.buf = ""
         self.lead = True        # strip leading whitespace of the current section
@@ -43,10 +45,10 @@ class ReasoningSplitter:
         while True:
             if self.state == "start":
                 s = self.buf.lstrip()
-                if not s or (OPEN_TAG.startswith(s) and s != OPEN_TAG):
+                if not s or (self.open_tag.startswith(s) and s != self.open_tag):
                     break
-                if s.startswith(OPEN_TAG):
-                    self.buf = s[len(OPEN_TAG):]
+                if s.startswith(self.open_tag):
+                    self.buf = s[len(self.open_tag):]
                     self.state = "reasoning"
                 else:
                     self.buf = s
@@ -61,14 +63,14 @@ class ReasoningSplitter:
                 self.lead = False
 
             if self.state == "reasoning":
-                i = self.buf.find(CLOSE_TAG)
+                i = self.buf.find(self.close_tag)
                 if i >= 0:
                     reasoning += self.buf[:i].rstrip()
-                    self.buf = self.buf[i + len(CLOSE_TAG):]
+                    self.buf = self.buf[i + len(self.close_tag):]
                     self.state = "content"
                     self.lead = True
                     continue
-                hold = _partial_suffix(self.buf, CLOSE_TAG)
+                hold = _partial_suffix(self.buf, self.close_tag)
                 body = self.buf[:len(self.buf) - hold]
                 hold += len(body) - len(body.rstrip())
                 reasoning += self.buf[:len(self.buf) - hold]
@@ -93,15 +95,15 @@ class ReasoningSplitter:
         return self.state == "reasoning"
 
 
-def split_reasoning(text: str) -> tuple[str | None, str]:
+def split_reasoning(text: str, open_tag: str = OPEN_TAG, close_tag: str = CLOSE_TAG) -> tuple[str | None, str]:
     """
     Split a stored assistant message into (reasoning, content). Used on chat history sent by
     clients that keep the raw output, so the template sees the reasoning in its own field
     instead of a stray </think> in the answer. Returns (None, text) when there is no block.
     """
-    if CLOSE_TAG not in text:
+    if close_tag not in text:
         return None, text
-    s = ReasoningSplitter(opened = not text.lstrip().startswith(OPEN_TAG))
+    s = ReasoningSplitter(not text.lstrip().startswith(open_tag), open_tag, close_tag)
     r, c = s.feed(text)
     r2, c2 = s.flush()
     return r + r2, c + c2

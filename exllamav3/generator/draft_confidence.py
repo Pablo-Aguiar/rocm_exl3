@@ -1,5 +1,6 @@
 from __future__ import annotations
 import math
+import torch
 
 
 class DraftConfidenceCalibrator:
@@ -66,6 +67,14 @@ class DraftConfidenceCalibrator:
             b[1] *= self.decay
         self.total *= self.decay
         self.cached_threshold = None
+
+    def block_window(self, scores: torch.Tensor) -> int:
+        """Keep the longest usable prefix across the batch, including during burn-in."""
+        below = ~torch.isfinite(scores) | (scores < self.threshold())
+        first = below.int().argmax(dim = 1)
+        cuts = torch.where(below.any(dim = 1), first, scores.shape[1])
+        return int(cuts.max().item())
+
 
     def threshold(self) -> float:
         """

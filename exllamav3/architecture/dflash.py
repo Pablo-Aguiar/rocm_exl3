@@ -6,9 +6,10 @@ from ..cache import Cache
 from ..model.config import Config, no_default
 from ..model.model import Model
 from ..util.rope import RopeStyle
-from ..modules import RMSNorm, TransformerBlock, Attention, GatedMLP
+from ..modules import RMSNorm, TransformerBlock, Attention, SlidingAttention, SWAState, GatedMLP
 from ..modules.arch_specific.dflash import DFlashInputLayer
 from ..modules.attn import prepare_for_attn
+from ..cache.recurrent_util import prepare_for_recurrence
 from ..util.device_copy import to_device
 import weakref
 
@@ -128,6 +129,10 @@ def dflash_update_kv_from_target(
     with plain GQA attention layers: model.input_layer, model.attn_modules and
     model.config.target_layer_ids are what it reads.
 
+    Variants: a drafter whose layers each encode the taps their own way has model.layer_context(idx, taps),
+    from the stacked taps (bsz, seq, num_taps, hidden) to that layer's context; an attention layer may keep
+    projections and a key norm of its own for the context (k_proj_ctx, v_proj_ctx, k_norm_ctx).
+
     params:
         "block_table": torch.Tensor
         "cache_seqlens": torch.Tensor
@@ -135,8 +140,8 @@ def dflash_update_kv_from_target(
 
     # Target states arrive in layer execution order. Reorder them only when the checkpoint's
     # projection expects a different target_layer_ids order.
-    target_layer_ids = model.config.target_layer_ids
-    if target_layer_ids != sorted(target_layer_ids):
+    target_layer_ids = getattr(model.config, "target_layer_ids", None)
+    if target_layer_ids and target_layer_ids != sorted(target_layer_ids):
         source_idx = {layer_id: idx for idx, layer_id in enumerate(sorted(target_layer_ids))}
         target_hidden = [target_hidden[source_idx[layer_id]] for layer_id in target_layer_ids]
 
@@ -150,23 +155,39 @@ def dflash_update_kv_from_target(
     for i in range(len(target_hidden)):
         target_hidden[i] = to_device(target_hidden[i], device)
 
-    # Projection concatenated states to hidden size, once
-    target_hidden = torch.cat(target_hidden, dim = -1)
-    target_hidden = model.input_layer.proj.forward(target_hidden, {}, out_dtype = torch.half)
-    target_hidden = model.input_layer.norm.forward(target_hidden, {}, out_dtype = torch.half)
+    # Projection concatenated states to hidden size, once; or the stacked taps, for per-layer contexts
+    layer_context = getattr(model, "layer_context", None)
+    if layer_context is None:
+        target_hidden = torch.cat(target_hidden, dim = -1)
+        target_hidden = model.input_layer.proj.forward(target_hidden, {}, out_dtype = torch.half)
+        target_hidden = model.input_layer.norm.forward(target_hidden, {}, out_dtype = torch.half)
+    else:
+        target_hidden = torch.stack(target_hidden, dim = 2)
 
-    bsz, target_seqlen, dim = target_hidden.shape
+    bsz, target_seqlen = target_hidden.shape[:2]
     params["target_hidden_cc"] = target_hidden
 
+    # Sliding-window layers kept as recurrent states (SlidingAttention, swa_full off) take their
+    # rows into the window rings at the batch rows' positions; the rest go to the paged cache
+    rsg = params.get("recurrent_states")
+    ring_plan = None
+    if rsg is not None:
+        swa_layer = next((l for l in model.attn_modules if isinstance(l, SlidingAttention)), None)
+        if swa_layer is not None:
+            ring_plan = swa_layer.plan_state_rows(rsg, params["cache_seqlens"].tolist(), lengths, target_seqlen)
+
     # Update KV layers
-    for layer in model.attn_modules:
+    for idx, layer in enumerate(model.attn_modules):
         block_table = get_for_device(params, "block_table", layer.device)
         cache_seqlens = get_for_device(params, "cache_seqlens", layer.device)
         target_hidden = get_for_device(params, "target_hidden_cc", layer.device)
+        if layer_context is not None:
+            target_hidden = to_device(layer_context(idx, target_hidden), layer.device)
 
         # k/v project
-        k = layer.k_proj.forward(target_hidden, params)
-        v = layer.v_proj.forward(target_hidden, params)
+        k_norm_ctx = getattr(layer, "k_norm_ctx", None)
+        k = (getattr(layer, "k_proj_ctx", None) or layer.k_proj).forward(target_hidden, params)
+        v = (getattr(layer, "v_proj_ctx", None) or layer.v_proj).forward(target_hidden, params)
         k = k.view(bsz, target_seqlen, layer.num_kv_heads, layer.head_dim)
         v = v.view(bsz, target_seqlen, layer.num_kv_heads, layer.head_dim)
 
@@ -177,16 +198,24 @@ def dflash_update_kv_from_target(
             cache_seqlens,
             None,
             True,
-            layer.k_norm_tensor,
+            layer.k_norm_tensor if k_norm_ctx is None else k_norm_ctx.weight.data,
             None,
             layer.norm_eps,
             layer.norm_constant_bias,
             None,
         )
 
+        if isinstance(layer, SlidingAttention):
+            assert ring_plan is not None, "DFlash draft with sliding-window states needs the draft's recurrent states"
+            layer.write_state_rows(rsg, ring_plan, k, v)
+            continue
+
         # Write k, v rows to the paged cache; quantized caches quantize them in place rather
         # than dequantizing/requantizing full layers
         cache.update_layer_direct(layer.layer_idx, cache_seqlens, block_table, k, v, target_seqlen, 0)
+
+    if ring_plan is not None:
+        SlidingAttention.commit_state_rows(rsg, ring_plan)
 
 
 class DFlashModel(Model):
@@ -199,9 +228,11 @@ class DFlashModel(Model):
     def __init__(
         self,
         config: DFlashConfig,
+        swa_full: bool = False,
         **kwargs
     ):
         super().__init__(config, **kwargs)
+        self.swa_full = swa_full
 
         self.input_layer = DFlashInputLayer(
             config = config,
@@ -223,7 +254,11 @@ class DFlashModel(Model):
         for idx in range(config.num_hidden_layers):
             window_left, window_right = config.block_window(idx)
 
-            attn = Attention(
+            # Sliding-window layers keep a window ring per sequence (a recurrent state, stashed with
+            # the target's checkpoints) instead of a context-sized paged cache; -swa_full keeps the
+            # paged cache
+            swa = config.layer_types[idx] == "sliding_attention" and not swa_full
+            attn = (SlidingAttention if swa else Attention)(
                 config = config,
                 key = f"layers.{idx}.self_attn",
                 layer_idx = idx,
@@ -306,6 +341,13 @@ class DFlashModel(Model):
             "default_draft_size": config.block_size - 1,
             "autosplit_load_fwd": False,
         })
+        self.recurrent_state_cls = None
+        if any(isinstance(m, SlidingAttention) for m in self.attn_modules):
+            self.caps.update({
+                "recurrent_states": True,
+                "default_recurrent_checkpoint_interval": 2048,
+            })
+            self.recurrent_state_cls = SWAState
 
         self.attached_model = None
 
@@ -334,11 +376,7 @@ class DFlashModel(Model):
         state: torch.Tensor,
         params: dict
     ) -> torch.Tensor:
-        # The target's head, TP-aware; exports draft confidence when the generator asks. Rows past
-        # params["draft_rows"] are never consumed, and each row's argmax is independent of them
-        rows = params.get("draft_rows")
-        if rows is not None and rows < state.shape[-2]:
-            state = state[..., :rows, :].contiguous()
+        # The target's head, TP-aware; exports draft confidence when the generator asks
         return self.attached_model().lm_head_argmax(state, params)
 
 
@@ -356,6 +394,8 @@ class DFlashModel(Model):
         # flag is only needed when every layer is causal; windowed layers carry their own bounds
         params["causal"] = self.config.is_causal is True
         input_ids = prepare_for_attn(input_ids, params)
+        if self.recurrent_state_cls is not None:
+            prepare_for_recurrence(input_ids, params, self)
         return input_ids
 
 

@@ -1,5 +1,15 @@
 #pragma once
 
+#include "../ptx_portable.cuh"
+
+// Turns a 16-bit codebook index product into fp16 bit patterns: (x & 0x8fff8fff) ^ 0x3b603b60. The CUDA
+// build issues it as one lop3; ROCm has no inline PTX and uses the C form (ptx_portable.cuh)
+#if defined(USE_ROCM)
+    #define EXL3_CB_LOP3(x) (x) = exl3_lop3_6a((x), 0x8fff8fffu, 0x3b603b60u)
+#else
+    #define EXL3_CB_LOP3(x) asm ("lop3.b32 %0, %0, 0x8fff8fff, 0x3b603b60, 0x6a;" : "+r"(x))
+#endif
+
 // This used to force integer MAD on sm_86 via inline asm, which outperformed the IMUL emitted by older
 // nvcc versions on the RTX 3090. As of CUDA 13.2 the workaround has inverted: the plain multiply is ~4%
 // faster end-to-end at m=1. Kept as a hook in case it regresses again.
@@ -28,24 +38,27 @@ uint32_t mul_const_u32(uint32_t x)
 __device__ inline half2 decode_mul1_product_2(uint32_t x0, uint32_t x1)
 {
     const uint32_t acc = 0x6400u;  // 0x6400 -> 1024.0 ..  0x67FF -> 2047.0
-    // uint32_t sum0;
-    // uint32_t sum1;
-    // asm ("vabsdiff4.u32.u32.u32.add %0, %1, %2, %3;" : "=r"(sum0) : "r"(x0), "r"(0), "r"(acc) : );
-    // asm ("vabsdiff4.u32.u32.u32.add %0, %1, %2, %3;" : "=r"(sum1) : "r"(x1), "r"(0), "r"(acc) : );
     uint32_t sum0 = __dp4a(x0, 0x01010101u, acc);
     uint32_t sum1 = __dp4a(x1, 0x01010101u, acc);
+#if !defined(USE_ROCM)
+    half2_uint32 h01(__byte_perm(sum0, sum1, 0x5410u));
+    half2_uint32 k_inv_h2(0x1eee1eeeu);
+    half2_uint32 k_bias_h2(0xc931c931u);
+    return __hfma2(h01.as_half2, k_inv_h2.as_half2, k_bias_h2.as_half2);
+#else
     half2 k_inv_h2 = __half2half2(__ushort_as_half(0x1eee));  //  0.00677 = 1/147.7
     half2 k_bias_h2 = __half2half2(__ushort_as_half(0xc931));  // -10.39 = (-1024.0 - 510.0) * k_inv_h
     half_uint16 h0((uint16_t) sum0);
     half_uint16 h1((uint16_t) sum1);
     return __hfma2(__halves2half2(h0.as_half, h1.as_half), k_inv_h2, k_bias_h2);
+#endif
 }
 
 // Ditto mcg (cb 1)
 __device__ inline half2 decode_mcg_product_2(uint32_t x0, uint32_t x1)
 {
-    asm ("lop3.b32 %0, %0, 0x8fff8fff, 0x3b603b60, 0x6a;" : "+r"(x0));
-    asm ("lop3.b32 %0, %0, 0x8fff8fff, 0x3b603b60, 0x6a;" : "+r"(x1));
+    EXL3_CB_LOP3(x0);
+    EXL3_CB_LOP3(x1);
     half2_uint32 xu0(x0);
     half2_uint32 xu1(x1);
     half2 d0 = __lows2half2(xu0.as_half2, xu1.as_half2);
@@ -60,7 +73,7 @@ __device__ inline half decode_3inst(uint32_t x)
     {
         x *= 89226354u;
         x += 64248484u;
-        asm ("lop3.b32 %0, %0, 0x8fff8fff, 0x3b603b60, 0x6a;" : "+r"(x));
+        EXL3_CB_LOP3(x);
         half2_uint32 xu(x);
         return __hadd(__low2half(xu.as_half2), __high2half(xu.as_half2));
     }
@@ -69,7 +82,7 @@ __device__ inline half decode_3inst(uint32_t x)
         x *= 0xCBAC1FEDu;
         // x = mul_const_u32<0xCBAC1FEDu>(x);
 
-        asm ("lop3.b32 %0, %0, 0x8fff8fff, 0x3b603b60, 0x6a;" : "+r"(x));
+        EXL3_CB_LOP3(x);
         half2_uint32 xu(x);
         return __hadd(__low2half(xu.as_half2), __high2half(xu.as_half2));
     }
@@ -98,8 +111,8 @@ __device__ inline half2 decode_3inst_2(uint32_t x0, uint32_t x1)
         x1 *= 89226354u;
         x0 += 64248484u;
         x1 += 64248484u;
-        asm ("lop3.b32 %0, %0, 0x8fff8fff, 0x3b603b60, 0x6a;" : "+r"(x0));
-        asm ("lop3.b32 %0, %0, 0x8fff8fff, 0x3b603b60, 0x6a;" : "+r"(x1));
+        EXL3_CB_LOP3(x0);
+        EXL3_CB_LOP3(x1);
         half2_uint32 xu0(x0);
         half2_uint32 xu1(x1);
         half2 d0 = __lows2half2(xu0.as_half2, xu1.as_half2);
@@ -120,6 +133,18 @@ __device__ inline half2 decode_3inst_2(uint32_t x0, uint32_t x1)
         x1 *= 0x83DCD12Du;
         return decode_mul1_product_2(x0, x1);
     }
+#if !defined(USE_ROCM)
+    if constexpr (cb == 102)
+    {
+        // Raw mul1 (1024 + byte_sum as exact fp16): caller applies k_inv / k_bias in fp32 epilogue
+        x0 *= 0x83DCD12Du;
+        x1 *= 0x83DCD12Du;
+        uint32_t sum0 = __dp4a(x0, 0x01010101u, 0x6400u);
+        uint32_t sum1 = __dp4a(x1, 0x01010101u, 0x6400u);
+        half2_uint32 h01(__byte_perm(sum0, sum1, 0x5410u));
+        return h01.as_half2;
+    }
+#endif
 }
 
 template <int cb>

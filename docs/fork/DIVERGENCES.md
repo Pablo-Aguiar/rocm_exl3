@@ -1,6 +1,38 @@
 # Divergences from upstream
 
-This page compares `develop` (`906a7929`) with two upstreams:
+## Current surface: native v1.7.2 (`896a4f12`, 2026-12-14)
+
+Since adopting turboderp's native ROCm backend ([ADR-008](DECISIONS.md)), the fork modifies
+**zero upstream C++/HIP/CUDA files** and **9 upstream Python files** under `exllamav3/`:
+
+```sh
+git diff --stat 896a4f12 -- exllamav3/exllamav3_ext/          # empty
+git diff --stat 896a4f12 -- exllamav3/                        # 9 Python files
+```
+
+| File | Purpose | Record |
+|---|---|---|
+| `exllamav3/generator/draft_confidence.py` | Ignore non-finite draft scores instead of raising | L-004, L-045 |
+| `exllamav3/generator/generator.py` | Per-job sampling/filter error isolation, cache slot ownership, constructor validation, `@torch.inference_mode()` on close flush | L-045, L-046, L-048, L-050 |
+| `exllamav3/generator/job.py` | Terminal & requeue stop/banned-string enforcement and deferred page publication | L-047, L-049 |
+| `exllamav3/generator/async_generator.py` | Guard `cancel()` after `close()` while waking parked consumers | L-050 |
+| `exllamav3/cache/cache.py` | Generation-stamped idempotent `release_state()` | L-050 |
+| `exllamav3/modules/embedding.py` | Handle empty multimodal `TableEmbedding.decode()` (`U == 0`) | L-051 |
+| `exllamav3/modules/row_table.py` | 2D shard validation and `SIGINT`/error-safe staging and gather-handle draining | L-051 |
+| `exllamav3/util/memory.py` | `SIGINT`-safe `lock_host_tensors()` rollback | L-051 |
+| `exllamav3/util/sigint.py` *(added)* | `defer_sigint()` helper for resource ownership transitions | L-051 |
+
+Exact removal criteria for each file are tracked in
+[`rocm_patches/UPSTREAM_PY_CHANGES.md`](../../rocm_patches/UPSTREAM_PY_CHANGES.md). Fork-only
+additions live outside `exllamav3/`: `rocm_tools/exl3_server/`, `rocm_tools/exl3_webui/`,
+`bench/gate_min.sh`, flat fork tests `tests/test_*.py`, and `docs/`.
+
+---
+
+## Historical inventory: legacy v1.5.3 line (`906a7929`, archived)
+
+This section records the earlier comparison of `develop` (`906a7929`) against two upstreams before
+the native v1.7.2 transition:
 
 - the turboderp tag it derives from (**v1.5.3**);
 - turboderp's current `master` (**`a3bfbfd0`, v1.6.3**, fetched 2026-10-17).

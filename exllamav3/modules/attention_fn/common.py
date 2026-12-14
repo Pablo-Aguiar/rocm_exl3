@@ -29,6 +29,15 @@ class AttnArgs(NamedTuple):
                                     # block-table span; e.g. QSA's dense regime)
     window_right: int = 0           # keys ahead of the query a windowed row may see (block-diffusion drafts)
     sink_key0: bool = False         # sinks bias each segment's first key instead of adding a logit (MiMo-ViT)
+    staging_pages: int | None = None    # pages the quantized-cache prefill staging scratch is sized to
+                                        # (a per-layer constant: the pool, or QSA's bounded window)
+    rel_bias: torch.Tensor | None = None    # (bsz, q_len, q_heads, extent) bias on the logit of the key
+                                            # `distance` positions back, distance < extent (Inkling2). With it,
+                                            # sinks may be per query: (bsz, q_len, q_heads)
+
+    def per_query(self) -> bool:
+        """Logit terms that vary per query row; only the functions in dispatch._fns_per_query take them"""
+        return self.rel_bias is not None or (self.sinks is not None and self.sinks.dim() == 3)
 
     def sanity_check(self):
         # Cache must be paged

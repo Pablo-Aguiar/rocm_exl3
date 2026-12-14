@@ -42,6 +42,7 @@ class _PinSet:
         self.packed = None
         self.event = None
         self.held = False
+        self.identity_heads = False
 
     def grow(self, n: int, row_words: int, row_dtype: torch.dtype):
         if self.uids is None or self.uids.numel() < n or self.packed.shape[1] != row_words \
@@ -67,8 +68,11 @@ class RowTable:
         self.num_rows = 0
         self.row_words = None       # elements per stored row
         self.row_dtype = None
+        self._locked = []           # mlock()ed (address, size) ranges of the stores
         self._pins = []             # pinned staging sets (see _PinSet)
         self._pending = []          # queued prefetches, oldest first: {"ids", "pin", "future"}
+        self._decode_pending = None # single in-flight C++ async decode prefetch
+        self._decode_warm_streak = 0
         self._executor = None
         self.prefetch_stats = {"hit": 0, "miss": 0, "retired": 0}
         self.hinted = False         # the owner announces rows ahead of their lookup (advise())
@@ -102,8 +106,16 @@ class RowTable:
         self.row_words = shapes[0][1]
         self.row_dtype = stores[0].dtype
 
-    def open(self, stc, stream_from_disk: bool, allow_bf16: bool = False, what: str | None = None):
+    def open(self, stc, stream_from_disk: bool, allow_bf16: bool = False, what: str | None = None,
+             lock: bool = False):
+        """lock: hold the table in RAM and mlock() it there (stream_from_disk must be False); the locked-memory
+        limit is checked before anything loads"""
         keys = self.keys
+        if lock:
+            assert not stream_from_disk
+            from ..util.memory import prepare_host_lock, lock_host_tensors
+            nbytes = sum(stc.get_tensor_meta(k)[k]["n_bytes"] for k in keys)
+            prepare_host_lock(nbytes, f"Locking {self.key} in RAM")
         handles = [stc.get_tensor_handle(k, optional = True) for k in keys] if stream_from_disk else [None]
         if all(h is not None for h in handles):
             assert all(len(h.shape) == 2 for h in handles), \
@@ -155,17 +167,35 @@ class RowTable:
                 r0 += t.shape[0]
                 del t
             self._set_stores([slab])
+        if lock:
+            locked = []
+            try:
+                lock_host_tensors(self.stores, f"Locking {self.key} in RAM", done = locked)
+                self._locked = locked
+            except BaseException:
+                if locked:
+                    from ..util.memory import unlock_host_ranges
+                    with defer_sigint():
+                        self._locked = []
+                        unlock_host_ranges(locked)
+                raise
 
     def close(self):
         self.drain_prefetch()       # queued workers still read the table; first
+        if self._locked:
+            from ..util.memory import unlock_host_ranges
+            with defer_sigint():
+                ranges = self._locked
+                self._locked = []
+                unlock_host_ranges(ranges)
         self.stores = None
         self._pins = []
 
     def export(self, stc) -> dict:
         """
-        Tensor-parallel: the table itself never travels. Every rank streams rows from disk
-        through its own handles, so the export carries the shard locations. A table held in RAM
-        here is still streamed from disk by the workers.
+        Tensor-parallel: the table itself never travels, the export carries the shard locations.
+        The importing rank streams rows through its own handles, or reads the table into its own
+        RAM when from_export() is told to (see NGramEmbedding.tp_export).
         """
         handles = [stc.get_tensor_handle(k) for k in self.keys]
         return {
@@ -175,14 +205,54 @@ class RowTable:
         }
 
     @staticmethod
-    def from_export(exported: dict) -> RowTable:
+    def from_export(exported: dict, ram: bool = False, lock: bool = False) -> RowTable:
+        """ram: read the table into this process's RAM instead of streaming it; lock: also mlock() it"""
         table = RowTable(exported["key"], exported["keys"])
         table._set_stores([
             DiskTensorHandle(key = k, filename = fn, abs_offset = off, shape = shape,
                              dtype = getattr(torch, d.split(".")[1]))
             for k, fn, off, shape, d in exported["handles"]
         ])
+        if ram or lock:
+            table._load_ram(lock)
         return table
+
+    def _load_ram(self, lock: bool, chunk: int = 256 << 20):
+        """Replace the disk handles with CPU tensors holding the same rows (anonymous memory, not the page
+        cache), one sequential read per shard"""
+        handles = self.stores
+        nbytes = sum(h.num_rows * h.row_bytes for h in handles)
+        from ..util.memory import check_host_memory, prepare_host_lock, lock_host_tensors
+        if lock:
+            prepare_host_lock(nbytes, f"Locking {self.key} in RAM")
+        check_host_memory(nbytes, f"n-gram table {self.key} held in RAM")
+        tensors = []
+        for h in handles:
+            size = h.num_rows * h.row_bytes
+            buf = torch.empty((h.num_rows, h.row_bytes), dtype = torch.uint8)
+            mv = memoryview(buf.numpy()).cast("B")
+            with open(h.filename, "rb", buffering = 0) as f:
+                f.seek(h.abs_offset)
+                pos = 0
+                while pos < size:
+                    n = f.readinto(mv[pos : min(pos + chunk, size)])
+                    if not n:
+                        raise IOError(f"{self.key}: short read in {h.filename} at {h.abs_offset + pos}")
+                    pos += n
+            tensors.append(buf.view(h.dtype).view(h.num_rows, *h.row_shape))
+        self._set_stores(tensors)
+        if lock:
+            locked = []
+            try:
+                lock_host_tensors(self.stores, f"Locking {self.key} in RAM", done = locked)
+                self._locked = locked
+            except BaseException:
+                if locked:
+                    from ..util.memory import unlock_host_ranges
+                    with defer_sigint():
+                        self._locked = []
+                        unlock_host_ranges(locked)
+                raise
 
     def fetch(self, uids_cpu: torch.Tensor) -> torch.Tensor:
         """Gather rows of the backing store to CPU, in the order given. Reference form of the
@@ -219,7 +289,64 @@ class RowTable:
             os.posix_fadvise(h._ensure_open(), h.abs_offset + local * h.row_bytes, h.row_bytes,
                              os.POSIX_FADV_WILLNEED)
 
+    @staticmethod
+    def _wait_handles(handles: list[int], raise_first: bool = False, entry: dict | None = None):
+        """Wait for each C++ async gather handle in order, popping each before waiting so a
+        joined/freed GatherJob is never waited on twice. On SIGINT, any un-waited handles stay
+        in `handles` so the caller can keep ownership or drain them."""
+        first_err = None
+        while handles:
+            with defer_sigint():
+                h = handles.pop(0)
+                if h:
+                    try:
+                        ext.ngram_gather_wait_cpu(h)
+                    except Exception as e:
+                        if entry is not None:
+                            entry["failed"] = True
+                        if first_err is None:
+                            first_err = e
+        if raise_first and first_err is not None:
+            raise first_err
+
+    @staticmethod
+    def _drain_handles(handles: list[int]):
+        """Unconditionally join every remaining C++ gather handle before releasing or unwinding
+        past the staging buffer they write into."""
+        with defer_sigint():
+            while handles:
+                h = handles.pop(0)
+                if h:
+                    try:
+                        ext.ngram_gather_wait_cpu(h)
+                    except BaseException:
+                        pass
+
+    def _retire_decode(self):
+        entry = self._decode_pending
+        if entry is None:
+            return
+        # Keep _decode_pending pointing at entry while handles are waited on: if Ctrl+C stops
+        # a healthy loop mid-way, entry keeps the un-waited handles and its pin stays held.
+        # If any handle already failed before Ctrl+C, drain the remaining handles and invalidate
+        # the entry so no later lookup can match corrupted staging data.
+        try:
+            self._wait_handles(entry["handles"], raise_first = False, entry = entry)
+        except BaseException:
+            if entry.get("failed"):
+                with defer_sigint():
+                    self._drain_handles(entry["handles"])
+                    if self._decode_pending is entry:
+                        self._decode_pending = None
+                    entry["pin"].held = False
+            raise
+        with defer_sigint():
+            if self._decode_pending is entry:
+                self._decode_pending = None
+                entry["pin"].held = False
+
     def drain_prefetch(self):
+        self._retire_decode()
         for e in list(self._pending):
             self._retire(e)
         if self._executor is not None:
@@ -248,18 +375,25 @@ class RowTable:
         pending entry while it does."""
         if any(not p.held for p in self._pins) or len(self._pins) < MAX_PIN_SETS:
             return
-        # every set is held by a queued prefetch: retire one, preferably one whose staging
-        # already finished (a stale guess), else the oldest
-        done = [e for e in self._pending if e["future"].done()]
-        self._retire(done[0] if done else self._pending[0])
+        if self._decode_pending is not None:
+            self._retire_decode()
+        else:
+            # every set is held by a queued prefetch: retire one, preferably one whose staging
+            # already finished (a stale guess), else the oldest
+            done = [e for e in self._pending if e["future"].done()]
+            self._retire(done[0] if done else self._pending[0])
 
     def _take_pin(self, n: int) -> _PinSet:
         """A free staging set grown to n rows, marked held (call _make_room first; never waits)."""
         free = [p for p in self._pins if not p.held]
-        if not free:
-            free = [_PinSet()]
-            self._pins += free
-        pin = free[0]
+        ready = [p for p in free if p.event is None or p.event.query()]
+        if ready:
+            pin = ready[0]
+        elif len(self._pins) < MAX_PIN_SETS:
+            pin = _PinSet()
+            self._pins.append(pin)
+        else:
+            pin = free[0]
         pin.grow(n, self.row_words, self.row_dtype)
         pin.held = True
         return pin
@@ -289,9 +423,9 @@ class RowTable:
                 return e
         return None
 
-    def _gather_rows(self, uids: torch.Tensor, out: torch.Tensor):
-        """Gather rows into the pinned staging buffer, routing shard segments (contiguous in
-        the list, which must be sorted for a table of several shards) to their tensor/handle."""
+    def _gather_rows_async(self, uids: torch.Tensor, out: torch.Tensor) -> list[int]:
+        """Start gathering rows into the pinned staging buffer. Returns a list of non-zero C++
+        async gather handles (empty when all reads completed inline or came from RAM)."""
         stores = self.stores
         if len(stores) > 1:
             # One searchsorted for every shard boundary
@@ -299,29 +433,100 @@ class RowTable:
             cuts = torch.searchsorted(uids, bounds).tolist() + [uids.numel()]
         else:
             cuts = [uids.numel()]
+        handles = []
         i0 = 0
-        for s, store in enumerate(stores):
-            i1 = cuts[s]
-            if i1 > i0:
-                seg = uids[i0 : i1]
-                base = s * self.rows_per_shard
-                if self.on_disk:
-                    # (index_select checks the range of a table in RAM)
-                    lo, hi = torch.aminmax(seg)
-                    assert base <= lo.item() and hi.item() < base + store.num_rows, \
-                        f"Row index out of range for {self.key}"
-                    if self.hinted and i1 - i0 <= INLINE_MAX_ROWS:
-                        # Rows announced ahead are in the page cache by now: one read each on
-                        # this thread, which the gather's worker pool only slows down
-                        for i in range(i0, i1):
-                            ext.ngram_gather_cpu(store._ensure_open(), store.abs_offset,
-                                                 store.row_bytes, uids[i : i + 1], base, out[i : i + 1])
+        try:
+            for s, store in enumerate(stores):
+                i1 = cuts[s]
+                if i1 > i0:
+                    seg = uids[i0 : i1]
+                    base = s * self.rows_per_shard
+                    if self.on_disk:
+                        if self.hinted and i1 - i0 <= INLINE_MAX_ROWS:
+                            # Rows announced ahead are in the page cache by now: one read each on
+                            # this thread, which the gather's worker pool only slows down
+                            lo, hi = torch.aminmax(seg)
+                            assert base <= lo.item() and hi.item() < base + store.num_rows, \
+                                f"Row index out of range for {self.key}"
+                            for i in range(i0, i1):
+                                ext.ngram_gather_cpu(store._ensure_open(), store.abs_offset,
+                                                     store.row_bytes, uids[i : i + 1], base, out[i : i + 1])
+                        else:
+                            with defer_sigint():
+                                h = ext.ngram_gather_start_cpu(
+                                    store._ensure_open(), store.abs_offset, store.row_bytes,
+                                    seg if seg.is_contiguous() else seg.contiguous(),
+                                    base, store.num_rows, out[i0 : i1],
+                                )
+                                if h:
+                                    handles.append(h)
                     else:
-                        ext.ngram_gather_cpu(store._ensure_open(), store.abs_offset,
-                                             store.row_bytes, seg.contiguous(), base, out[i0 : i1])
+                        torch.index_select(store, 0, seg - base if base else seg, out = out[i0 : i1])
+                i0 = i1
+        except BaseException:
+            self._drain_handles(handles)
+            raise
+        return handles
+
+    def _gather_rows(self, uids: torch.Tensor, out: torch.Tensor):
+        """Gather rows into the pinned staging buffer, routing shard segments (contiguous in
+        the list, which must be sorted for a table of several shards) to their tensor/handle."""
+        handles = []
+        try:
+            with defer_sigint():
+                handles = self._gather_rows_async(uids, out)
+            if handles:
+                self._wait_handles(handles, raise_first = True)
+                if self.on_disk and uids.numel() <= 64:
+                    self._decode_warm_streak = 0
+            elif self.on_disk and uids.numel() <= 64:
+                self._decode_warm_streak += 1
+        finally:
+            if handles:
+                self._drain_handles(handles)
+
+    @torch.inference_mode()
+    def prefetch_decode(self, ids: torch.Tensor, n: int, resolve):
+        """Lightweight C++ async prefetch for single-token disk-streamed decode: resolves hashes
+        inline, tries RWF_NOWAIT for page-cache hits, and submits any cold misses directly to the
+        C++ GatherPool without a Python ThreadPoolExecutor hop."""
+        if not PREFETCH_ENABLED or self.stores is None or not self.on_disk:
+            return
+        if self._decode_warm_streak >= 4:
+            return
+        self._retire_decode()
+        ids_c = ids.clone() if (ids.device.type == "cpu" and ids.dtype == torch.int64 and ids.is_contiguous()) \
+            else ids.to("cpu", torch.int64).contiguous().clone()
+        self._make_room()
+        pin = None
+        handles = []
+        try:
+            with defer_sigint():
+                pin = self._take_pin(n)
+            if pin.event is not None:
+                pin.event.synchronize()
+            uids, in_order = resolve(ids_c, pin)
+            U = uids.numel()
+            with defer_sigint():
+                handles = self._gather_rows_async(uids, pin.packed[:U])
+                if handles:
+                    self._decode_warm_streak = 0
                 else:
-                    torch.index_select(store, 0, seg - base if base else seg, out = out[i0 : i1])
-            i0 = i1
+                    self._decode_warm_streak += 1
+                self._decode_pending = {
+                    "ids": ids_c,
+                    "pin": pin,
+                    "U": U,
+                    "in_order": in_order,
+                    "handles": handles,
+                }
+        except BaseException:
+            if self._decode_pending is None or self._decode_pending["pin"] is not pin:
+                with defer_sigint():
+                    self._drain_handles(handles)
+                    if pin is not None:
+                        pin.held = False
+            raise
 
     def prefetch(self, ids: torch.Tensor, n: int, resolve):
         """
@@ -378,17 +583,38 @@ class RowTable:
             decode loop), so the uploads need no event to guard the staging set
         Returns the (n, dim) decoded rows on the device.
         """
-        entry = self._match(ids)
-        if entry is not None:
-            self._forget(entry)
-            self.prefetch_stats["hit"] += 1
-            pin = entry["pin"]
-        else:
-            self.prefetch_stats["miss"] += 1
-            pin = self._acquire_pin(n)
+        dec_entry = None
+        entry = None
+        pin = None
         uploaded = False
         try:
-            U, in_order = entry["future"].result() if entry is not None else self._stage(ids, pin, resolve)
+            if self._decode_pending is not None:
+                dp = self._decode_pending
+                if not dp.get("failed") and dp["ids"].shape == ids.shape and torch.equal(dp["ids"], ids):
+                    with defer_sigint():
+                        self._decode_pending = None
+                        dec_entry = dp
+                        pin = dp["pin"]
+                else:
+                    self._retire_decode()
+            if dec_entry is None:
+                matched = self._match(ids)
+                if matched is not None:
+                    with defer_sigint():
+                        self._forget(matched)
+                        entry = matched
+                        self.prefetch_stats["hit"] += 1
+                        pin = entry["pin"]
+                else:
+                    self.prefetch_stats["miss"] += 1
+                    self._make_room()
+                    with defer_sigint():
+                        pin = self._take_pin(n)
+            if dec_entry is not None:
+                self._wait_handles(dec_entry["handles"], raise_first = True, entry = dec_entry)
+                U, in_order = dec_entry["U"], dec_entry["in_order"]
+            else:
+                U, in_order = entry["future"].result() if entry is not None else self._stage(ids, pin, resolve)
             uploaded = (device.type == "cuda")
             out = decode(pin.packed[:U].to(device, non_blocking = True), pin, U)
             if not in_order:
@@ -399,23 +625,31 @@ class RowTable:
                 if pin.event is None:
                     pin.event = torch.cuda.Event()
                 pin.event.record(torch.cuda.current_stream(out.device))
+            pin.held = False
+            return out
         except BaseException:
             # a failed gather, upload or decode must not keep its staging set; an interrupted wait
             # leaves the set with its prefetch, whose worker may still be writing it
-            unguarded = False
-            if uploaded:
-                try:
-                    if pin.event is None:
-                        pin.event = torch.cuda.Event()
-                    pin.event.record(torch.cuda.current_stream(device))
-                except BaseException:
-                    unguarded = True    # an upload may be in flight with no event to wait on
-            if entry is not None and not entry["future"].done():
-                self._pending.append(entry)
-            elif unguarded:
-                self._pins = [p for p in self._pins if p is not pin]
-            else:
-                pin.held = False
+            with defer_sigint():
+                unguarded = False
+                if uploaded:
+                    try:
+                        if pin.event is None:
+                            pin.event = torch.cuda.Event()
+                        pin.event.record(torch.cuda.current_stream(device))
+                    except BaseException:
+                        unguarded = True    # an upload may be in flight with no event to wait on
+                if dec_entry is not None and dec_entry["handles"]:
+                    if dec_entry.get("failed"):
+                        self._drain_handles(dec_entry["handles"])
+                        pin.held = False
+                    else:
+                        self._decode_pending = dec_entry
+                elif entry is not None and not entry["future"].done():
+                    self._pending.append(entry)
+                elif pin is not None:
+                    if unguarded:
+                        self._pins = [p for p in self._pins if p is not pin]
+                    else:
+                        pin.held = False
             raise
-        pin.held = False
-        return out

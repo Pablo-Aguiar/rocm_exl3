@@ -2,10 +2,12 @@
 
 #include <cuda_fp16.h>
 #include <stdint.h>
+#include "exl3_kernel_map.cuh"   // EXL3_GEMM_BASE_THREADS, SMEM_MAX
 
 #define MOE_ACT_SILU 0
 #define MOE_ACT_GELU 1
 #define MOE_ACT_RELU2_NOGATE 2  // non-gated relu2 (NemotronH): gate GEMM and staging skipped
+#define MOE_ACT_SOFTCAP 5       // Inkling2 softcapped swiglu: act_limit caps the gate factor, act_limit2 the up lane
 
 #define MOE_SMS_PER_EXPERT 8       // default/minimum group width, also sets max concurrency (buffer count)
 #define MOE_MAX_SMS_PER_EXPERT 32  // widest expert group when few experts are active
@@ -13,14 +15,6 @@
 #define MOE_TILESIZE_M 16          // default row tile; the 32 / 64 row tiles are separate kernel instances
 #define MOE_SH_STAGES 3
 #define MOE_FRAG_STAGES 3
-
-#ifndef EXL3_GEMM_BASE_THREADS
-#define EXL3_GEMM_BASE_THREADS 256
-#endif
-
-#ifndef SMEM_MAX
-#define SMEM_MAX (90 * 1024)  // max shared memory on compute capability 8.6
-#endif
 
 #define EXL3_MOE_KERNEL_ARGS                    \
     const half* __restrict__ hidden_state,      \
@@ -51,6 +45,7 @@
     const int max_tokens_per_expert,            \
     const int concurrency,                      \
     const float act_limit,                      \
+    const float act_limit2,                     \
     const int act_function,                     \
     const int K_gate,                           \
     const int K_up,                             \
@@ -62,4 +57,7 @@
     const int64_t* __restrict__ fused_base,     \
                                                 \
     const int count_lo,                         \
-    const int count_hi
+    const int count_hi,                         \
+                                                \
+    const int* __restrict__ order,              \
+    const int num_order

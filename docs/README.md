@@ -1,54 +1,48 @@
 # Fork documentation
 
-This directory is the fork's documentation. `doc/` (singular) is upstream ExLlamaV3's and is
-left as upstream ships it.
+This directory holds the fork's documentation. `doc/` (singular) belongs to upstream ExLlamaV3 and
+is kept as upstream ships it.
 
 ## Start here
 
 | If you want to… | Read |
 |---|---|
-| know what this repository is (three layers, platforms, upstreams) | [fork/OVERVIEW.md](fork/OVERVIEW.md) |
-| know what to work on next | [fork/PLAN.md](fork/PLAN.md) (supersedes earlier plans) |
-| understand how the ROCm build, siblings, `rocm_py`, HIP graphs and CPU MoE offload work | [fork/ARCHITECTURE.md](fork/ARCHITECTURE.md) |
-| turn a fork behaviour off | [fork/ENV_VARS.md](fork/ENV_VARS.md), [fork/PATCHES.md](fork/PATCHES.md) |
-| diagnose a crash, NaN or slowdown | [fork/KNOWN_ISSUES.md](fork/KNOWN_ISSUES.md) |
-| run tests safely | [fork/TESTING.md](fork/TESTING.md) |
-| build, branch, sync with upstream | [fork/DEVELOPMENT.md](fork/DEVELOPMENT.md) |
+| see what changed in the current v1.7.2 native ROCm line | [fork/RELEASE_NOTES.md](fork/RELEASE_NOTES.md) |
+| understand the repository layout, upstreams, and platform matrix | [fork/OVERVIEW.md](fork/OVERVIEW.md) |
+| inspect the 9 Python files modified over upstream v1.7.2 | [../rocm_patches/UPSTREAM_PY_CHANGES.md](../rocm_patches/UPSTREAM_PY_CHANGES.md) |
+| diagnose a crash, NaN, or known limitation | [fork/KNOWN_ISSUES.md](fork/KNOWN_ISSUES.md) |
+| run the test gates safely on a desktop GPU | [fork/TESTING.md](fork/TESTING.md) |
+| build, branch, and sync with upstream tags | [fork/DEVELOPMENT.md](fork/DEVELOPMENT.md) |
+| check architecture and process decisions (ADRs) | [fork/DECISIONS.md](fork/DECISIONS.md) |
 
-## Reference
+## Reference and archive
 
 | Document | Content |
 |---|---|
-| [changes/](changes/README.md) | One record per significant change: layer A (`C-`), this fork (`L-`), open review findings (`R-`) |
-| [fork/TRACEABILITY.md](fork/TRACEABILITY.md) | Problem → cause → solution → commit → test → state, plus the gaps in the record |
-| [fork/DIVERGENCES.md](fork/DIVERGENCES.md) | Every upstream-owned file that differs from v1.5.3, by origin and kind, and its state against turboderp `master` |
-| [fork/RELEASE_NOTES.md](fork/RELEASE_NOTES.md) | What `develop` adds to CarouselAether's `main`, one line per change record |
-| [fork/HISTORY.md](fork/HISTORY.md) | Chronology from the legacy fork to today |
-| [fork/DECISIONS.md](fork/DECISIONS.md) | Architecture and process decisions (ADR-001…) |
-| [fork/TOOLS.md](fork/TOOLS.md) | Tools missing from RDNA_NOTES' table; non-portable assumptions |
-| [fork/DOC_AUDIT.md](fork/DOC_AUDIT.md) | Stale statements found and fixed, candidates for deletion, remaining gaps |
-| [history/reviews.md](history/reviews.md) | The October 2026 reviews and where their evidence lives |
-| [RDNA_WMMA.md](RDNA_WMMA.md) | WMMA layout rules (layer A) |
+| [changes/](changes/README.md) | Change records: `L-` (this fork, up to L-051), `C-` (CarouselAether legacy layer), `R-` (review findings) |
+| [fork/TRACEABILITY.md](fork/TRACEABILITY.md) | Problem → cause → solution → commit → test → status |
+| [fork/DIVERGENCES.md](fork/DIVERGENCES.md) | Upstream divergence summary (current v1.7.2 surface + archived v1.5.3 inventory) |
+| [fork/PLAN.md](fork/PLAN.md) | Technical plan and phase status |
+| [fork/HISTORY.md](fork/HISTORY.md) | Chronology from the legacy v1.5.3 fork to the native v1.7.2 line |
+| [fork/ARCHITECTURE.md](fork/ARCHITECTURE.md), [fork/PATCHES.md](fork/PATCHES.md), [fork/ENV_VARS.md](fork/ENV_VARS.md) | Legacy v1.5.3 ROCm architecture, retired `rocm_py` patches, and environment variables |
+| [fork/TOOLS.md](fork/TOOLS.md), [fork/DOC_AUDIT.md](fork/DOC_AUDIT.md) | Tool inventory and documentation audit history |
+| [history/reviews.md](history/reviews.md) | Historical October 2026 review records |
+| [RDNA_WMMA.md](RDNA_WMMA.md) | RDNA3 WMMA layout and precision rules |
 
 ## Elsewhere in the tree
 
 | Document | Content |
 |---|---|
-| [`exllamav3/exllamav3_ext/rocm/RDNA_NOTES.md`](../exllamav3/exllamav3_ext/rocm/RDNA_NOTES.md) | Maintainer reference cited by kernel comments: switches, hardware facts, why each sibling differs, perf records, sync procedure, verification tools |
-| [`exllamav3/exllamav3_ext/rocm/README.md`](../exllamav3/exllamav3_ext/rocm/README.md) | Shim and exclusion mechanics |
-| [`rocm_patches/UPSTREAM_BACKPORTS.md`](../rocm_patches/UPSTREAM_BACKPORTS.md) | turboderp commits after v1.5.3: applied, pending, not applicable |
-| [`rocm_patches/UPSTREAM_PY_CHANGES.md`](../rocm_patches/UPSTREAM_PY_CHANGES.md) | Edits to upstream Python files |
-| [`rocm_tools/README.md`](../rocm_tools/README.md), [`rocm_tools/exl3_server/README.md`](../rocm_tools/exl3_server/README.md), [`rocm_tools/exl3_webui/README.en.md`](../rocm_tools/exl3_webui/README.en.md) | Tools, server, WebUI |
-| [`bench/REGRESS.md`](../bench/REGRESS.md) | Layer A's regression suite (gfx1151, needs `exlproject/`) |
-| [`CLAUDE.md`](../CLAUDE.md) | Agent and contributor quick guide for this workstation |
+| [`rocm_tools/exl3_server/README.md`](../rocm_tools/exl3_server/README.md) | Bundled OpenAI-compatible server flags and endpoints |
+| [`rocm_tools/exl3_webui/README.en.md`](../rocm_tools/exl3_webui/README.en.md) | Bundled llama.cpp WebUI guide (Portuguese companion: `README.md`) |
+| [`rocm_patches/UPSTREAM_PY_CHANGES.md`](../rocm_patches/UPSTREAM_PY_CHANGES.md) | Exact Python edits over upstream v1.7.2 and removal criteria |
+| [`rocm_patches/UPSTREAM_BACKPORTS.md`](../rocm_patches/UPSTREAM_BACKPORTS.md) | Historical cherry-pick log from the legacy v1.5.3 line |
+| [`CLAUDE.md`](../CLAUDE.md) | Quick contributor guide (build, tests, server/WebUI structure) |
 
 ## Conventions
 
-- **Layers:** **0** turboderp v1.5.3, **A** CarouselAether's port (`main`), **B** this fork
-  (`develop`).
-- **Evidence labels:** Proven, Validated, Reported, Upstream-confirmed, Hypothesis,
-  Experimental, Unknown ([changes/README.md](changes/README.md)).
-- **Shas:** eight characters; turboderp shas name the upstream commit, not the local
-  cherry-pick.
-- **Language:** English. The WebUI's Portuguese documents are kept, with English companions
-  (ADR-016).
+- **Evidence labels:** Proven, Validated, Reported, Upstream-confirmed, Hypothesis, Experimental,
+  Unknown ([changes/README.md](changes/README.md)).
+- **SHAs:** eight characters; upstream SHAs name the turboderp commit.
+- **Language:** English for repository docs (`docs/`); WebUI user docs carry Portuguese originals
+  with English companions (ADR-016).

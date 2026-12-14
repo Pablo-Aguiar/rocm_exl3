@@ -1,11 +1,10 @@
 """
-Caching-allocator default on ROCm (docs/changes/reviews.md R-013).
+Caching-allocator default on ROCm (docs/changes/reviews.md R-013, L-022).
 
-exllamav3 leaves expandable segments off on a HIP torch (turboderp da7983bc): with them on, stock
-PyTorch on ROCm fails empty_cache() after .item() on since-freed memory, and after an allocation
-fails with out-of-memory it hands out memory that reads back as zeros
-(rocm_tools/expandable_oom_check.py). EXL3_EXPANDABLE_SEGMENTS cannot turn them back on there; the
-PyTorch variables still can.
+On native v1.7.2, exllamav3 leaves expandable segments off by default on a HIP torch (with them on,
+stock PyTorch on ROCm can fail empty_cache() after .item() on freed memory and leave unbacked
+segments after an OOM). Unlike the earlier fork patch, EXL3_EXPANDABLE_SEGMENTS=1 is an explicit
+opt-in on ROCm, while PYTORCH_HIP_ALLOC_CONF / PYTORCH_ALLOC_CONF take precedence over it.
 
 Each case imports the repo's exllamav3 in a child process with a clean allocator environment and
 reports whether its segments are expandable. One small allocation, no model.
@@ -46,10 +45,16 @@ def test_default_is_off_on_rocm():
     assert _expandable() == "EXPANDABLE none"
 
 
-def test_exl3_switch_does_not_enable_on_rocm():
-    assert _expandable(EXL3_EXPANDABLE_SEGMENTS = "1") == "EXPANDABLE none"
+def test_exl3_switch_opts_in_on_rocm():
+    assert _expandable(EXL3_EXPANDABLE_SEGMENTS = "1") == "EXPANDABLE all"
+    assert _expandable(EXL3_EXPANDABLE_SEGMENTS = "0") == "EXPANDABLE none"
 
 
 @pytest.mark.parametrize("var", ["PYTORCH_HIP_ALLOC_CONF", "PYTORCH_ALLOC_CONF"])
 def test_pytorch_variable_opts_in(var):
     assert _expandable(**{var: "expandable_segments:True"}) == "EXPANDABLE all"
+
+
+@pytest.mark.parametrize("var", ["PYTORCH_HIP_ALLOC_CONF", "PYTORCH_ALLOC_CONF"])
+def test_pytorch_variable_overrides_exl3_switch(var):
+    assert _expandable(EXL3_EXPANDABLE_SEGMENTS = "1", **{var: "expandable_segments:False"}) == "EXPANDABLE none"

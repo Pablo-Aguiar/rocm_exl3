@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the Muse-Glimmer format in harmony.py (L-037). No GPU, model, torch or pytest needed:
+"""Tests for the Muse-Glimmer format in harmony.py (rocm_exl3 L-037). No GPU, model, torch or pytest needed:
 python test_glimmer.py
 
 Output is fed as the job emits it: (text, token ids, pieces) chunks cut at token boundaries, from a

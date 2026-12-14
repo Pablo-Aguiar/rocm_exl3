@@ -1,8 +1,8 @@
-"""Regression tests for the second Codex review of the Qwen4 port (rocm-exl3-qwen4-rev, round 2):
-RowTable rank and staging-set ownership on failure paths, ngram_lock rollback on interrupts,
-routing_std_logits per-expert operand sizes, ngram_hash_cpu output buffers, and the dtype of an
-empty TableEmbedding decode."""
+"""Regression tests for RowTable rank, staging-set and decode-prefetch ownership on failure/SIGINT paths,
+host-memory lock rollback on interrupts, routing_std_logits per-expert operand sizes, ngram_hash_cpu output buffers,
+and the dtype of an empty TableEmbedding decode."""
 
+import ctypes
 import signal
 import sys
 from types import SimpleNamespace
@@ -219,50 +219,265 @@ def test_row_table_failed_decode_records_upload_event(synced):
     pin.event.synchronize()
 
 
+def test_row_table_retire_decode_drains_all_handles_on_error_and_sigint(monkeypatch):
+    from exllamav3.modules import row_table as rt_mod
+
+    rt = _ram_table()
+    pin = rt._acquire_pin(2)
+    waited = []
+
+    def wait_with_error(h):
+        waited.append(h)
+        if h == 101:
+            raise RuntimeError("short read")
+
+    monkeypatch.setattr(rt_mod.ext, "ngram_gather_wait_cpu", wait_with_error)
+    rt._decode_pending = {"ids": torch.tensor([0, 1]), "pin": pin, "U": 2, "in_order": True, "handles": [101, 102]}
+    rt._retire_decode()
+    assert waited == [101, 102]
+    assert rt._decode_pending is None and pin.held is False
+
+    # SIGINT during first wait: first handle popped & joined, second stays owned by _decode_pending
+    pin = rt._acquire_pin(2)
+    waited.clear()
+
+    def wait_then_sigint(h):
+        waited.append(h)
+        if h == 201:
+            signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(rt_mod.ext, "ngram_gather_wait_cpu", wait_then_sigint)
+    rt._decode_pending = {"ids": torch.tensor([0, 1]), "pin": pin, "U": 2, "in_order": True, "handles": [201, 202]}
+    with pytest.raises(KeyboardInterrupt):
+        rt._retire_decode()
+    assert waited == [201]
+    assert rt._decode_pending is not None and rt._decode_pending["handles"] == [202]
+    assert pin.held is True
+    # Retiring again joins ONLY the remaining handle (never double-waits 201) and releases pin
+    rt._retire_decode()
+    assert waited == [201, 202]
+    assert rt._decode_pending is None and pin.held is False
+
+
+def test_row_table_lookup_decode_pending_multi_handle_error_and_sigint(monkeypatch):
+    from exllamav3.modules import row_table as rt_mod
+
+    rt = _ram_table()
+    ids = torch.tensor([0, 1], dtype=torch.int64)
+
+    # Error on first handle still drains second handle and releases pin
+    pin = rt._acquire_pin(2)
+    waited = []
+
+    def wait_err(h):
+        waited.append(h)
+        if h == 301:
+            raise RuntimeError("short read")
+
+    monkeypatch.setattr(rt_mod.ext, "ngram_gather_wait_cpu", wait_err)
+    rt._decode_pending = {"ids": ids.clone(), "pin": pin, "U": 2, "in_order": True, "handles": [301, 302]}
+    with pytest.raises(RuntimeError, match="short read"):
+        rt.lookup(ids, 2, _resolve_in_order, lambda rows, p, U: rows, torch.device("cpu"))
+    assert waited == [301, 302]
+    assert rt._decode_pending is None and pin.held is False
+
+    # SIGINT during first handle restores remaining handle to _decode_pending and keeps pin held
+    pin = rt._acquire_pin(2)
+    waited.clear()
+
+    def wait_sigint(h):
+        waited.append(h)
+        if h == 401:
+            signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(rt_mod.ext, "ngram_gather_wait_cpu", wait_sigint)
+    rt._decode_pending = {"ids": ids.clone(), "pin": pin, "U": 2, "in_order": True, "handles": [401, 402]}
+    with pytest.raises(KeyboardInterrupt):
+        rt.lookup(ids, 2, _resolve_in_order, lambda rows, p, U: rows, torch.device("cpu"))
+    assert waited == [401]
+    assert rt._decode_pending is not None and rt._decode_pending["handles"] == [402]
+    assert pin.held is True
+    rt.drain_prefetch()
+    assert waited == [401, 402]
+    assert rt._decode_pending is None and pin.held is False
+
+    # Error + SIGINT on first handle: entry is marked failed, remaining handle is drained,
+    # and the corrupted entry is NOT returned to _decode_pending
+    pin = rt._acquire_pin(2)
+    waited.clear()
+
+    def wait_err_and_sigint(h):
+        waited.append(h)
+        if h == 451:
+            signal.raise_signal(signal.SIGINT)
+            raise RuntimeError("short read")
+
+    monkeypatch.setattr(rt_mod.ext, "ngram_gather_wait_cpu", wait_err_and_sigint)
+    rt._decode_pending = {"ids": ids.clone(), "pin": pin, "U": 2, "in_order": True, "handles": [451, 452]}
+    with pytest.raises(KeyboardInterrupt):
+        rt.lookup(ids, 2, _resolve_in_order, lambda rows, p, U: rows, torch.device("cpu"))
+    assert waited == [451, 452]
+    assert rt._decode_pending is None and pin.held is False
+
+
+def test_row_table_inline_gather_start_sigint_still_drains_handle(monkeypatch):
+    from exllamav3.modules import row_table as rt_mod
+
+    rt = _ram_table()
+    rt.on_disk = True
+    fake_store = SimpleNamespace(
+        _ensure_open=lambda: 3,
+        abs_offset=0,
+        row_bytes=8,
+        num_rows=8,
+    )
+    rt.stores = [fake_store]
+    waited = []
+    monkeypatch.setattr(rt_mod.ext, "ngram_gather_wait_cpu", lambda h: waited.append(h))
+
+    def start_then_sigint(*a, **k):
+        signal.raise_signal(signal.SIGINT)
+        return 601
+
+    monkeypatch.setattr(rt_mod.ext, "ngram_gather_start_cpu", start_then_sigint)
+    with pytest.raises(KeyboardInterrupt):
+        rt.lookup(torch.tensor([0, 1], dtype=torch.int64), 2, _resolve_in_order, lambda rows, p, U: rows, torch.device("cpu"))
+    assert waited == [601]
+    assert all(not p.held for p in rt._pins)
+
+
+@pytest.mark.parametrize("handles_init", [[701, 702], [701]])
+def test_row_table_retire_decode_error_plus_sigint_invalidates_stale_entry(monkeypatch, handles_init):
+    # Regression: a short-read error combined with SIGINT inside _retire_decode()
+    # must drain remaining handles and invalidate _decode_pending so a later lookup with the same
+    # ids does not return stale/corrupted data from the failed staging buffer.
+    from exllamav3.modules import row_table as rt_mod
+
+    rt = RowTable("t", ["t"])
+    rt._set_stores([torch.tensor([[41], [42], [43], [44]], dtype=torch.int16)])
+    pin = rt._acquire_pin(2)
+    pin.packed[:2].fill_(-999)
+    ids = torch.tensor([0, 1], dtype=torch.int64)
+    waited = []
+
+    def wait_err_and_sigint(h):
+        waited.append(h)
+        if h == 701:
+            signal.raise_signal(signal.SIGINT)
+            raise RuntimeError("short read")
+
+    monkeypatch.setattr(rt_mod.ext, "ngram_gather_wait_cpu", wait_err_and_sigint)
+    rt._decode_pending = {"ids": ids.clone(), "pin": pin, "U": 2, "in_order": True, "handles": list(handles_init)}
+    with pytest.raises(KeyboardInterrupt):
+        rt._retire_decode()
+    assert waited == list(handles_init)
+    assert rt._decode_pending is None and pin.held is False
+
+    # Subsequent lookup with the same ids must perform a fresh read and return [[41], [42]], never -999
+    out = rt.lookup(ids, 2, _resolve_in_order, lambda rows, p, U: rows, torch.device("cpu"))
+    assert out.tolist() == [[41], [42]]
+
+
+def test_row_table_gather_rows_sigint_right_after_async_return_drains_handle(monkeypatch):
+    # Regression: SIGINT arriving immediately when _gather_rows_async() returns (before
+    # _wait_handles() begins) must still drain the returned handle before lookup() releases the pin.
+    from exllamav3.modules import row_table as rt_mod
+
+    rt = _ram_table()
+    rt.on_disk = True
+    waited = []
+    monkeypatch.setattr(rt_mod.ext, "ngram_gather_wait_cpu", lambda h: waited.append(h))
+
+    def fake_async(uids, out):
+        signal.raise_signal(signal.SIGINT)
+        return [842]
+
+    monkeypatch.setattr(rt, "_gather_rows_async", fake_async)
+    with pytest.raises(KeyboardInterrupt):
+        rt.lookup(torch.tensor([0, 1], dtype=torch.int64), 2, _resolve_in_order, lambda rows, p, U: rows, torch.device("cpu"))
+    assert waited == [842]
+    assert all(not p.held for p in rt._pins)
+
+
+def test_row_table_prefetch_decode_sigint_during_gather_keeps_ownership(monkeypatch):
+    from exllamav3.modules import row_table as rt_mod
+
+    rt = _ram_table()
+    rt.on_disk = True
+    waited = []
+    monkeypatch.setattr(rt_mod.ext, "ngram_gather_wait_cpu", lambda h: waited.append(h))
+
+    def fake_gather(uids, out):
+        signal.raise_signal(signal.SIGINT)
+        return [501, 502]
+
+    monkeypatch.setattr(rt, "_gather_rows_async", fake_gather)
+    with pytest.raises(KeyboardInterrupt):
+        rt.prefetch_decode(torch.tensor([0, 1], dtype=torch.int64), 2, _resolve_in_order)
+    assert rt._decode_pending is not None
+    assert rt._decode_pending["handles"] == [501, 502]
+    assert rt._decode_pending["pin"].held is True
+    rt.drain_prefetch()
+    assert waited == [501, 502]
+    assert rt._decode_pending is None and all(not p.held for p in rt._pins)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="mlock is Linux-only")
-@pytest.mark.parametrize("fail_at", ["mlock_interrupted", "mlock_enomem", "sigint_after_mlock", "after_lock_tensors",
-                                     "final_vmlck"])
-def test_ngram_lock_rolls_back_exactly_what_it_locked(monkeypatch, fail_at):
-    from exllamav3.rocm_py import ngram_lock
+@pytest.mark.parametrize("fail_at", ["mlock_interrupted", "mlock_enomem", "sigint_after_mlock", "after_lock_tensors"])
+def test_host_lock_rolls_back_exactly_what_it_locked(monkeypatch, tmp_path, fail_at):
+    from exllamav3.util import memory
 
-    t1 = [torch.zeros(4096, dtype=torch.uint8), torch.zeros(4096, dtype=torch.uint8)]
-    t2 = [torch.zeros(4096, dtype=torch.uint8)]
-    mods = [SimpleNamespace(key="a", tables=t1), SimpleNamespace(key="b", tables=t2)]
-    monkeypatch.setattr(ngram_lock, "ngram_modules", lambda model: mods)
-    locked, unlocked, calls = [], [], {"mlock": 0, "vm": 0, "lt": 0}
+    t1 = torch.zeros(4096, dtype=torch.uint8)
+    t2 = torch.zeros(4096, dtype=torch.uint8)
+    t3 = torch.zeros(4096, dtype=torch.uint8)
+    locked, unlocked, calls = [], [], {"mlock": 0}
 
-    def fake_mlock(addr, size):
-        calls["mlock"] += 1
-        if calls["mlock"] == 2 and fail_at == "mlock_interrupted":
-            raise KeyboardInterrupt
-        if calls["mlock"] == 2 and fail_at == "mlock_enomem":
-            # the syscall failed: this range is not ours to unlock (part of it may be another lock's)
-            raise OSError(12, "Cannot allocate memory")
-        locked.append((addr, size))
-        if calls["mlock"] == 2 and fail_at == "sigint_after_mlock":
-            signal.raise_signal(signal.SIGINT)     # the lock is held: it must reach the rollback
+    class _FakeLibC:
+        def mlock(self, addr_p, size_t):
+            calls["mlock"] += 1
+            addr = addr_p.value
+            size = size_t.value
+            if calls["mlock"] == 2 and fail_at == "mlock_interrupted":
+                raise KeyboardInterrupt
+            if calls["mlock"] == 2 and fail_at == "mlock_enomem":
+                # the syscall failed: this range is not ours to unlock (part of it may be another lock's)
+                ctypes.set_errno(12)
+                return -1
+            locked.append((addr, size))
+            if calls["mlock"] == 2 and fail_at == "sigint_after_mlock":
+                signal.raise_signal(signal.SIGINT)     # the lock is held: it must reach the rollback
+            return 0
 
-    def fake_vm(pid="self"):
-        calls["vm"] += 1
-        if fail_at == "final_vmlck" and calls["vm"] == 2:
-            raise OSError("no /proc")
-        return 0
+        def munlock(self, addr_p, size_t):
+            unlocked.append((addr_p.value, size_t.value))
+            return 0
 
-    real_lock_tensors = ngram_lock.lock_tensors
+    monkeypatch.setattr(memory, "_libc", _FakeLibC())
 
-    def lock_tensors_then_interrupt(*a, **k):
-        r = real_lock_tensors(*a, **k)
-        calls["lt"] += 1
-        if fail_at == "after_lock_tensors" and calls["lt"] == 1:
-            raise KeyboardInterrupt     # between lock_tensors returning and the caller's bookkeeping
-        return r
+    if fail_at == "after_lock_tensors":
+        key = "lock.table"
+        save_file({f"{key}.trellis": torch.zeros((8, 4), dtype=torch.int16)}, str(tmp_path / "lock.safetensors"))
+        stc = SafetensorsCollection(str(tmp_path))
+        monkeypatch.setattr(memory, "prepare_host_lock", lambda nbytes, what: None)
+        real_lock = memory.lock_host_tensors
 
-    monkeypatch.setattr(ngram_lock, "_mlock", fake_mlock)
-    monkeypatch.setattr(ngram_lock, "_munlock", lambda a, s: unlocked.append((a, s)))
-    monkeypatch.setattr(ngram_lock, "vm_locked", fake_vm)
-    monkeypatch.setattr(ngram_lock, "lock_tensors", lock_tensors_then_interrupt)
-    with pytest.raises((KeyboardInterrupt, OSError, ngram_lock.NGramLockError)):
-        ngram_lock.lock_model(None, max_bytes=1 << 30)
+        def lock_then_interrupt(tensors, what, done=None):
+            res = real_lock(tensors, what, done=done)
+            raise KeyboardInterrupt     # between lock_host_tensors returning and RowTable._locked assignment
+
+        monkeypatch.setattr(memory, "lock_host_tensors", lock_then_interrupt)
+        rt = RowTable.find(stc, key, "trellis")
+        try:
+            with pytest.raises(KeyboardInterrupt):
+                rt.open(stc, stream_from_disk=False, lock=True)
+            assert rt._locked == []
+        finally:
+            rt.close()
+            stc.close()
+    else:
+        with pytest.raises((KeyboardInterrupt, RuntimeError)):
+            memory.lock_host_tensors([t1, t2, t3], "test lock")
+
     assert locked and sorted(unlocked) == sorted(locked)
 
 
@@ -271,10 +486,11 @@ def test_routing_std_logits_rejects_bias_and_scale_of_wrong_size():
     scores = torch.randn((2, E), dtype=torch.float, device=DEV)
     sel = torch.empty((2, K), dtype=torch.long, device=DEV)
     w = torch.empty((2, K), dtype=torch.half, device=DEV)
-    with pytest.raises(RuntimeError, match="bias must hold exactly"):
-        ext.routing_std_logits(scores, sel, w, None, True, torch.zeros((E, 2), dtype=torch.half, device=DEV))
-    with pytest.raises(RuntimeError, match="per_expert_scale must hold exactly"):
-        ext.routing_std_logits(scores, sel, w, torch.ones((E, 2), dtype=torch.bfloat16, device=DEV), True, None)
+    # Upstream routing.cu checks dim 0 of bias and per_expert_scale against num_experts
+    with pytest.raises(RuntimeError):
+        ext.routing_std_logits(scores, sel, w, None, True, torch.zeros((E + 1,), dtype=torch.half, device=DEV))
+    with pytest.raises(RuntimeError):
+        ext.routing_std_logits(scores, sel, w, torch.ones((E + 1,), dtype=torch.bfloat16, device=DEV), True, None)
     # The right sizes still route
     ext.routing_std_logits(scores, sel, w, torch.ones((E,), dtype=torch.bfloat16, device=DEV), True,
                            torch.zeros((E,), dtype=torch.half, device=DEV))
@@ -289,9 +505,9 @@ def test_ngram_hash_cpu_rejects_bad_output_buffers():
     good = lambda dt: torch.empty(32, dtype=dt)
     with pytest.raises(RuntimeError, match="heads must be"):
         ext.ngram_hash_cpu(ids, 2, mult, offs, sizes, 8, 0, good(torch.int64), good(torch.int64), good(torch.int64))
-    with pytest.raises(RuntimeError, match="uids must be"):
+    with pytest.raises(RuntimeError, match="uids and inverse must be"):
         ext.ngram_hash_cpu(ids, 2, mult, offs, sizes, 8, 0, good(torch.int32), good(torch.int64), good(torch.int32))
-    with pytest.raises(RuntimeError, match="inverse must be"):
+    with pytest.raises(RuntimeError, match="uids and inverse must be"):
         ext.ngram_hash_cpu(ids, 2, mult, offs, sizes, 8, 0, good(torch.int64), torch.empty(64, dtype=torch.int64)[::2],
                            good(torch.int32))
     assert ext.ngram_hash_cpu(ids, 2, mult, offs, sizes, 8, 0, good(torch.int64), good(torch.int64), good(torch.int32)) > 0

@@ -71,52 +71,36 @@ Status values:
 - **Revisit:** when backporting turboderp `b28e19da`, which restores pinning on Linux.
 
 ### ADR-006 No HIP JIT; fail with guidance when the ROCm extension is missing
-- **Date / status:** 2026-10-17 / Accepted, implemented in `d0398fb8`.
-- **Decision:**
-  - On ROCm, `exllamav3/ext.py` must not start `torch.utils.cpp_extension.load` when no compiled
-    extension is importable.
-  - It raises an error that points to `rocm_tools/build_rocm10.sh` and
-    `--no-build-isolation`.
-  - The same applies when an extension is present but fails to import (ABI mismatch after a torch
-    update).
-- **Why:**
-  - The JIT path ignores `ROCM_EXCLUDE`, the siblings and the shim (R-006).
-  - Implementing a HIP JIT would duplicate `setup.py`.
+- **Date / status:** 2026-10-17 / Accepted on legacy v1.5.3 (`d0398fb8`); **Superseded on native
+  v1.7.2 (2026-12-14)**.
+- **Historical context (v1.5.3):** on the CarouselAether sibling layer, `ext.py`'s JIT fallback
+  ignored `ROCM_EXCLUDE` and could only fail, so `ext.py` raised an explicit error pointing to
+  `rocm_tools/build_rocm10.sh`.
+- **Current state (native v1.7.2):** upstream's `cuda_flags.extension_sources(hip=True)` drives
+  both AOT and JIT builds natively. `rocm_tools/build_rocm10.sh` (`--no-build-isolation`) remains
+  the recommended precompiled install path.
 
 ### ADR-007 Tensor parallelism is not supported on ROCm
-- **Date / status:** 2026-08 / Accepted.
-- **Why:** `parallel/` relies on CUDA IPC and inline PTX. It is excluded and stubbed.
-- **Consequence:** turboderp TP commits are not backported.
-- **Open item:** the `-tp` flags still appear in the README flag table (DOC_AUDIT).
+- **Date / status:** 2026-08 / Accepted (untested on ROCm here).
+- **Why:** multi-GPU TP is not validated on this fork's single-GPU gfx1100 hardware.
 
 ### ADR-008 Base of the public fork: CarouselAether's layer or turboderp's native ROCm backend
-- **Date / status:** 2026-10-17 / **Open** (PLAN F8).
-- **Background:**
-  - turboderp v1.6.0 ships its own ROCm backend under the same directory name
-    (`exllamav3_ext/rocm/`), with a different layout.
-  - Staying on CarouselAether's layer means continuing to port turboderp fixes by hand, 235
-    commits behind at v1.6.3.
-  - Moving to turboderp's backend would drop or re-port about 25 performance records (C-008 …
-    C-026) and the `rocm_py` patches.
-- **Input required:**
-  - a file-by-file diff of turboderp `exllamav3_ext/rocm/` against the fork's siblings;
-  - performance and correctness on gfx1100 for both;
-  - which C-records upstream already covers.
-- **Evidence so far (2026-11-23, outside this repository):** the bundled server, adapted to run
-  on turboderp's official v1.6.7 ROCm wheels, served Qwen3.8-27B with MTP on gfx1100 at the same
-  decode speed, MTP acceptance and prefill as this fork, with about 365 MiB less VRAM; its API and
-  WebUI checks passed. Two of this fork's library fixes are missing there (L-020 sampling
-  containment, L-004 NaN draft score), so the server recreates a stopped generator instead. Not
-  compared: MoE models with CPU offload, quality (KL), other GPUs. This covers the "performance on
-  gfx1100" input for one dense model only.
-- **Speed, measured properly (2026-11-28, TESTING "Speed against the parent repositories"):** on
-  Qwen3.8-27B, alternated runs, three per arm, official v1.6.7 decodes 2.4-2.6% faster without
-  drafting (44.4 against 43.4 t/s), on its own torch 2.13 and on this fork's torch 2.15 alike, so the
-  gap is in its newer code, not in the torch build or the flags. With MTP the two are level (fork
-  97.7, official 97.1-98.8 t/s): this fork's MTP acceptance is higher (0.720 against 0.695). This
-  fork is 3% faster than CarouselAether's `main` without drafting and 6% faster with MTP. The kernel
-  behind the gap is not identified: neither torch's profiler nor `rocprofv3` traces this torch build.
-- **Constraint until decided:** keep layer A, and keep backporting.
+- **Date / status:** 2026-10-17 → **Decided 2026-12-14: adopt turboderp's native ROCm backend
+  (`v1.7.2`, `896a4f12`)**.
+- **Decision:** rebase the fork's `develop` line onto upstream turboderp `v1.7.2`'s native ROCm
+  backend with **zero C++/HIP diffs**, retiring the legacy v1.5.3 sibling layer and `rocm_py`
+  monkeypatches while retaining the fork's 9 hardened Python files (`L-004`, `L-045`–`L-051`),
+  bundled server, and llama.cpp WebUI. `main` stays untouched as a mirror of CarouselAether's
+  `upstream/main`.
+- **Evidence (gfx1100, torch `2.13.0+rocm10.0.0`, [TESTING.md](TESTING.md)):**
+  - `bench/gate_min.sh` tiers 1–4 PASS (7,411 pytest passed, 0 failures; WMMA golden 27/27; WMMA
+    GEMM 56/56).
+  - Full functional parity across `Hy4-flash B3` (~40K & ~125K needles, 22-point float64 logit
+    sweep), `Qwen3.8-27B`, `Qwen4-35B-A3B`, and `Qwen3.8-Flash-Next` (42/42 functional + 15/15
+    operational checks, real-GPU L-049 MTP, R-015 affinity restore).
+  - Alternating A/B throughput: within ±1.6% of official `v1.7.2` on all four models; vs. legacy
+    `develop` (`b5536591`), +5.3% to +17.1% non-MTP decode, +3.3% to +25.5% ~100K decode, and
+    +451 to +1,511 MiB free VRAM on the Qwen models, with zero >5% regressions.
 
 ### ADR-009 Follow upstream numerics at syncs
 - **Date / status:** 2026-09-29 (Q-13) / Accepted.

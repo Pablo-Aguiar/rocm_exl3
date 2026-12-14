@@ -1,4 +1,4 @@
-"""Tests for RowTable, quantized Embedding (trellis+Hadamard), 128-D NGramEmbedding, and ngram_lock."""
+"""Tests for RowTable, quantized Embedding (trellis+Hadamard), 128-D NGramEmbedding, and host mlock."""
 
 import sys
 from types import SimpleNamespace
@@ -142,14 +142,41 @@ def test_ngram_embedding_128d_and_ngram_lock(tmp_path):
         outs[stream] = out.clone()
 
         if sys.platform != "win32":
-            from exllamav3.rocm_py import ngram_lock
+            from exllamav3.util.memory import prepare_host_lock
             if stream:
-                with pytest.raises(ngram_lock.NGramLockError):
-                    ngram_lock.lock_model([mod], max_bytes=4096)
+                rt_bad = RowTable.find(stc, key, "trellis")
+                with pytest.raises(AssertionError):
+                    rt_bad.open(stc, stream_from_disk=True, lock=True)
             else:
-                report = ngram_lock.lock_model([mod], max_bytes=4096)
-                assert report["bytes_locked"] == 4096
-                assert report["ranges"] == 1
+                try:
+                    prepare_host_lock(packed.numel() * packed.element_size(), "test")
+                    can_lock = True
+                except RuntimeError:
+                    can_lock = False
+                if can_lock:
+                    stc_lock = SafetensorsCollection(str(tmp_path))
+                    cfg_lock = SimpleNamespace(
+                        stc=stc_lock,
+                        infer_params=SimpleNamespace(ngram_stream_from_disk=False, ngram_lock=True),
+                    )
+                    mod_lock = NGramEmbedding(
+                        config=cfg_lock,
+                        key=key,
+                        ngram_size=ngram_size,
+                        heads_per_ngram=heads_per_ngram,
+                        ple_embed_dim=ple_embed_dim,
+                        eos_token_id=eos,
+                        stream_from_disk=False,
+                    )
+                    mod_lock.load(DEV)
+                    try:
+                        assert mod_lock.table._locked
+                        assert torch.equal(mod_lock.forward(history, {}), ref)
+                    finally:
+                        table_ref = mod_lock.table
+                        mod_lock.unload()
+                        assert not table_ref._locked
+                        stc_lock.close()
         mod.unload()
         stc.close()
 
@@ -157,8 +184,8 @@ def test_ngram_embedding_128d_and_ngram_lock(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="mlock is Linux-only")
-def test_ngram_lock_validates_all_modules_before_locking(tmp_path):
-    from exllamav3.rocm_py import ngram_lock
+def test_row_table_lock_validates_limit_before_loading(monkeypatch, tmp_path):
+    from exllamav3.util import memory
 
     key = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding"
     num_heads, head_dim, K, rows_per_head = 16, 128, 8, 8
@@ -173,22 +200,18 @@ def test_ngram_lock_validates_all_modules_before_locking(tmp_path):
         },
         str(tmp_path / "ngram_embedding.safetensors"),
     )
-    stc_ram = SafetensorsCollection(str(tmp_path))
-    stc_disk = SafetensorsCollection(str(tmp_path))
-    m_ram = NGramEmbedding(SimpleNamespace(stc=stc_ram), key, 3, 8, 2048, 0, stream_from_disk=False)
-    m_disk = NGramEmbedding(SimpleNamespace(stc=stc_disk), key, 3, 8, 2048, 0, stream_from_disk=True)
-    m_ram.load(DEV)
-    m_disk.load(DEV)
+    stc = SafetensorsCollection(str(tmp_path))
+    loaded = []
+    real_get = stc.get_tensor
+    monkeypatch.setattr(stc, "get_tensor", lambda *a, **k: loaded.append(a[0]) or real_get(*a, **k))
+    monkeypatch.setattr(memory, "prepare_host_lock", lambda nbytes, what: (_ for _ in ()).throw(RuntimeError("memlock too low")))
     try:
-        vmlck_before = ngram_lock.vm_locked()
-        with pytest.raises(ngram_lock.NGramLockError):
-            ngram_lock.lock_model([m_ram, m_disk], max_bytes=4096)
-        assert ngram_lock.vm_locked() == vmlck_before
+        rt = RowTable.find(stc, key, "trellis")
+        with pytest.raises(RuntimeError, match="memlock too low"):
+            rt.open(stc, stream_from_disk=False, lock=True)
+        assert loaded == [] and rt._locked == []
     finally:
-        m_ram.unload()
-        m_disk.unload()
-        stc_ram.close()
-        stc_disk.close()
+        stc.close()
 
 
 def test_quantized_token_embedding_table(tmp_path):
@@ -277,11 +300,6 @@ def test_quantized_token_embedding_empty_and_mixed_multimodal(tmp_path):
 
 
 def test_row_table_and_ngram_validation(tmp_path):
-    with pytest.raises(AssertionError):
-        NGramEmbedding(None, "k", ngram_size=3, heads_per_ngram=8, ple_embed_dim=16 * 120, eos_token_id=0)
-    with pytest.raises(AssertionError):
-        NGramEmbedding(None, "k", ngram_size=3, heads_per_ngram=8, ple_embed_dim=16 * 272, eos_token_id=0)
-
     # Mismatched shard widths in RAM mode must be rejected (no silent broadcast copy_)
     key = "bad.table"
     save_file(
@@ -305,7 +323,7 @@ def test_row_table_and_ngram_validation(tmp_path):
     offs = torch.arange(16, dtype=torch.int64) * 10
     bad_sizes = torch.ones(16, dtype=torch.int64)
     bad_sizes[3] = 0
-    with pytest.raises(RuntimeError, match="positive"):
+    with pytest.raises(RuntimeError, match="empty hash table"):
         ext.ngram_hash_cpu(
             ids, 2, mult, offs, bad_sizes, 8, 0,
             torch.empty(32, dtype=torch.int64),
@@ -313,13 +331,15 @@ def test_row_table_and_ngram_validation(tmp_path):
             torch.empty(32, dtype=torch.int32),
         )
 
-    # ngram_dequant rejects empty aux rows and device mismatch
+    # ngram_dequant rejects empty aux rows, wrong aux width, and non-multiple-of-16 dim
     packed = _random_packed(2, 128, 8, seed=1).to(DEV)
     out = torch.empty((2, 128), dtype=torch.half, device=DEV)
-    with pytest.raises(RuntimeError, match="aux shape"):
+    with pytest.raises(RuntimeError, match="aux is empty"):
         ext.ngram_dequant(packed, 8, None, torch.empty((0, 128), dtype=torch.half, device=DEV), out, False)
-    with pytest.raises(RuntimeError, match="same device"):
-        ext.ngram_dequant(packed, 8, None, None, torch.empty((2, 128), dtype=torch.half), False)
+    with pytest.raises(RuntimeError, match="aux shape"):
+        ext.ngram_dequant(packed, 8, None, torch.empty((4, 64), dtype=torch.half, device=DEV), out, False)
+    with pytest.raises(RuntimeError, match="shapes|bad K/words"):
+        ext.ngram_dequant(packed, 8, None, None, torch.empty((2, 120), dtype=torch.half, device=DEV), False)
 
 
 def test_batched_sampling_failure_does_not_crash_prefetch_tokens():
@@ -330,6 +350,11 @@ def test_batched_sampling_failure_does_not_crash_prefetch_tokens():
 
     class FakeModel:
         caps = {}
+        loaded_tp = False
+        config = SimpleNamespace(infer_params=SimpleNamespace(), moe_cpu_hosts={})
+
+        def get_cache_layers(self):
+            return []
 
         def forward(self, input_ids, params):
             return torch.zeros((input_ids.shape[0], 1, 8), dtype=torch.float, device=DEV)
@@ -337,18 +362,35 @@ def test_batched_sampling_failure_does_not_crash_prefetch_tokens():
         def prefetch_tokens(self, ids):
             prefetched.append(list(ids))
 
+    class FakeIds:
+        def __init__(self, tok: int):
+            self.tensor = torch.tensor([1, tok], dtype=torch.long)
+
+        def __len__(self):
+            return int(self.tensor.numel())
+
     class FakeSeq:
-        def __init__(self):
+        def __init__(self, serial: int):
             self.kv_position = 1
+            self.sequence_ids = FakeIds(10 + serial)
             self.block_index_tensor = torch.zeros((1, 1), dtype=torch.int32)
-            self.allocated_pages = [SimpleNamespace(kv_position=1)]
+            self.allocated_pages = [
+                SimpleNamespace(
+                    page_index=0,
+                    phash=None,
+                    kv_position=1,
+                    ref_count=1,
+                    sequence=torch.zeros(256, dtype=torch.long),
+                    can_revert=False,
+                )
+            ]
 
     class FakeJob:
         def __init__(self, serial: int, fail: bool):
             self.serial_number = serial
             self.identifier = f"job-{serial}"
             self.fail = fail
-            self.sequences = [FakeSeq()]
+            self.sequences = [FakeSeq(serial)]
             self.alt_rope_offset = 0
             self.time_first_token = 1.0
             self.embeddings = []
@@ -400,6 +442,12 @@ def test_batched_sampling_failure_does_not_crash_prefetch_tokens():
     gen.pending_jobs = []
     gen.sample_pinned = None
     gen.staging_buffers = {}
+    gen.stage_arenas = {}
+    gen.stage_devices = []
+    gen.target_recurrent = False
+    gen.draft_recurrent = False
+    gen.prev_ids = 0
+    gen.sparse_head = None
     gen.num_draft_tokens = 0
     gen.enable_ngram_draft = False
     gen.dynamic_draft_size = False

@@ -21,6 +21,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from harmony import GLIMMER, HARMONY, parse_history
+from hy4 import split_history
 from reasoning import split_reasoning
 
 # Keys copied verbatim from the request message to the template message
@@ -113,7 +114,8 @@ def template_message(m: dict, images: list[bytes], chat_format: str = "plain") -
         else:
             reasoning = m.get("reasoning_content")
             if not isinstance(reasoning, str):
-                reasoning, msg["content"] = split_reasoning(msg["content"])
+                # Raw output kept by the client: the reasoning goes to its field (Hy4 spells the tags its own way)
+                reasoning, msg["content"] = (split_history if chat_format == "hy4" else split_reasoning)(msg["content"])
             if reasoning:
                 msg["reasoning_content"] = reasoning
     for key in PASSTHROUGH_KEYS:

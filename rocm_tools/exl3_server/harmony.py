@@ -12,8 +12,7 @@ Both formats write a whole response as a sequence of messages:
               the turn ends at <|eot|>, a stop token
 
 The prompt ends with "<|start|>assistant", so the model's output starts inside the first header.
-Plans of record: docs/plans/harmony-integration.md (L-036), docs/plans/glimmer-and-injection.md
-(L-037). Routing per message, by format (MessageFormat.route):
+Designed in the rocm_exl3 fork (L-036: Harmony; L-037: Muse-Glimmer and injection tracking). Routing per message, by format (MessageFormat.route):
 
     Harmony  functions.X (declared)  -> tool_calls        Glimmer  to=X (declared)   -> tool_calls
              functions.X otherwise   -> content, raw               to=X otherwise    -> content, raw
@@ -292,7 +291,7 @@ GLIMMER = _format(
 
 FORMATS = (HARMONY, GLIMMER)
 
-# L-036 names (Harmony)
+# rocm_exl3 L-036 names (Harmony)
 CONTROL = HARMONY.control
 REQUIRED = HARMONY.required
 BUDGET_END = HARMONY.budget_end

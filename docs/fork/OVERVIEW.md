@@ -1,72 +1,61 @@
 # Fork overview
 
-This repository is a ROCm/RDNA build of [turboderp's ExLlamaV3](https://github.com/turboderp-org/exllamav3).
-The Python package is still `exllamav3`. Three layers make up the tree. Most confusion about
-"what this fork changes" comes from treating them as one, so every other document names the
-layer it talks about.
+This repository (`Pablo-Aguiar/rocm_exl3`) is a ROCm-validated fork of
+[turboderp's ExLlamaV3](https://github.com/turboderp-org/exllamav3) bundling an OpenAI-compatible
+server, the llama.cpp WebUI, and targeted Python library hardening. The Python package name remains
+`exllamav3`.
 
-| Layer | Git range | Maintainer | Content |
+## Repository layers
+
+| Layer | Reference | Maintainer | Content |
 |---|---|---|---|
-| **0: upstream base** | tag `v1.5.3` (`d3739fd3`, 2026-09-27) | turboderp | The CUDA project. |
-| **A: ROCm port** | `v1.5.3..main` (105 commits; `main` = `upstream/main` = `5226de53`, 2026-10-02) | [CarouselAether/rocm_exl3](https://github.com/CarouselAether/rocm_exl3) | Shim, kernel siblings, `rocm_py` patches, server, tools, bench. Developed on gfx1151 (Strix Halo). |
-| **B: this fork** | `main..develop` (117 commits, 2026-10-03 to 2026-10-12) | Pablo Aguiar (`origin` = `Pablo-Aguiar/rocm_exl3`) | Bug fixes found on gfx1100, 49 turboderp backports, server and WebUI features, documentation. Developed on an RX 7900 XT (gfx1100). |
+| **Upstream engine (current)** | tag `v1.7.2` (`896a4f12`) | [turboderp-org/exllamav3](https://github.com/turboderp-org/exllamav3) | Core inference engine, 81 model architectures, and native ROCm C++/HIP backend (190 TUs, unmodified here). |
+| **Fork layer (`develop`)** | `v1.7.2` + fork commits (`L-045`–`L-051`) | Pablo Aguiar (`origin`) | 9 hardened Python files in `exllamav3/`, bundled server (`rocm_tools/exl3_server/`), llama.cpp WebUI (`rocm_tools/exl3_webui/`), portable GPU gate (`bench/gate_min.sh`), and documentation (`docs/`). |
+| **Legacy ROCm layer (archived)** | `main` (`5226de53`, based on `v1.5.3`) | [CarouselAether/rocm_exl3](https://github.com/CarouselAether/rocm_exl3) | Original RDNA port, `rocm_py` patches, server origin, and tools. Superseded by upstream's native ROCm backend (`ADR-008`, 2026-12-14); `main` stays untouched as mirror. |
 
-Records of every significant change, layer by layer, are in [../changes/](../changes/README.md).
-The chronological story is in [HISTORY.md](HISTORY.md). Divergences from upstream, file by
-file, are in [DIVERGENCES.md](DIVERGENCES.md).
+Change records live in [../changes/](../changes/README.md), chronological history in
+[HISTORY.md](HISTORY.md), and upstream divergences in [DIVERGENCES.md](DIVERGENCES.md).
 
 ## Relationship to upstream projects
 
-- **turboderp-org/exllamav3** (remote `turboderp`, fetch-only).
-  - Layer A tracks its tags: v1.3.0 → v1.4.1 → v1.4.4 → v1.5.0 → v1.5.3.
-  - Layer B cherry-picks its fixes made after v1.5.3.
-  - At the 2026-10-17 fetch, turboderp `master` is `a3bfbfd0` (v1.6.3). It is 265 commits
-    (235 non-merge) past v1.5.3. Develop carries 49 of them as `cherry-pick -x` (50
-    "cherry picked from" lines).
-  - **turboderp v1.6.0 ships its own native ROCm backend.** It uses a different layout, but the
-    same directory name `exllamav3_ext/rocm/`. Whether to keep layer A or move to that backend is
-    an open decision (ADR-008 in [DECISIONS.md](DECISIONS.md)).
-- **CarouselAether/rocm_exl3** (remote `upstream`, fetch-only).
-  - `main` has not moved since `5226de53` (2026-10-02).
-  - The `rdna4` branch (`b5151ad0`, gfx12 WMMA) and the `rocm-10` branch (`97063b3a`) are not
-    merged here.
-- **llama.cpp.** The WebUI under `rocm_tools/exl3_webui` is built from a pinned llama.cpp
-  revision (`6a1a922d…`); see [`rocm_tools/exl3_webui/UPSTREAM.md`](../../rocm_tools/exl3_webui/UPSTREAM.md).
-- **rocm_wmma_gemm** (Adel Johar, MIT, `ea3aa74`) is vendored under
-  `exllamav3_ext/rocm/vendor/`.
+- **turboderp-org/exllamav3** (remote `turboderp`, fetch-only): engine base (`v1.7.2` `896a4f12`).
+  No upstream C++/HIP/CUDA file is edited here. All 9 modified Python files are tracked with removal
+  criteria in [`rocm_patches/UPSTREAM_PY_CHANGES.md`](../../rocm_patches/UPSTREAM_PY_CHANGES.md).
+- **CarouselAether/rocm_exl3** (remote `upstream`, fetch-only): mirrored on `main` (`5226de53`);
+  origin of the fork's server, tools, and early ROCm work.
+- **llama.cpp:** the WebUI under `rocm_tools/exl3_webui/` is built from a pinned llama.cpp revision
+  (`6a1a922d…`); see [`rocm_tools/exl3_webui/UPSTREAM.md`](../../rocm_tools/exl3_webui/UPSTREAM.md).
+- **`rocm_wmma_gemm`** (Adel Johar, MIT) and **Flash Linear Attention** (MIT): vendored upstream
+  under `exllamav3/exllamav3_ext/rocm/vendor/rocm_wmma_gemm/` and `exllamav3/vendor/fla/`.
 
 ## Platform matrix
 
-Evidence labels are defined in [../changes/README.md](../changes/README.md).
-
 | Platform | Status | Evidence |
 |---|---|---|
-| gfx1100 (RX 7900 XT, 20 GB), ROCm 10 pip SDK, HIP 7.15, torch 2.15 nightly, Python 3.14, Linux | **Daily use by this fork** | Validated: server/WebUI suites, ~1000 pytest cases, CPU MoE half-rate checks (2026-10-16). Proven in serving: Qwen3.8-27B, Qwen3.8-Flash-Next (with `-mcl`, `-mtp`, `-vision`). |
-| gfx1151 (Strix Halo, Radeon 8060S), ROCm 7.2.4 and ROCm 10 wheels | Layer A's development platform | Reported: 879-test gates, PPL baselines, a regression suite, performance tables. Not re-run here. |
-| gfx1101, gfx1200, gfx1201 | Compile-only | Reported: `hipcc_probe --all` 134/134 (`dcc2f053`). RDNA4 runs MoE on the per-expert path (C-010). |
-| gfx1150 | Unknown | turboderp `cf15c604` reports grid-barrier hangs in its own GEMM grid sizing. This fork's GEMM grids never exceed one block per WGP; the MoE kernel sizes its grid from the occupancy query (capped at 2 per WGP), so on a hang try `EXL3_ROCM_MOE_BPS=1` (UPSTREAM_BACKPORTS "F1.6"). |
-| Windows | Not validated | Arena tests simulate Windows only. |
-| Tensor parallelism | Not available on ROCm | `parallel/` is excluded from the build. |
-| CUDA | Builds upstream's code path untouched | Reported by layer A (source counts). Not exercised by this fork. |
+| **gfx1100** (RX 7900 XT, 20 GB), Linux, ROCm 10.0 pip SDK (HIP 7.15), torch `2.13.0+rocm10.0.0`, Python 3.14 | **Validated daily target** | `gate_min.sh` tiers 1–4 PASS (7,411 pytest cases, WMMA golden 27/27, WMMA GEMM 56/56); live validation and alternating A/B on `Qwen3.8-27B`, `Qwen4-35B-A3B`, `Qwen3.8-Flash-Next`, and `Hy4-flash B3` ([TESTING.md](TESTING.md)). |
+| **gfx1101, gfx1102, gfx1150, gfx1151, gfx1200, gfx1201** | **Upstream native ROCm (untested here)** | Built and supported by upstream v1.7.2; not exercised on hardware in this fork. |
+| **CUDA** | **Upstream untouched** | Zero C++/CUDA diffs from `v1.7.2`; not exercised here. |
+| **Windows / multi-GPU TP / RDNA conversion** | **Not validated here** | Arena unit tests simulate Windows only; multi-GPU TP and `convert.py` are untested on RDNA here. |
 
 ## What runs where
 
-- **Library:** `exllamav3/`, upstream code plus the `rocm_py` patches applied at import.
-- **Extension:** `exllamav3_ext`, built by `setup.py`'s `HIPBuildExtension`. Upstream sources are
-  compiled as-is, except the 20 `ROCM_EXCLUDE` entries, which are replaced by `rocm/*_rdna.*`
-  siblings. See [ARCHITECTURE.md](ARCHITECTURE.md).
-- **Server:** `rocm_tools/exl3_server/server.py`, an OpenAI- and llama.cpp-compatible HTTP
-  server. It starts the WebUI auxiliary (`rocm_tools/exl3_webui/server.mjs`) by default.
-- **Tools and gates:** `rocm_tools/` and `bench/`. Many still assume CarouselAether's machine; see
-  [TOOLS.md](TOOLS.md) and [TESTING.md](TESTING.md).
+- **Library & extension (`exllamav3/`, `exllamav3_ext`):** upstream v1.7.2 native ROCm build
+  (`setup.py` + `exllamav3/util/cuda_flags.py`) plus the 9 hardened Python files.
+- **Server (`rocm_tools/exl3_server/`):** FastAPI OpenAI- and llama.cpp-compatible server supporting
+  `<think>`, Hy4 (`<thought>`), OpenAI Harmony (`gpt-oss`), and Muse-Glimmer, plus vision and tool
+  calling. Launches the WebUI by default.
+- **WebUI (`rocm_tools/exl3_webui/`):** dependency-free Node 22+ proxy over the built llama.cpp UI,
+  with workspace-confined tools and optional MCP CORS proxy.
+- **Verification (`bench/gate_min.sh`, `rocm_tools/`):** portable 4-tier gate (server/WebUI, static
+  + WMMA golden, 200 pytest modules, WMMA GEMM).
 
 ## Where to go next
 
 | Goal | Document |
 |---|---|
-| Build and install | [`README.md`](../../README.md) ("Install"), [DEVELOPMENT.md](DEVELOPMENT.md) |
-| Understand the ROCm mechanisms | [ARCHITECTURE.md](ARCHITECTURE.md), [`RDNA_NOTES.md`](../../exllamav3/exllamav3_ext/rocm/RDNA_NOTES.md) |
-| Turn a fork behaviour off | [ENV_VARS.md](ENV_VARS.md), [PATCHES.md](PATCHES.md) |
-| Diagnose a crash or NaN | [KNOWN_ISSUES.md](KNOWN_ISSUES.md) |
-| Sync with upstream | [DEVELOPMENT.md](DEVELOPMENT.md), [`UPSTREAM_BACKPORTS.md`](../../rocm_patches/UPSTREAM_BACKPORTS.md) |
-| Next steps | [PLAN.md](PLAN.md) |
+| Install and run | [`README.md`](../../README.md), [`rocm_tools/exl3_server/README.md`](../../rocm_tools/exl3_server/README.md) |
+| Release summary and migration notes | [RELEASE_NOTES.md](RELEASE_NOTES.md) |
+| Upstream Python delta | [`rocm_patches/UPSTREAM_PY_CHANGES.md`](../../rocm_patches/UPSTREAM_PY_CHANGES.md), [DIVERGENCES.md](DIVERGENCES.md) |
+| Testing and measurements | [TESTING.md](TESTING.md) |
+| Known issues and limits | [KNOWN_ISSUES.md](KNOWN_ISSUES.md) |
+| Decisions and workflow | [DECISIONS.md](DECISIONS.md), [DEVELOPMENT.md](DEVELOPMENT.md) |

@@ -5,9 +5,13 @@ integer") from inside Generator.iterate(), outside the per-job error containment
 AsyncGenerator.error and failed every later request until restart.
 """
 import math
+import pytest
+import torch
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from exllamav3.generator.draft_confidence import DraftConfidenceCalibrator
+
+pytestmark = pytest.mark.nogpu
 
 
 def _trained():
@@ -39,3 +43,12 @@ def test_estimate_during_burn_in():
     cal = DraftConfidenceCalibrator(0.6)
     assert cal.estimate(1.0) == 1.0         # no statistics yet: drafting keeps full windows
     assert cal.estimate(math.nan) == 0.0    # except past a non-finite score
+
+
+def test_block_draft_confidence():
+    cal = DraftConfidenceCalibrator(0.6)
+    for value in (math.nan, math.inf, -math.inf):
+        assert cal.block_window(torch.tensor([[value, 3.5]])) == 0
+        assert cal.block_window(torch.tensor([[3.5, value]])) == 1
+        assert cal.block_window(torch.tensor([[value, 3.5], [3.5, 3.5]])) == 2
+    assert _trained().block_window(torch.tensor([[3.5, 0.5]])) == 1

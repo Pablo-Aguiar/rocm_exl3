@@ -1071,3 +1071,202 @@ notes).
 - **Not covered by the check:** home-relative paths (`~/...`; most are generic), commit metadata.
 - **Validation:** **Validated**: `rocm_tools/check_private_info.py` clean on `develop` and its
   `--self-test` (13 cases).
+
+### L-045 Native ROCm and Hy4-flash
+
+- **Status.** Experimental on `feat/modernizacao-172`. The service and release branches use their existing builds.
+- **Base.** Integrate turboderp v1.7.2 (`896a4f12`) over `develop` (`b5536591`). Use the package,
+  native HIP sources, source selector and build system from the tag together. The old Python patch
+  layer and hand-maintained kernel replacements belong to the legacy line. The CI comparison pins the
+  selector, build script and registry to the audited tag. Review that baseline on each update.
+- **Build.** Use a fresh Python 3.14 environment with the ROCm 10 development SDK, torch 2.13
+  for gfx1100, setuptools, wheel and ninja. Set `ROCM_HOME` and `ROCM_PATH` to the SDK root.
+  Build on disk in a disposable copy of the candidate (torch generates files next to the sources).
+  Run `PYTORCH_ROCM_ARCH=gfx1100 python setup.py egg_info --tag-build=+rocmexl3.3 bdist_wheel`
+  in that environment. Install the resulting wheel outside the checkout. Verify the distribution
+  version, loaded extension, architecture registry and the Python package directory before serving.
+- **Server.** Apply the MIT-licensed standalone server changes from `0ff8db7` through `8f68d229`
+  (Pablo Aguiar, based on CarouselAether's server). Reconcile the fork's request limits,
+  cancellation, multiple choices, final usage event, Harmony history and fatal-exit policy.
+  The SSE response owns cancellation until its iterator starts. Recovery is opt-in and requires
+  successful shutdown of the previous generator. DDS rejects non-finite confidence values in
+  sequential and block drafting (L-004). The Hy4 template, reasoning and native tool tags use `hy4.py`.
+- **Checks.** Run the server's plain-script tests independently, and run
+  `test_review_2026_12_01.py` with pytest. Tier 1 checks that each required script reports passes. Exercise full-cache Hy4-flash text generation,
+  prefix reuse, streaming, disconnect and a subsequent request. Keep circular MLA experimental.
+  Remaining work includes downstream patch review and the four-model release matrix.
+- **Validated on gfx1100, 2026-12-13.** 81 installed registry entries matched the tag.
+  The CPU run passed 273 server checks and four draft-confidence cases. Hy4-flash B3
+  generated text with and without MTP. Both profiles streamed, cancelled and served another
+  request. With MTP and DDS the second long prompt reused 40,565 of 40,582 tokens and both
+  archive codes matched. The worker and server loaded the same extension. The memory tracker
+  warned about one shared segment on each shutdown. Both names disappeared after cleanup.
+  Per-job sampling error containment (L-020) was still missing at this milestone.
+
+### L-046 Restore per-job sampling containment on v1.7.2
+- **Problem.** The engine update dropped L-020. A sampler or filter error in the middle
+  request reached all three consumers and poisoned the next request. The failed async run
+  retained three of 32 cache pages and three of four recurrent slots.
+- **Solution.** Preserve one row per decoding job through batched readback and serial draft
+  verification. Skip failed jobs in the sparse head, confidence updates and recurrent carry.
+  Immediately on failure, restore the valid prefix length and discard speculative writes
+  before the next request can adopt a page hash published in this round. Keep shared prefix references.
+  Reap each failed job once before releasing completed jobs. Device faults and non-finite
+  forward logits still escape because a shared cache may be compromised.
+- **Tests.** `tests/test_sampling_error_class_.py` and `tests/test_sampling_containment_cpu_.py`
+  exercise the classifier and row ordering. The fork's CPU tests use the tag's `nogpu`
+  marker. Generator stubs model the current draft budget, pipeline and paired state.
+  On gfx1100 with Qwen3.8-27B the previous six-scenario check failed five cases on
+  `00b28b8a`. The extended `rocm_tools/sampling_containment_check.py` passed seven of
+  seven including the n-gram filter case. Both failures occurred at the second position of
+  a four-token window with three active requests. The classifier follows explicit causes
+  and implicit exception contexts. `tests/test_sampling_failed_pages.py` covers page boundaries, shared pages and
+  cache salts. Real DFlash and multi-device inference still need testing.
+
+### L-047 Check text constraints on the final token
+- **Problem.** The length limit and filter completion flushed text before checking stop
+  and banned strings. A banned character split across several tokens could leave a partial
+  byte sequence in the response after rollback.
+- **Solution.** Preserve special stop-token precedence. Decode held pieces together and
+  resolve complete strings before emitting the final event. A completed stop string cuts
+  the text at the marker. A completed ban on the final token suppresses the offending
+  span and ends the job, avoiding an unbounded resampling loop. With budget left, the
+  existing retry mechanism applies. Track the held character from its first token so the
+  sequence, filter and probability buffers rewind together.
+- **Tests.** `tests/test_terminal_strings.py` covers terminal and nonterminal sampling,
+  filters, requeue at the limit, page boundaries and UTF-8. The CPU API harness checked
+  80 responses across the native, text and chat endpoints with and without streaming.
+  It found 40 exposed markers at the limit before the fix and none afterwards. A further
+  72 checks used the Hy4 tokenizer with prescribed samples.
+- **Limits.** A ban coinciding with filter completion can leave truncated structured
+  output even though the event keeps the original end reason. The native token list
+  retains sampled stop IDs as before. Nonterminal requeues under banned strings are
+  handled in L-049. This evidence covers text generation only.
+
+### L-048 Isolate errors during filter activation and scheduling
+- **Problem.** A filter raising during attach, reset or background worker selection
+  could stop every consumer of an asynchronous generator.
+- **Solution.** Activate before claiming batch and cache resources. Charge fairness
+  skips only after a successful start. Use the sampling error classifier for
+  filter scheduling, drain outstanding filter work and keep each failed row in
+  place through the round. Device failures still terminate the generator.
+- **Tests.** `tests/test_filter_activation.py` exercises both admission orders,
+  recurrent and plain caches, worker selection, outstanding futures and fatal
+  errors. The external async reproduction checks both the neighboring request
+  and a subsequent request on the same generator. All 43 new CPU checks passed.
+  On gfx1100 the Qwen3.8-27B run passed all seven L-020 scenarios and three
+  additional async cases for attach, reset and background worker selection.
+- **Limits.** Applications must retire the generator after a fatal error. Filter
+  callbacks must return or raise so outstanding work can be joined.
+
+### L-049 Keep banned-string checks across a requeue and defer page publication
+- **Problem.** A token at the requeue boundary bypassed banned-string matching, and
+  carrying a partial match or split UTF-8 character into the next segment's prompt
+  made it impossible to rewind. Independently, completing a cache page on a
+  token still pending a banned-string check could publish and deduplicate onto a
+  neighboring job's shared page before a rewind truncated it (256 to 255) or cleared
+  an unreferenced cached page with the same hash; settling a pending split-character
+  hold (`settle_checkpoint`) could also expose that page or drop finalized deferred
+  pages on partial advance (`j < last`).
+- **Solution.** Under active banned strings, decide nonterminal requeues after text
+  checks: clean tokens requeue immediately, while an open partial match or split
+  UTF-8 character stays in the current segment using a bounded reserve
+  (`min(reserve, spare, remaining)`) and checking room for the next forward pass plus
+  a full draft window (`segment_has_room`). When room runs out, rewind the whole hold
+  (after adopting repaired UTF-8 text for `suppressed_text`) so no unprotected partial
+  prefix is emitted and resampling excludes the hold's opening token; a rewind and a
+  requeue never consume the same draft window. Hold pages completed by an unchecked
+  token in `unchecked_pages` (checked before `checkpoint["offset"] > 0`), publish
+  `deferred_pages` before `unchecked_pages` on EOS/requeue, and publish finalized
+  `deferred_pages` when `settle_checkpoint` advances past a completed page. After any
+  non-terminal rewind (direct match or `hold()` fallback), restored `held_*` buffers
+  still pass through stop-string checking before deciding whether to emit, so a held
+  partial stop-string prefix is preserved with its metadata across resamples. Without
+  banned strings, page-aligned scheduling and allocation are unchanged.
+- **Tests.** `tests/test_requeue_strings.py` (155 cases) and
+  `tests/test_terminal_strings.py` (131 cases) cover page boundaries, split UTF-8,
+  adversarial fallback resamples, partial stop-string preservation across banned-string
+  rewinds, shared and cached pages, `stop_token` hash chaining, partial
+  `settle_checkpoint` advances, metadata (`return_probs`, `return_top_tokens`,
+  `return_logits`), multi-segment filter replay, MTP margin and bounded reserves (286
+  CPU/GPU checks passed). On the desktop GPU: 455 fork + 116 upstream CPU cases, 8/8
+  concurrent shared-page checks, 630/630 boundary combinations (234 requeues, 0 errors;
+  38 differences on `e451f0af`), 80 API + 72 Hy4 tokenizer cases, Tier 1 server + WebUI
+  PASS, and 10/10 Qwen3.8-27B GPU scenarios with 0 kernel alerts.
+- **Limits.** A deferred hold can delay a requeue past the aligned recurrent/MTP
+  checkpoint boundary, missing exact stash reuse on the next segment. Calling
+  `set_banned_strings()` mid-segment on a job queued without banned strings carries no
+  hold reserve until the next requeue, so holds at the boundary are suppressed more
+  aggressively (without leaking). Live GPU verification with `Generator.iterate()` and
+  real MTP drafting (`Qwen3.8-27B`, `-mtp -ndt 3`, `recurrent_checkpoint_interval=256`,
+  `max_rq_tokens=256`) passed (3 requeues, 88 banned-string rewinds, 322 holds,
+  0 leaks, page table and recurrent slots intact across follow-up, prefix reuse and
+  mid-generation cancel; work-log `rocm_exl3-work-2026-12-13/modernizacao/m4/`).
+
+### L-050 Guard recurrent slot ownership, idle flushes, and constructor validation
+- **Problem.** After closing or superseding a `Generator` / `AsyncGenerator` over a
+  reused `Cache`, a late `cancel()`, `clear_queue()`, `idle_work()` or direct
+  `state.free()` from the retired owner could return a recurrent slot already
+  reassigned to the replacement owner (duplicating `free_list` entries and colliding
+  active slots) or flush overwritten VRAM pages to the disk tier. In addition,
+  `Generator.__init__` incremented `cache.owner_serial` before validating
+  `num_draft_tokens`, `max_chunk_size`, `max_history`, `disk_cache_dir`, checkpoint
+  intervals and `draft_confidence`, invalidating a live owner on a rejected
+  construction.
+- **Solution.** Stamp each allocated recurrent state in `Cache` with a generation
+  incremented by `reset_states()`, and make `Cache.release_state()` idempotent and
+  generation-checked. Add `Generator._owns_cache()` (covering `cache` and
+  `draft_cache`) and `_closed` guards in `cancel()`, `clear_queue()`, `enqueue()`,
+  `iterate()`, `has_idle_work()`, `flush_cache_to_disk()` and `close()`; make `close()`
+  release every remaining resource even if an earlier step raises and leave a
+  replacement generator's `model.pipeline` intact. Guard `AsyncGenerator.cancel()` on
+  `not self._closed` while still waking parked consumers. Validate
+  `num_draft_tokens >= 0`, `max_chunk_size >= PAGE_SIZE`, `draft_cache is not cache`,
+  `disk_cache_dir`, `max_history`, positive page-aligned checkpoint intervals, and
+  `draft_confidence` (rejecting `draft_cache is cache` even when `draft_model is None`)
+  before claiming ownership, clean up partially allocated host resources if a later
+  constructor step fails, run `_flush_to_disk_inner()` under `@torch.inference_mode()`
+  so `close()` outside inference mode can flush inference-mode CPU cache slots, and
+  clear `draft_sample_pinned` in `close()`.
+- **Tests.** `tests/test_cache_slot_ownership.py` (13 cases: late cancel,
+  `clear_queue`, double release, async close + replacement + consumer wake-up, fatal
+  error, failed constructors incl. aliased `draft_cache` and zero/negative checkpoint
+  intervals, `draft_cache` ownership, superseded idle flush, partial `close()` error,
+  and inference-mode disk flush outside `inference_mode`): 13/13 passed on CPU and GPU.
+- **Limits.** `Generator.close()` drops remaining jobs without returning their
+  recurrent slots to `cache.free_list` (a replacement `Generator` calls
+  `cache.reset_states()` automatically; callers reusing a `Cache` directly without a
+  new `Generator` must call `cache.reset_states()` first).
+
+### L-051 Port L-043 RowTable, TableEmbedding, and host-lock interrupt hardening
+- **Problem.** On the native v1.7.2 base, `TableEmbedding.decode()` crashed with a
+  zero-element reshape error on mixed multimodal batches containing an image-only row
+  (`U == 0`); `RowTable` lacked 2D shard shape/dtype validation, Ctrl+C (`SIGINT`)
+  protection around staging-set ownership, upload-event recording on decode/upload
+  failures, and multi-handle C++ gather draining on error or `SIGINT` in
+  `_retire_decode`, `_gather_rows`, `_gather_rows_async`, `prefetch_decode`, and
+  `lookup`; and `util.memory.lock_host_tensors()` / `RowTable.open(..., lock=True)`
+  lacked `SIGINT` rollback for partially locked ranges.
+- **Solution.** Restored `exllamav3/util/sigint.py` (`defer_sigint`); added `U == 0` /
+  `ids.numel() == 0` guards in `TableEmbedding` (`exllamav3/modules/embedding.py`);
+  added 2D shard and shape/dtype assertions, `_make_room`/`_take_pin` split preserving
+  v1.7.2's `_decode_pending`, `_wait_handles`/`_drain_handles` with pop-before-wait
+  semantics and `failed`-entry draining, `defer_sigint()` around staging-set,
+  `ngram_gather_start_cpu`, `_gather_rows` handle handoff (with `finally` draining),
+  and host-lock ownership transitions, invalidate and drain failed `_decode_pending`
+  entries in `_retire_decode()` on concurrent short-read + `SIGINT`, and record upload
+  events (or retire unguarded pins) on failure paths in `exllamav3/modules/row_table.py`; added
+  `defer_sigint()` + `BaseException` rollback to `lock_host_tensors()` in
+  `exllamav3/util/memory.py`. Adapted `tests/test_qwen4_review_r2_.py` and
+  `tests/test_row_table_and_ngram_dim_.py` to native `memory.lock_host_tensors`,
+  `RowTable.open(lock=True)` and unmodified upstream C++.
+- **Tests.** GPU desktop runs: `tests/test_qwen4_review_r2_.py` 28/28,
+  `tests/test_row_table_and_ngram_dim_.py` 12/12,
+  `tests/modules/embedding/test_row_table_tp_export.py` 12 passed (2 skipped on low
+  `RLIMIT_MEMLOCK`), `tests/modules/embedding/test_embedding_table.py` 64/64,
+  `tests/test_cache_slot_ownership.py` 13/13, `tests/test_routing_f32_contracts_.py` 1/1,
+  and `tests/test_dsv4_compressor_overlap_.py` 1/1.
+- **Limits.** Upstream C++ (`exllamav3/exllamav3_ext/`) remains unmodified to keep the
+  native 190-TU build identical to `896a4f12`: `routing_std_logits` checks only dim 0
+  of `bias`/`per_expert_scale` (not 1D rank) and `ngram_dequant` does not assert
+  cross-device `out` mismatch (Python callers allocate `out` on `rows.device`).

@@ -4,11 +4,11 @@ python test_dry.py
 
 - IDs outside the vocabulary (image embeddings at FIRST_MM_EMBEDDING_INDEX and up, negative padding)
   act as sequence breakers and are never candidates. They used to index past the logits inside the
-  shared generator loop, which then failed every later request (docs/changes/reviews.md R-003).
+  shared generator loop, which then failed every later request (rocm_exl3 review R-003).
 - Breaker tokens are not penalized themselves, as in the text-generation-webui reference and the
-  library's SS_DRY (R-009).
-- The breaker-set cache is bounded (R-011); invalid sampling values are a 400 before any job exists;
-  /health reports a generator that has died (R-010)."""
+  library's SS_DRY (rocm_exl3 R-009).
+- The breaker-set cache is bounded (rocm_exl3 R-011); invalid sampling values are a 400 before any job exists;
+  /health reports a generator that has died (rocm_exl3 R-010)."""
 
 import sys
 from pathlib import Path

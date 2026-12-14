@@ -1,4 +1,4 @@
-// WMMA layout + regression gate for rocm/rdna_wmma.hip.h (gfx11, wave32).
+// WMMA layout + regression gate for rocm/rdna_wmma.cuh (gfx11, wave32).
 //
 // Everything on the device goes through the production helpers in the shipped
 // header (load_matrix_a/b*, mma_sync*, load_accumulate_c*, store_matrix_c*);
@@ -62,7 +62,7 @@
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>
 #include <hip/hip_bf16.h>
-#include "../exllamav3/exllamav3_ext/rocm/rdna_wmma.hip.h"
+#include "../exllamav3/exllamav3_ext/rocm/rdna_wmma.cuh"
 #endif
 
 // =============================================================================

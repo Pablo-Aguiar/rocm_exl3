@@ -56,10 +56,11 @@ def test_default_budget_never_requeues():
 
 
 def test_injection_drops_the_banned_string_checkpoint():
-    src = inspect.getsource(Job.constrain_output_now)
-    assert "self.checkpoint = None" in src, \
-        "constrain_output_now no longer drops the banned-string checkpoint: a rewind could cross an injection"
-
+    job = Job(input_ids = torch.tensor([[1, 2]]), max_new_tokens = 8)
+    job.generator = SimpleNamespace()
+    job.checkpoint = {"deferred_pages": []}
+    job.constrain_output_now(torch.tensor([[3]]))
+    assert job.checkpoint is None
 
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

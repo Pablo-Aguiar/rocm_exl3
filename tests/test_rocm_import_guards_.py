@@ -1,10 +1,11 @@
 """
-ROCm import guards (docs/fork/DECISIONS.md ADR-006, ADR-015).
+ROCm import guards on native v1.7.2:
 
-- A missing extension, or one that cannot be loaded (e.g. built against another torch), is an
-  ImportError with build instructions; the CUDA-only JIT fallback is never started on ROCm.
-- A rocm_py patch that fails to apply is printed at import; for a correctness patch (or any patch
-  under EXL3_ROCM_STRICT=1) the import raises, naming the switch that skips it.
+- No legacy exllamav3/rocm_py monkeypatch package exists on the native backend.
+- An unloadable precompiled exllamav3_ext (e.g. ABI mismatch / corrupt binary) raises ImportError
+  instead of silently falling through to JIT compilation.
+- When exllamav3_ext is absent and no ROCm GPU or PYTORCH_ROCM_ARCH is configured, ext.py raises a
+  clear RuntimeError before invoking torch.utils.cpp_extension.load().
 
 The extension cases shadow exllamav3_ext from a temporary directory in a child process. No GPU work.
 """
@@ -16,9 +17,11 @@ sys.path.insert(0, REPO)
 import pytest
 import torch
 
-pytestmark = pytest.mark.skipif(not torch.version.hip, reason = "ROCm build only")
+pytestmark = [
+    pytest.mark.nogpu,
+    pytest.mark.skipif(not torch.version.hip, reason = "ROCm build only"),
+]
 
-# torch.utils.cpp_extension.load must never be reached; if it is, the child says so
 CHILD = r"""
 import sys, torch.utils.cpp_extension as ce
 def no_jit(*a, **k):
@@ -29,76 +32,48 @@ try:
 except ImportError as e:
     print("IMPORT ERROR:", e)
     raise SystemExit(0)
+except RuntimeError as e:
+    print("RUNTIME ERROR:", e)
+    raise SystemExit(0)
 print("IMPORTED")
 """
 
 
-def _child(shadow_dir):
+def _child(shadow_dir, extra_env = None):
     env = dict(os.environ, PYTHONPATH = os.pathsep.join([shadow_dir, REPO]))
+    if extra_env:
+        for k, v in extra_env.items():
+            if v is None:
+                env.pop(k, None)
+            else:
+                env[k] = v
     r = subprocess.run([sys.executable, "-c", CHILD], env = env, capture_output = True, text = True,
                        timeout = 300, cwd = shadow_dir)
     return r.returncode, r.stdout + r.stderr
 
 
-def test_missing_extension_raises_with_guidance():
+def test_legacy_rocm_py_absent():
+    assert not os.path.exists(os.path.join(REPO, "exllamav3", "rocm_py"))
+
+
+def test_missing_extension_without_visible_gpu_or_arch_raises_before_jit():
     with tempfile.TemporaryDirectory() as d:
-        # A pure-Python module of that name is "not a precompiled extension"
+        # A pure-Python module of that name is not a precompiled extension
         open(os.path.join(d, "exllamav3_ext.py"), "w").write("")
-        code, out = _child(d)
+        code, out = _child(d, {
+            "HIP_VISIBLE_DEVICES": "",
+            "CUDA_VISIBLE_DEVICES": "",
+            "PYTORCH_ROCM_ARCH": None,
+        })
     assert "JIT CALLED" not in out, out
-    assert code == 0 and "IMPORT ERROR" in out and "is not installed" in out, out
-    assert "build_rocm10.sh" in out
+    assert code == 0 and "RUNTIME ERROR" in out and "PYTORCH_ROCM_ARCH" in out, out
 
 
-def test_unloadable_extension_raises_with_guidance():
+def test_unloadable_extension_raises_import_error_without_jit():
     with tempfile.TemporaryDirectory() as d:
         # An extension file that the loader rejects, as an ABI mismatch would
         suffix = sysconfig.get_config_var("EXT_SUFFIX")
         open(os.path.join(d, "exllamav3_ext" + suffix), "wb").write(b"not an ELF file")
         code, out = _child(d)
     assert "JIT CALLED" not in out, out
-    assert code == 0 and "cannot be loaded" in out and "build_rocm10.sh" in out, out
-
-
-def test_patch_failure_policy(capsys, monkeypatch):
-    from exllamav3 import rocm_py
-    monkeypatch.delenv("EXL3_ROCM_STRICT", raising = False)
-    ok = ["arch_list.maybe_set_arch_list_env -> no-op"]
-    rocm_py._report_failures(ok)
-
-    # A performance patch: printed, not fatal
-    rocm_py._report_failures(ok + ["!! FAILED DSA retune patch: AttributeError: x"])
-    assert "DSA retune patch" in capsys.readouterr().err
-
-    # A correctness patch: fatal, with the switch that skips it
-    with pytest.raises(RuntimeError) as e:
-        rocm_py._report_failures(ok + ["!! FAILED MLA LDS fit patch: AttributeError: y"])
-    assert "MLA LDS fit patch" in str(e.value) and "EXL3_ROCM_MLA_LDS_FIT=0" in str(e.value)
-
-    # Strict mode: any failure is fatal
-    monkeypatch.setenv("EXL3_ROCM_STRICT", "1")
-    with pytest.raises(RuntimeError) as e:
-        rocm_py._report_failures(ok + ["!! FAILED DSA retune patch: AttributeError: x"])
-    assert "EXL3_ROCM_STRICT=1" in str(e.value)
-
-
-def test_status_reports_failures(monkeypatch):
-    from exllamav3 import rocm_py
-    monkeypatch.delenv("EXL3_ROCM_STRICT", raising = False)
-    s = rocm_py.status(["arch_list.maybe_set_arch_list_env -> no-op",
-                        "!! FAILED DSA retune patch: AttributeError: x",
-                        "!! FAILED MLA LDS fit patch: AttributeError: y"])
-    assert s["applied"] == ["arch_list.maybe_set_arch_list_env -> no-op"]
-    assert s["failed"] == [
-        {"patch": "DSA retune patch", "error": "AttributeError: x", "correctness": False},
-        {"patch": "MLA LDS fit patch", "error": "AttributeError: y", "correctness": True},
-    ]
-    assert s["strict"] is False
-    live = rocm_py.status()
-    assert live["active"] and live["applied"] and not live["failed"]
-
-
-def test_real_patches_apply_cleanly():
-    from exllamav3 import rocm_py
-    failed = [p for p in rocm_py.apply() if p.startswith("!! FAILED")]
-    assert not failed, failed
+    assert code == 0 and "IMPORT ERROR" in out, out

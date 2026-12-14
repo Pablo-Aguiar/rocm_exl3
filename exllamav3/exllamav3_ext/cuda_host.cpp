@@ -42,6 +42,16 @@ void cuda_host_unregister(uintptr_t ptr)
     );
 }
 
+void cuda_memcpy_async(uintptr_t dst, uintptr_t src, size_t nbytes, int kind)
+{
+    TORCH_CHECK(kind == 1 || kind == 2, "cuda_memcpy_async: kind must be 1 (host to device) or 2 (device to host)");
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
+    cudaError_t cr = cudaMemcpyAsync(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(src), nbytes,
+                                     kind == 1 ? cudaMemcpyHostToDevice : cudaMemcpyDeviceToHost, stream);
+    consume_error(cr);
+    TORCH_CHECK(cr == cudaSuccess, "cudaMemcpyAsync failed: ", cudaGetErrorString(cr));
+}
+
 uintptr_t cuda_host_get_device_pointer(uintptr_t ptr)
 {
     // Device-side alias of memory registered with cudaHostRegisterMapped. Equal to the host
@@ -63,7 +73,14 @@ uintptr_t cuda_host_get_device_pointer(uintptr_t ptr)
 int cuda_device_get_attribute(int attr, int device)
 {
     int value = 0;
+#if defined(USE_ROCM)
+    // The caller passes CUDA's cudaDeviceAttr numbering (model_tp_cuda.py), which HIP's attribute enum does
+    // not share: translate the values in use rather than query whatever attribute HIP has at that number
+    TORCH_CHECK(attr == 91, "cuda_device_get_attribute: CUDA attribute ", attr, " has no HIP mapping here");
+    cudaError_t cr = cudaDeviceGetAttribute(&value, cudaDevAttrCanUseHostPointerForRegisteredMem, device);
+#else
     cudaError_t cr = cudaDeviceGetAttribute(&value, static_cast<cudaDeviceAttr>(attr), device);
+#endif
     consume_error(cr);
 
     TORCH_CHECK(

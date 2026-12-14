@@ -28,9 +28,9 @@ static const std::array<fp_quantize_tiles_kernel, 24> quantize_tiles_kernel_inst
 };
 #undef __
 
-// 160-length rows (n-gram embedding vectors), mul1 codebook only
-#define __(i) quantize_tiles_kernel_k##i##_cb2_l160()
-static const std::array<fp_quantize_tiles_kernel, 8> quantize_tiles_kernel_instances_l160
+// Embedding rows of any even length (one ring per row), mul1 codebook only
+#define __(i) quantize_tiles_kernel_k##i##_cb2_row()
+static const std::array<fp_quantize_tiles_kernel, 8> quantize_tiles_kernel_instances_row
 {
     __(1), __(2), __(3), __(4), __(5), __(6), __(7), __(8)
 };
@@ -46,9 +46,9 @@ static const std::array<fp_quantize_tiles_kernel, 24> quantize_tiles_optimized_i
 };
 #undef __
 
-// 160-length rows (n-gram embedding vectors), mul1 codebook only
-#define __(i) quantize_tiles_kernel_k##i##_cb2_l160(true)
-static const std::array<fp_quantize_tiles_kernel, 8> quantize_tiles_optimized_instances_l160
+// Embedding rows of any even length (one ring per row), mul1 codebook only
+#define __(i) quantize_tiles_kernel_k##i##_cb2_row(true)
+static const std::array<fp_quantize_tiles_kernel, 8> quantize_tiles_optimized_instances_row
 {
     __(1), __(2), __(3), __(4), __(5), __(6), __(7), __(8)
 };
@@ -95,12 +95,26 @@ bool quantize_tiles_use_optimized(int major, int minor, int K, int cb)
 {
     if (const char* env = std::getenv("EXL3_QT_OPTIMIZED"))
         return env[0] == '1';
+#if defined(USE_ROCM)
+    // HIP's major is the gfx generation (major == 12 would read as sm_120 on RDNA4), so RDNA gets its own
+    // rule: the dense specializations win at K = 1, 2, 3, 4, 5, 8 and at K = 7 with the 3INST/MCG codebooks;
+    // K = 6 and K = 7 mul1 run faster on the generic kernel. K = 1 and 2 fit the 64 KB LDS limit because the
+    // optimized kernel keeps only its cost arrays in shared memory there (QT_OPTIMIZED_COSTS_ONLY)
+    return K == 1 || K == 2 || K == 3 || K == 4 || K == 5 || (K == 7 && cb != 2) || K == 8;
+#endif
     if (major == 12) return true;
     if (major == 8 && minor == 9)
         return K == 1 || K == 2 || K == 4 || K == 5 || (K == 7 && cb == 0) || K == 8;
     if (major == 8 && minor == 6)
         return K == 1 || K == 2 || K == 4 || K == 5 || (K == 7 && cb != 2) || K == 8;
     return false;
+}
+
+// Row lengths the launch-length instances take: even (the two passes meet at L / 2), and long enough that a
+// 16-bit state never wraps onto itself at K = 1
+static bool qt_row_length_ok(int L)
+{
+    return L >= 16 && L <= 4096 && L % 2 == 0;
 }
 
 // Kernel and launch geometry for one (K, codebook, L) on the current device: which implementation,
@@ -120,11 +134,20 @@ static QtLaunch qt_launch(int device, int K, int cb, int L)
     const auto* props = at::cuda::getDeviceProperties(device);
     const bool optimized = quantize_tiles_use_optimized(props->major, props->minor, K, cb);
     const int edges = 65536 >> K;
-    const int cost_arrays = optimized && K == 1 ? 1 : (K >= 2 ? 2 : 0);
-    const int shmem = cost_arrays * edges * sizeof(half) + L * sizeof(half) + 64 + 128;
+    const int cost_arrays = optimized ? (K == 1 ? 1 : 2) : (K >= QT_SHARED_COSTS_MIN_K ? 2 : 0);
+    // The costs-only layout (ROCm) drops the staged input tile and the argmin scratch from the
+    // optimized kernels' shared memory; the generic kernels keep their layout
+    const int shmem = cost_arrays * edges * sizeof(half)
+        + (optimized && QT_OPTIMIZED_COSTS_ONLY ? 0 : L * sizeof(half) + 64 + 128);
     const auto& instances = optimized ? quantize_tiles_optimized_instances : quantize_tiles_kernel_instances;
-    const auto& instances_l160 = optimized ? quantize_tiles_optimized_instances_l160 : quantize_tiles_kernel_instances_l160;
-    auto kernel = L == 256 ? instances[K - 1 + 8 * cb] : instances_l160[K - 1];
+    const auto& instances_row = optimized ? quantize_tiles_optimized_instances_row : quantize_tiles_kernel_instances_row;
+    auto kernel = L == 256 ? instances[K - 1 + 8 * cb] : instances_row[K - 1];
+#if defined(USE_ROCM)
+    // Fail with a usable message rather than the attribute call's generic CUDA error
+    TORCH_CHECK(shmem <= (int) props->sharedMemPerBlock,
+                "quantize_tiles: K = ", K, " needs ", shmem, " bytes of shared memory, the device has ",
+                (int) props->sharedMemPerBlock);
+#endif
     cuda_check(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, shmem));
     cudaFuncAttributes attr;
     cuda_check(cudaFuncGetAttributes(&attr, kernel));
@@ -139,7 +162,8 @@ std::tuple<bool, int64_t> quantize_tiles_scratch(int device, int K, bool mcg, bo
 {
     const c10::cuda::CUDAGuard device_guard(device);
     TORCH_CHECK(K >= 1 && K <= 8, "quantize_tiles_scratch: K must be 1..8");
-    TORCH_CHECK(L == 256 || (L == 160 && mul1), "quantize_tiles_scratch: length 160 requires the mul1 codebook");
+    TORCH_CHECK(L == 256 || (qt_row_length_ok(L) && mul1),
+                "quantize_tiles_scratch: tile length must be 256, or an even row length with the mul1 codebook");
     auto launch = qt_launch(device, K, mul1 ? 2 : mcg ? 1 : 0, L);
     return {launch.optimized, (int64_t) launch.blocks_per_sm * DevCtx::instance().get_num_sms(device)};
 }
@@ -162,7 +186,7 @@ void quantize_tiles
 
     TORCH_CHECK_DIM(input_tiles, 2);
     const int L = input_tiles.size(1);
-    TORCH_CHECK(L == 256 || L == 160, "quantize_tiles tile length must be 256 or 160");
+    TORCH_CHECK(L == 256 || qt_row_length_ok(L), "quantize_tiles tile length must be 256 or an even row length");
     TORCH_CHECK_SHAPES_FULL(input_tiles, output_indices);
     TORCH_CHECK_SHAPES_FULL(input_tiles, output_tiles);
     TORCH_CHECK_DTYPE(input_tiles, kFloat);
@@ -172,7 +196,6 @@ void quantize_tiles
 
     const int edges = 65536 >> K;
     const int num_tiles = input_tiles.size(0);
-    if (!num_tiles) return;
 
     for (const auto& tensor : {input_tiles, output_tiles, output_indices, temp_costs, temp_edges})
     {
@@ -180,13 +203,17 @@ void quantize_tiles
         TORCH_CHECK(tensor.is_contiguous(), "quantize_tiles tensors must be contiguous");
     }
     TORCH_CHECK_DTYPE(temp_costs, kHalf);
-    TORCH_CHECK(temp_costs.numel() > 0, "quantize_tiles requires nonempty cost scratch");
-    int device;
-    cuda_check(cudaGetDevice(&device));
     int cb = 0;
     if (mcg) cb = 1;
     if (mul1) cb = 2;
-    TORCH_CHECK(L == 256 || cb == 2, "quantize_tiles length 160 requires the mul1 codebook");
+    TORCH_CHECK(L == 256 || cb == 2, "quantize_tiles row lengths require the mul1 codebook");
+
+    // No tiles: nothing to quantize, no scratch needed
+    if (!num_tiles) return;
+
+    TORCH_CHECK(temp_costs.numel() > 0, "quantize_tiles requires nonempty cost scratch");
+    int device;
+    cuda_check(cudaGetDevice(&device));
     const auto launch = qt_launch(device, K, cb, L);
     const bool optimized = launch.optimized;
     const auto kernel = launch.kernel;
@@ -228,7 +255,8 @@ void quantize_tiles
             ((uint16_t*) output_indices.data_ptr()) + (int64_t) L * batch_i,
             (half*) temp_costs.data_ptr(),
             (uint16_t*) temp_edges.data_ptr(),
-            lut
+            lut,
+            L
         );
         cuda_check(cudaPeekAtLastError());
     }
@@ -292,7 +320,8 @@ void quantize_tiles_frac
             ((uint16_t*) output_indices.data_ptr()) + (int64_t) L * batch_i,
             (half*) temp_costs.data_ptr(),
             (uint16_t*) temp_edges.data_ptr(),
-            nullptr
+            nullptr,
+            L
         );
         cuda_check(cudaPeekAtLastError());
     }
@@ -352,9 +381,12 @@ void decode
     TORCH_CHECK_DIM(input_indices, 2);
     TORCH_CHECK_SHAPES_FULL(input_indices, output_tiles);
     TORCH_CHECK_DTYPE(input_indices, kShort);
+    TORCH_CHECK(output_tiles.dtype() == at::kFloat || output_tiles.dtype() == at::kHalf,
+                "decode: output_tiles must be float or half");
 
     int rows = input_indices.size(0);
     int cols = input_indices.size(1);
+    if (!rows || !cols) return;
 
     dim3 blockDim(64);
     dim3 gridDim(CEIL_DIVIDE(cols, 64), rows);
@@ -470,6 +502,8 @@ void test_distribution
     cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
 
     TORCH_CHECK_DTYPE(input, kFloat);
+    TORCH_CHECK_DTYPE(dist_output, kFloat);
+    TORCH_CHECK_DTYPE_OPT(ref_output, kFloat);
 
     uint64_t numel = input.numel();
     float* ref_output_ptr = (float*) OPTPTR(ref_output);
@@ -477,6 +511,9 @@ void test_distribution
     TORCH_CHECK(num_bins <= MAX_BINS, "Too many bins");
     if (ref_output_ptr)
         TORCH_CHECK(num_bins == ref_output.value().numel());
+    // A normalized histogram needs at least one bin and one value
+    TORCH_CHECK(num_bins > 0, "test_distribution: empty histogram (no bins)");
+    TORCH_CHECK(numel > 0, "test_distribution: empty input, the distribution is undefined");
 
     test_distribution_kernel<<<1, NUM_THREADS_TD, 0, stream>>>
     (

@@ -13,10 +13,12 @@ import pytest
 from types import SimpleNamespace as NS
 from exllamav3.cache.dsa import DSV4LayerState
 
+pytestmark = pytest.mark.nogpu
+
 
 def _module(layer_type):
     # DeepSeek-V4-Flash geometry: head_dim 576 (rope 64), SWA window 128
-    m = NS(head_dim = 576, rope_head_dim = 64, layer_type = layer_type, sliding_window = 128)
+    m = NS(head_dim = 576, rope_head_dim = 64, layer_type = layer_type, sliding_window = 128, compressor = None)
     if layer_type in ("csa", "hca"):
         m.compress_rate = 4 if layer_type == "csa" else 128
         m.compressor = NS(wkv = NS(out_features_unpadded = 2 * 576))

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build rocm_tools/wmma_gate.hip (bit-exact WMMA layout gate for rdna_wmma.hip.h).
+# Build rocm_tools/wmma_gate.hip (bit-exact WMMA layout gate for rocm/rdna_wmma.cuh).
 #
 #   rocm_tools/build_wmma_gate.sh                   # gfx1151 -> $OUT_DIR/wmma_gate
 #   GPU_ARCH=gfx1100 rocm_tools/build_wmma_gate.sh  # -> $OUT_DIR/wmma_gate_gfx1100
@@ -9,9 +9,9 @@
 #                                                   # validates the test's exactness
 #                                                   # guarantees, touches no GPU
 #
-# Standalone like wmma_check.hip: the header needs only hip_runtime/hip_fp16/
-# hip_bf16, so no torch, no shim, no -fgpu-rdc. hipcc is taken from
-# $ROCM_PATH/bin when ROCM_PATH is set, else from PATH (override with HIPCC=).
+# Standalone like wmma_check.hip: compiles against rocm/compat.h and rocm/include
+# (no torch, no -fgpu-rdc). hipcc is taken from $ROCM_PATH/bin when ROCM_PATH is set,
+# else from PATH or /opt/rocm/bin/hipcc (override with HIPCC=).
 # For the pip SDK, scrub the login-shell ROCm first, e.g.:
 #
 #   env -u ROCM_HOME -u HIP_PATH -u LD_LIBRARY_PATH \
@@ -36,11 +36,27 @@ if [[ "${1:-}" == "--design-check" ]]; then
 fi
 
 GPU_ARCH=${GPU_ARCH:-gfx1151}
-HIPCC=${HIPCC:-${ROCM_PATH:+$ROCM_PATH/bin/}hipcc}
+if [[ -z "${HIPCC:-}" ]]; then
+  if [[ -n "${ROCM_PATH:-}" ]]; then
+    HIPCC=$ROCM_PATH/bin/hipcc
+  elif command -v hipcc >/dev/null 2>&1; then
+    HIPCC=$(command -v hipcc)
+  elif [[ -x /opt/rocm/bin/hipcc ]]; then
+    HIPCC=/opt/rocm/bin/hipcc
+  else
+    HIPCC=hipcc
+  fi
+fi
+EXT_DIR=$(cd "$HERE/../exllamav3/exllamav3_ext" && pwd)
+ROCM_DIR=$EXT_DIR/rocm
 OUT=$OUT_DIR/wmma_gate
 [[ "$GPU_ARCH" == gfx1151 ]] || OUT=${OUT}_$GPU_ARCH
 
 "$HIPCC" --offload-arch="$GPU_ARCH" -std=c++17 -O3 -Wall \
   -Wno-unused-command-line-argument \
+  -DUSE_ROCM=1 \
+  -include "$ROCM_DIR/compat.h" \
+  -I"$ROCM_DIR/include" \
+  -I"$EXT_DIR" \
   "$SRC" -o "$OUT"
 echo "built $OUT ($GPU_ARCH, $("$HIPCC" --version 2>/dev/null | grep -m1 -i 'clang version' || echo hipcc))"

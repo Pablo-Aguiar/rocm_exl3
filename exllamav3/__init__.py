@@ -7,6 +7,11 @@ import os
 # however early the host touches the device
 os.environ.setdefault("ROCPROFILER_REGISTER_ENABLED", "0")
 
+# Triton 3.9 warns when TRITON_DEFAULT_FP_FUSION is unset and will flip the default to disabled
+# in Triton 3.10 (disabling FP contraction / passing --fmad=false to ptxas). Keep FMA fusion
+# enabled unless explicitly overridden; deterministic TP paths use C++/CUDA/HIP kernels, not Triton
+os.environ.setdefault("TRITON_DEFAULT_FP_FUSION", "1")
+
 try:
     import torch
 except ImportError as e:
@@ -29,16 +34,21 @@ def _default_allocator_settings():
     created after it, so hosts that already touched CUDA before importing the library still
     get it for the model.
 
-    Skipped on Windows (virtual-memory API support is uneven there), on ROCm (the HIP allocator
-    accepts the option, but where the driver cannot reserve virtual address ranges every later
-    allocation fails as out of memory) and on torch builds that reject the option.
+    Skipped on Windows (virtual-memory API support is uneven there) and on torch builds that reject
+    the option. Opt-in on ROCm (EXL3_EXPANDABLE_SEGMENTS=1): the HIP allocator accepts the option,
+    but where the driver cannot reserve virtual address ranges every later allocation fails as out
+    of memory, so it stays off there unless asked for, and an allocator configured through
+    PYTORCH_HIP_ALLOC_CONF or PYTORCH_ALLOC_CONF is left alone as well.
     """
     import os, sys
     if "PYTORCH_CUDA_ALLOC_CONF" in os.environ or sys.platform == "win32":
         return
     if torch.version.hip:
-        return
-    if os.environ.get("EXL3_EXPANDABLE_SEGMENTS", "1") == "0":
+        if os.environ.get("EXL3_EXPANDABLE_SEGMENTS") != "1":
+            return
+        if "PYTORCH_HIP_ALLOC_CONF" in os.environ or "PYTORCH_ALLOC_CONF" in os.environ:
+            return
+    elif os.environ.get("EXL3_EXPANDABLE_SEGMENTS", "1") == "0":
         return
     try:
         # torch >= 2.13 exposes the setter on the accelerator API and deprecates the cuda one
@@ -50,15 +60,21 @@ def _default_allocator_settings():
 
 _default_allocator_settings()
 
+
+def _default_triton_backend():
+    """
+    On a ROCm torch, point Triton at its AMD backend. With an NVIDIA driver also installed, both
+    Triton backends report themselves active and Triton refuses to choose between them.
+    """
+    import os
+    if torch.version.hip:
+        os.environ.setdefault("TRITON_DEFAULT_BACKEND", "amd")
+
+_default_triton_backend()
+
 from .model.config import Config
 from .model.model import Model
 from .tokenizer import Tokenizer, MMEmbedding
 from .cache import Cache, CacheLayer_fp16, CacheLayer_quant
 from .generator import Generator, Job, AsyncGenerator, AsyncJob, Filter, FormatronFilter, LLGuidanceFilter
 from .generator.sampler import *
-# ROCm/RDNA Python-side divergences. Applied here, at the end of package init,
-# rather than from ext.py: ext.py is imported before exllamav3.modules exists,
-# so patching module attributes from there hits a partially-initialised package
-# and silently does nothing.
-from .rocm_py import apply as _apply_rocm_patches
-_apply_rocm_patches()

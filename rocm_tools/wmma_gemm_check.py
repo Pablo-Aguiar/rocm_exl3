@@ -154,7 +154,7 @@ def main():
     if has_table:
         print("\n-- every compiled config for this arch, pinned with EXL3_ROCM_WMMA_GEMM_CFG")
         src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                "exllamav3", "exllamav3_ext", "rocm", "wmma_gemm_table_rdna.hip.h")).read()
+                                "exllamav3", "exllamav3_ext", "rocm", "wmma_gemm_table.cuh")).read()
         cfgs = [tuple(int(x) for x in mm.group(1).split(","))
                 for mm in re.finditer(r"\{ ([\d, ]+), exl3_wmma_launch_c\d+ \}", src)]
         bit = 1 if arch == "gfx1151" else 2

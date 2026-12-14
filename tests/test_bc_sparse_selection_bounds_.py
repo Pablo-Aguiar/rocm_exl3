@@ -168,7 +168,7 @@ def scenario(kind, q_len, bsz, capacity = CAPACITY):
 
 
 def _run(kind, q_len, bsz, capacity, graphs):
-    env = dict(os.environ, EXL3_ROCM_HIP_GRAPHS = graphs, PYTHONPATH = os.pathsep.join(filter(None, [os.path.dirname(HERE), os.environ.get("PYTHONPATH")])))
+    env = dict(os.environ, EXL3_GRAPHS = graphs, PYTHONPATH = os.pathsep.join(filter(None, [os.path.dirname(HERE), os.environ.get("PYTHONPATH")])))
     r = subprocess.run([sys.executable, os.path.abspath(__file__), kind, str(q_len), str(bsz), str(capacity)],
                        env = env, capture_output = True, text = True, timeout = 300)
     assert r.returncode == 0, f"exit {r.returncode}\n{r.stdout[-3000:]}\n{r.stderr[-6000:]}"

@@ -33,34 +33,35 @@ Precautions:
 | Tier | Needs | Command | Proves |
 |---|---|---|---|
 | 1. Server and WebUI | Python env; Node ≥ 22; no GPU, no model | `python rocm_tools/exl3_server/test_{tool_calls,reasoning,messages,errors}.py`; `node --test rocm_tools/exl3_webui/tests/server.test.mjs rocm_tools/exl3_webui/tests/tools.test.mjs`; `EXL3_TEST_CHROMIUM=/usr/bin/google-chrome-stable node rocm_tools/exl3_webui/tests/browser.mjs` | Request/response contracts, parsers, proxy rules |
-| 2. Build checks | ROCm SDK | `rocm_tools/hipcc_probe.sh --all` (also `GPU_ARCH=gfx1201`); `python rocm_tools/gen_det_siblings.py --check` | Every source compiles with the shim; generated siblings are current |
-| 3. Kernel and library pytest | GPU, built extension | See "Running the pytest suite" | Kernel numerics against references |
-| 4. Scripted reference checks | GPU | `python tests/test_reconstruct_had.py`, `python tests/test_dsa_kernels.py` (run directly: pytest collects nothing) | Newest kernels against references |
+| 2. Build & static checks | ROCm SDK / `/opt/rocm` | `bench/gate_min.sh --tiers 2` (`extension_sources` 190-TU parity vs `896a4f12`, no `rocm_py`, 81 architectures, `check_private_info.py`, `wmma_gate --design-check` and bit-exact `--golden`) | Native ROCm build inputs match upstream tag; no private paths; WMMA helpers are bit-exact against golden |
+| 3. Kernel and library pytest | GPU, built extension | `bench/gate_min.sh --tiers 3` (1 module per process, `-m "not model"` across flat `tests/test_*.py` + upstream single-GPU subdirs) | Fork contracts and upstream kernel/module numerics against references |
+| 4. Scripted reference checks | GPU | `bench/gate_min.sh --tiers 4` (`rocm_tools/wmma_gemm_check.py --quick`; `test_reconstruct_had.py` and `test_dsa_kernels.py` are now pytest modules under `tests/kernels/` in tier 3) | WMMA GEMM vs hipBLAS and fp64 reference |
 | 5. Bitwise and agreement gates | GPU, a model, references saved on the old build | `rocm_tools/decode_bitwise.py --save ref.pt` / `--compare ref.pt`; `mgemv_bitwise.py`; `decode_agree.py` | Same-arithmetic refactors bit-identical; reorderings agree |
 | 6. Model-level checks | GPU, models | `rocm_tools/qsa_select_check.py`, `cpu_moe_half_check.py`, `nan_trace.py`, `chat_probe.py` (human-judged), `eval/ppl.py` | End-to-end correctness on real weights |
 | 7. Performance | GPU, models, quiet machine | `bench/run_bench.py`, `rocm_tools/bench_model.py`, `bench_mtp.py` | Throughput; see ADR-011 |
 
 ## Running the pytest suite on one GPU
 
-Upstream tests hardcode `cuda:1`/`cuda:2` and some fixtures are stale. Upstream files are not
-edited for that. Work on a scratch copy instead, the way `bench/run_gates.sh` does:
+On the native v1.7.2 candidate, `bench/gate_min.sh --tiers 3` runs directly against the repository
+(no scratch copy or `cuda:[1-9]` rewrite needed; `tests/generator/test_pipeline_ordering.py` uses
+`cuda:1`/`cuda:2` intentionally for CPU multi-device stage-planning tests). One pytest process runs
+per module with `-m "not model"` and `MOD_TIMEOUT=1800`:
 
-1. Copy `tests/` to a temporary dir, next to symlinks to `exllamav3/` and `util/`.
-2. Rewrite `"cuda:[1-9]"` → `"cuda:0"`.
-3. Give the scratch `FakeSTC` the loader's `arena=` keyword and a `get_codebook_marker` method
-   (the 2026-10-16 run needed the second for `test_mla.py`).
-4. Ignore the modules `run_gates.sh` ignores. They are not runnable on this box or are CUDA-only:
-   `test_routing_gemm_det.py`, `test_gr_mix_tiled.py`, `test_hgemm_f16acc.py`,
-   `test_moe_coop.py`, `test_device_copy_.py`, `test_qgemm.py`, `test_quant_fn.py`,
-   `test_ngram_prefetch_.py`, `test_dsv4_cached.py`, `test_dsv4_state.py`.
-5. Run tests that simulate Windows (`test_moe_pinned_arena_windows.py` patches `os.name`) **in a
-   separate process**. In the same process under `-vv` it crashes pytest's reporting
-   (`INTERNALERROR`), and later failures lose their messages.
-6. On a 20 GB card, `test_gated_delta_rule.py` at 2047/2049 tokens with history runs out of memory
-   inside `torch.testing.assert_close`, not in the kernel. Comparing in 64-position chunks with the
-   same tolerances passes.
-7. Record the module list (`-v` or `--collect-only -q`), every exit code, and the environment (see
-   "Recording results").
+1. Flat fork tests (`tests/test_*.py`, 34 modules): mandatory positive collection (`rc=5` fails).
+2. Upstream single-GPU subdirs (`tests/{cache,generator,tokenizer,loader,model_setup,moe_cpu,graph,kernels,modules}`):
+   `tests/e2e` and `tests/parity` require model weights, `tests/tp` requires multiple GPUs,
+   `tests/conversion` is untested on RDNA, and `tests/mla_query_lifetime_cpu` has a stale upstream
+   stub missing `self.sinks`.
+3. `tests/moe_cpu/test_pinned_arena_windows.py` simulates Windows by patching `os.name` and stays
+   isolated in its own process.
+4. On a 20 GB card, `tests/kernels/recurrent/test_gated_delta_rule.py` at 2047/2049 tokens with
+   `history=True` runs out of memory inside `torch.testing.assert_close`, not in the kernel, so
+   those 4 cases are deselected in `bench/gate_min.sh` (`DESELECT`). Other deselected upstream
+   cases (missing `@pytest.mark.model`, stale stubs in `test_disk_cache` /
+   `test_swap_sweep_inference_mode` / `test_dflash2`, exact fp16 k=16 tie covered by
+   `test_dflash2_topk_ties_.py`, and the 1-ulp rank-64 tie-flip on row 77 of
+   `test_mla_dsa_full_shared_and_export_sub_chunk`) are documented inline in `bench/gate_min.sh`.
+5. Record the module list, every exit code, `journalctl -k`, and the environment (`env.txt`).
 
 The installed package is **non-editable** (site-packages). Before testing changes, rebuild, or
 use `build_rocm10.sh -e`. Check which `exllamav3` and `exllamav3_ext` are imported:
@@ -577,6 +578,80 @@ Qwen4-35B-A3B 5.13bpw, `-vision -cs 262144 -cq 6 -mcl 21 -ndt 2`, gfx1100. Evide
 | Official / fork fp32 / fork `-rs16`, 4 rotating rounds | free 2608 / 2118 / 2452 MiB; decode with MTP 72.8 / 79.2 / 79.3 t/s, without 54.9 / 58.4 / 58.7 t/s |
 | fp16 state quality, 128K, step-0 KL against fp32 | Qwen4 0.00045 (fp32 vs fp32 noise 0.00046); Qwen3.8-27B 0.0042 (fp32 vs fp32 0) |
 | Unit tests | `test_cache_max_history_.py` 13/13, `test_gr_up_release_rocm_.py` 5/5, `test_gdn_state_fp16_.py` 11/11, `test_gated_delta_rule.py` 35 + the 4 known out-of-memory cases |
+
+## Native v1.7.2 validation, 2026-12-14
+
+Base: turboderp `v1.7.2` (`896a4f12`), clean non-editable wheel (`exllamav3_ext` unmodified
+upstream C++ extension `7121a040…`, 288 `.py` files verified bit-for-bit outside the repo, 81/81
+architectures). Platform: gfx1100 (RX 7900 XT 20 GB), i9-9980XE (36 LPs), 62.5 GiB RAM, Python
+3.14.10, torch `2.13.0+rocm10.0.0`, HIP `7.15.26333`, `EXL3_GRAPHS=0`, `EXL3_ROCM_HIP_GRAPHS=0`,
+cgroup `MemoryMax` (24/32/52 GiB) with `MemorySwapMax=0`, 5 Hz memory/VRAM monitor, `journalctl -k`
+verified clean (**0 kernel alerts**) after every GPU run. Evidence in work-log folders
+`rocm_exl3-work-2026-12-13/modernizacao/m3c/` and `rocm_exl3-work-2026-12-13/modernizacao/m4/`.
+
+### Gate Tiers 1–4
+
+| Tier | Result |
+|---|---|
+| 1. Server & WebUI | 22 server suites + 26 Node WebUI tests PASS |
+| 2. Static & WMMA golden | 190 ROCm TUs match `896a4f12`, 81 architectures, no `rocm_py`, `check_private_info` clean, `wmma_design` 27/27, `wmma_gate --golden` **27/27 bit-exact** |
+| 3. Kernel & library pytest | **200 modules, 7,411 passed, 865 skipped, 105 deselected, 0 failures** (full pass on `b160e5c1`), plus targeted re-verification on the post-review hardening wheel (`1.7.2+rocmexl3.5`, `640006b2`): Tiers 1–2 PASS, all 17 modified/added Tier 3 modules PASS (incl. `test_routing_f32_contracts_.py` 1/1, `test_dsv4_compressor_overlap_.py` 1/1, `test_qwen4_review_r2_.py` 28/28, `test_requeue_strings.py` 155/155, `test_cache_slot_ownership.py` 13/13, and `test_embedding_table.py` 64/64) |
+| 4. WMMA GEMM check | `rocm_tools/wmma_gemm_check.py --quick` **56/56 PASS** |
+
+### Live model validation on all four local models
+
+- **Hy4-flash B3** (`-cs 131072 -cq 8 -mcs 475 -mcpa -pcs 3072 -mtp -ndt 2 -dds`, 52 GiB cgroup,
+  seeded flat split profile, paired against official `v1.7.2` `0823867e…`):
+  - Geometry: 4,008.0 MiB paged KV cache, 4 slots, 0 rings, extension SHA verified in server + MoE
+    worker.
+  - 22-point float64 logit sweep (511–4,097 tokens × 2 passes, identical IDs): 22/22 finite,
+    `argmax == emitted` 22/22, `cand → of172` `KL_med = 0.198`, `KL_max = 4.845` (within `of172`
+    self-variance `KL_max = 4.861`; `cand` self-variance `KL_med = 0.0605`, `KL_max = 2.075`).
+  - Needles: ~40K (`ORCHID=583194`, `LANTERN=726405`, `cache_n=40,565`) **2/2 PASS**; ~125K
+    (`CITADEL=914283` at 124,567 tokens, `MERIDIAN=482917` + 256-tok decode at 124,599 tokens +
+    post-125K recovery) **3/3 PASS**.
+  - Operational checks on candidate: streaming + `include_usage`, mid-stream disconnect + recovery,
+    concurrent batch, controlled 400 error, live terminal stop-string non-leak (stream + non-stream):
+    **5/5 PASS**.
+  - Memory: `VRAM_min = 2,731–2,738 MiB` (above the 2,568 MiB historical gate; paired `of172`
+    2,719–2,724 MiB), `OOM = 0`, exact idle VRAM return (`633 → 633 MiB`).
+- **Qwen functional matrix** (`Qwen3.8-27B` 24 GiB, `Qwen4-35B-A3B` 32 GiB, `Qwen3.8-Flash-Next`
+  52 GiB, `-vision -ntsamp` profile, paired `cand` + `of172`):
+  - **42/42** (`21/21 cand` + `21/21 of172`) exact responses (2 real JPEGs `BARN`/`LAKE`, tool call
+    `BX791` + return `63842`, thinking `off`/`on`/`override` = `17`) and **42/42** verified
+    effective `ComboSampler` parameter tuples; **15/15** operational checks on `cand` (5 per model,
+    incl. live terminal stop-string non-leak); `OOM = 0`, zero `/dev/shm` leaks, exact VRAM return.
+- **Deep probes**:
+  - **L-049 real-GPU MTP + `banned_strings` + requeue** (`Qwen3.8-27B`, `-cs 16384 -cq 4 -mtp -ndt 3`,
+    `recurrent_checkpoint_interval=256`, `max_rq_tokens=256`): **PASS** on both `b160e5c1` and
+    `640006b2` (3 requeues, 88 rewinds, 322 holds, 0 leaks, `pages=64 ref=0` and `rec_slots=4/4`
+    intact across follow-up, prefix reuse, and mid-generation cancel).
+  - **L-044 GDN `fp16` vs `-rs32` quality & VRAM** (`Qwen3.8-27B`, `-cs 128000 -cq 4 -mtp -ndt 3`,
+    5 depths 512–98,000 × 2 passes): default `fp16` saves **576 MiB** VRAM (`VRAM_min` 4,914 vs
+    4,340 MiB) with **10/10** top-1 match (`KL_med = 6.25e-5`, `KL_max = 1.13e-4`) and **2/2**
+    ~100K needles (`SOLSTICE=619482`, `EQUINOX=375194`).
+  - **R-015 CPU MoE unload & host affinity** (`Qwen4-35B-A3B` `-mcl 24`, `Qwen3.8-Flash-Next`
+    `-mcl 45 -mct 18`): worker exits cleanly (`1 → 0`), `shm_leaked = []`, host affinity restored
+    (`36 → 2 → 36` and `36 → 18 → 36` LPs).
+
+### Alternating A/B throughput (ADR-011)
+
+**Paired control (`cand b160e5c1` vs official `v1.7.2` `896a4f12`, same torch `2.13.0+rocm10.0.0`):**
+
+| Model | Non-MTP decode (t/s) | MTP greedy (t/s) | Long prefill (t/s) | Long decode (t/s) | Min free VRAM (MiB) |
+|---|---|---|---|---|---|
+| Hy4-flash B3 (~125K) | 21.54 vs 21.51 (+0.16%) | 25.88 vs 26.07 (−0.73%) | 526.4 vs 514.3 (+2.35%) | 19.47 vs 19.10 (+1.94%) | 2,738 vs 2,724 |
+| Qwen3.8-27B (~100K) | 45.44 vs 45.48 (−0.09%) | 103.64 vs 102.14 (+1.47%) | 786.1 vs 784.5 (+0.20%) | 44.04 vs 43.96 (+0.18%) | 4,684 vs 4,684 |
+| Qwen4-35B-A3B (~100K) | 65.60 vs 65.60 (+0.00%) | 88.51 vs 87.84 (+0.76%) | 1,871.7 vs 1,860.4 (+0.61%) | 67.51 vs 68.00 (−0.72%) | 4,161 vs 4,142 |
+| Qwen3.8-Flash-Next (~100K) | 33.48 vs 32.95 (+1.61%) | 46.33 vs 45.59 (+1.62%) | 605.6 vs 602.9 (+0.45%) | 36.20 vs 35.70 (+1.40%) | 5,303 vs 5,305 |
+
+**Separate comparison vs legacy production fork (`develop b5536591`, torch `2.15.0.dev20261002`, ext `e8fa2f33…`):**
+
+| Model | Non-MTP decode | MTP greedy | ~100K prefill | ~100K decode | Free VRAM delta |
+|---|---|---|---|---|---|
+| Qwen3.8-27B | 45.44 vs 43.16 (+5.28%) | 103.64 vs 96.33 (+7.59%) | 786.1 vs 746.2 (+5.35%) | 44.04 vs 35.10 (+25.47%) | +1,511 MiB (4,684 vs 3,173) |
+| Qwen4-35B-A3B | 65.60 vs 56.03 (+17.08%) | 88.51 vs 79.41 (+11.46%) | 1,871.7 vs 1,913.0 (−2.16%) | 67.51 vs 61.84 (+9.17%) | +451 MiB (4,161 vs 3,710) |
+| Qwen3.8-Flash-Next | 33.48 vs 31.53 (+6.18%) | 46.33 vs 45.66 (+1.47%) | 605.6 vs 621.7 (−2.59%) | 36.20 vs 35.05 (+3.28%) | +890 MiB (5,303 vs 4,413) |
 
 ## Recording results
 

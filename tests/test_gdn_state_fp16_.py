@@ -1,5 +1,9 @@
-"""fp16 GatedDeltaNet recurrent state (b87823e6 + -rs16) outside the recurrent kernel itself: the batched
-history rewind, checkpoint stash/unstash, the chunked prefill path's fp32 round trip, and the -rs16 flag."""
+"""fp16/fp32 GatedDeltaNet recurrent state (L-044 / native v1.7.2): checkpoint stash/unstash across
+both parity rows, checkpoint size accounting, chunked prefill fp32 round-trip into fp16 storage,
+and the -rs32 flag (fp16 default, fp32 opt-in, Mamba2 fp32-only).
+
+Batched scan-replay rewind is covered in tests/kernels/recurrent/test_recurrent_rewind_batched.py.
+"""
 from argparse import ArgumentParser
 from types import SimpleNamespace
 
@@ -7,7 +11,7 @@ import pytest
 import torch
 
 from exllamav3 import model_init
-from exllamav3.modules.gated_delta_net import GDNLayerState, _collect_rewind_jobs, _dispatch_rewind_jobs
+from exllamav3.modules.gated_delta_net import GDNLayerState
 from exllamav3.modules.gated_delta_net_fn.gated_delta_rule import gated_delta_rule_fn
 from exllamav3.modules.mamba2 import Mamba2
 
@@ -26,28 +30,18 @@ def _state(dtype, slots = 3, history = 4, heads = 2, dk = 32, dv = 64):
 
 
 @gpu
-@pytest.mark.parametrize("dtype", [torch.float, torch.half])
-@pytest.mark.parametrize("last_history, num_tokens", [(4, 1), (4, 3), (2, 2), (3, 0)])
-def test_batched_rewind_matches_reference(dtype, last_history, num_tokens):
-    batched, ref = _state(dtype), _state(dtype)
-    _dispatch_rewind_jobs(_collect_rewind_jobs([batched], 1, last_history, num_tokens))
-    ref.rewind(1, last_history, num_tokens)
-    torch.cuda.synchronize()
-    assert torch.equal(batched.recurrent_state, ref.recurrent_state)
-    assert torch.equal(batched.conv_state, ref.conv_state)
-    if num_tokens:
-        assert torch.equal(batched.recurrent_state[1, 0], batched.recurrent_state[1, last_history + 1 - num_tokens])
-
-
-@gpu
-def test_stash_unstash_and_checkpoint_size_fp16():
+@pytest.mark.parametrize("parity", [0, 1])
+def test_stash_unstash_and_checkpoint_size_fp16(parity):
     st = _state(torch.half)
-    s, c = st.stash(2)
+    row = 2 * 2 + parity
+    s, c = st.stash(2, position = 10, parity = parity)
     assert s.dtype == torch.half and not s.is_cuda
-    saved = st.recurrent_state[2, :1].clone()
-    st.recurrent_state[2].zero_()
-    st.unstash(2, (s, c))
-    assert torch.equal(st.recurrent_state[2, :1], saved)
+    saved = st.recurrent_state[row : row + 1].clone()
+    other = st.recurrent_state[2 * 2 + (1 - parity) : 2 * 2 + (1 - parity) + 1].clone()
+    st.recurrent_state[row : row + 1].zero_()
+    st.unstash(2, (s, c), position = 10, parity = parity)
+    assert torch.equal(st.recurrent_state[row : row + 1], saved)
+    assert torch.equal(st.recurrent_state[2 * 2 + (1 - parity) : 2 * 2 + (1 - parity) + 1], other)
     mod = st.module
     elems = mod.num_v_heads * mod.k_head_dim * mod.v_head_dim
     assert st.get_checkpoint_size() == mod.fdim_qkv * mod.conv_kernel_size * 2 + elems * 2
@@ -75,9 +69,50 @@ def test_chunked_prefill_fp16_state_round_trip():
     assert torch.equal(s16, s32.half())                           # one rounding on the store
 
 
-def test_rs16_flag_and_fp32_only_modules():
+@pytest.mark.nogpu
+def test_rs32_flag_and_fp32_only_modules():
+    from exllamav3.cache.cache import Cache
+
     p = ArgumentParser()
     model_init.add_args(p, cache = True)
-    assert p.parse_args(["-m", "x", "-rs16"]).recurrent_state_fp16
-    assert not p.parse_args(["-m", "x"]).recurrent_state_fp16
-    assert Mamba2.gdn_state_dtype == torch.float
+    assert p.parse_args(["-m", "x", "-rs32"]).recurrent_state_fp32
+    assert not p.parse_args(["-m", "x"]).recurrent_state_fp32
+
+    def _make_model():
+        gdn_mod = SimpleNamespace(
+            layer_idx = 0, layer_state_cls = GDNLayerState,
+            fdim_qkv = 96, conv_kernel_size = 4, num_v_heads = 2, k_head_dim = 32, v_head_dim = 64,
+            mamba2 = False, recurrent_layers = [],
+        )
+        mamba_mod = SimpleNamespace(
+            layer_idx = 1, layer_state_cls = GDNLayerState,
+            fdim_qkv = 96, conv_kernel_size = 4, num_v_heads = 2, k_head_dim = 32, v_head_dim = 64,
+            mamba2 = True, recurrent_layers = [],
+        )
+        class _Model:
+            config = None
+            loaded_tp = False
+            recurrent_state_cls = None
+            def __init__(self):
+                self.cache_weakrefs = {}
+            def get_cache_layers(self): return []
+            def get_recurrent_layers(self): return [gdn_mod, mamba_mod]
+            def get_layer_instances(self, idx): return [(idx, 0)]
+            def get_all_modules(self): return []
+        return _Model()
+
+    c_default = Cache(_make_model(), max_num_tokens = 256, max_batch_size = 1)
+    assert c_default.recurrent_layers[(0, 0)].recurrent_state.dtype == torch.half
+    assert c_default.recurrent_layers[(1, 0)].recurrent_state.dtype == torch.float
+
+    c_fp32 = Cache(_make_model(), max_num_tokens = 256, max_batch_size = 1, recurrent_dtype = torch.float)
+    assert c_fp32.recurrent_layers[(0, 0)].recurrent_state.dtype == torch.float
+    assert c_fp32.recurrent_layers[(1, 0)].recurrent_state.dtype == torch.float
+
+    # Verify real Mamba2 sets self.mamba2 = True
+    m2 = Mamba2(
+        config = None, key = "m2", layer_idx = 0, hidden_size = 64,
+        num_heads = 2, num_groups = 1, head_dim = 32, state_size = 16,
+        rms_norm_eps = 1e-5, conv_kernel_size = 4,
+    )
+    assert m2.mamba2 is True

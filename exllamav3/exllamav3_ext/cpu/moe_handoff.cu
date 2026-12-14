@@ -1,5 +1,6 @@
 #include "moe_handoff.h"
 #include "moe_mul1.h"
+#include "../routing.cuh"
 
 #include <c10/cuda/CUDAGuard.h>
 #include <ATen/cuda/CUDAContext.h>
@@ -27,21 +28,29 @@
 //   GPU flag kernels
 // -------------------------------------------------------------------------------------------
 
-// No longer used
-__global__ void moe_flag_write_kernel(uint32_t* flag, uint32_t value)
+// Fallback for when the stream memory operations are unavailable or disabled
+__global__ void moe_flag_write_kernel(moe_flag_t* flag, moe_flag_t value)
 {
+#if MOE_FLAG_BITS == 64
+    stg_release_sys_u64(flag, value);
+#else
     stg_release_sys_u32(flag, value);
+#endif
 }
 
-// No longer used
-__global__ void moe_flag_wait_kernel(uint32_t* flag, uint32_t value, uint32_t* abort_flag)
+// Fallback for when the stream memory operations are unavailable or disabled
+__global__ void moe_flag_wait_kernel(moe_flag_t* flag, moe_flag_t value, uint32_t* abort_flag)
 {
     uint64_t sleep = MOE_SLEEP_MIN;
     uint64_t waited = 0;
     while (true)
     {
+#if MOE_FLAG_BITS == 64
+        if (ldg_acquire_sys_u64(flag) >= value) return;
+#else
         uint32_t v = (uint32_t) ldg_acquire_sys_u32(flag);
         if ((int32_t)(v - value) >= 0) return;
+#endif
         __nanosleep(sleep);
         waited += sleep;
         if (sleep < MOE_SLEEP_MAX) sleep <<= 1;
@@ -62,6 +71,19 @@ __global__ void moe_flag_wait_kernel(uint32_t* flag, uint32_t value, uint32_t* a
 // writing satisfying values into the flags.
 namespace {
 
+#if defined(USE_ROCM)
+// HIP has the memops as runtime entry points in the library already linked. Its wait compares with a plain
+// unsigned >= rather than CUDA's cyclic one, hence the 64-bit flags (see moe_handoff.h)
+typedef hipError_t (*fn_stream_wait64)(hipStream_t, void*, uint64_t, unsigned int, uint64_t);
+typedef hipError_t (*fn_stream_write64)(hipStream_t, void*, uint64_t, unsigned int);
+
+struct MemOps
+{
+    fn_stream_wait64 wait = &hipStreamWaitValue64;
+    fn_stream_write64 write = &hipStreamWriteValue64;
+    bool resolved = true;
+};
+#else
 typedef CUresult (CUDAAPI* fn_stream_wait32)(CUstream, CUdeviceptr, cuuint32_t, unsigned int);
 typedef CUresult (CUDAAPI* fn_stream_write32)(CUstream, CUdeviceptr, cuuint32_t, unsigned int);
 
@@ -93,70 +115,11 @@ struct MemOps
         resolved = wait && write;
     }
 };
+#endif
 
 MemOps& memops() { static MemOps m; return m; }
 std::atomic<bool> g_memops_ok { true };
 std::atomic<bool> g_memops_enabled { true };
-
-} // namespace
-
-void exl3_moe_cpu_set_memops(bool enabled)
-{
-    g_memops_enabled.store(enabled, std::memory_order_relaxed);
-}
-
-void exl3_moe_flag_write(uintptr_t flag, int64_t value)
-{
-    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
-    MemOps& m = memops();
-    if (m.resolved && g_memops_enabled.load(std::memory_order_relaxed)
-        && g_memops_ok.load(std::memory_order_relaxed))
-    {
-        CUresult r = m.write((CUstream) stream, (CUdeviceptr) flag, (cuuint32_t) value, 0);
-        if (r == CUDA_SUCCESS) return;
-        g_memops_ok.store(false, std::memory_order_relaxed);
-    }
-    moe_flag_write_kernel<<<1, 1, 0, stream>>>(reinterpret_cast<uint32_t*>(flag), static_cast<uint32_t>(value));
-}
-
-void exl3_moe_flag_wait(uintptr_t flag, int64_t value, uintptr_t abort_flag)
-{
-    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
-    MemOps& m = memops();
-    if (m.resolved && g_memops_enabled.load(std::memory_order_relaxed)
-        && g_memops_ok.load(std::memory_order_relaxed))
-    {
-        CUresult r = m.wait(
-            (CUstream) stream,
-            (CUdeviceptr) flag,
-            (cuuint32_t) value,
-            CU_STREAM_WAIT_VALUE_GEQ
-        );
-        if (r == CUDA_SUCCESS) return;
-        g_memops_ok.store(false, std::memory_order_relaxed);
-    }
-    moe_flag_wait_kernel<<<1, 1, 0, stream>>>
-    (
-        reinterpret_cast<uint32_t*>(flag),
-        static_cast<uint32_t>(value),
-        reinterpret_cast<uint32_t*>(abort_flag)
-    );
-}
-
-// ---- child worker loop --------------------------------------------------------------------
-
-namespace {
-
-inline void cpu_pause_()
-{
-#if defined(__aarch64__) || defined(__arm__)  // EXL3_AARCH64_PAUSE
-    asm volatile("yield" ::: "memory");
-#elif defined(__linux__)
-    __builtin_ia32_pause();
-#else
-    _mm_pause();
-#endif
-}
 
 inline uint32_t load_acquire_u32(const uint32_t* p)
 {
@@ -178,7 +141,251 @@ inline void store_release_u32(uint32_t* p, uint32_t v)
 #endif
 }
 
+} // namespace
+
+void exl3_moe_cpu_set_memops(bool enabled)
+{
+    g_memops_enabled.store(enabled, std::memory_order_relaxed);
+}
+
+void exl3_moe_flag_write(uintptr_t flag, int64_t value)
+{
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
+    MemOps& m = memops();
+    if (m.resolved && g_memops_enabled.load(std::memory_order_relaxed)
+        && g_memops_ok.load(std::memory_order_relaxed))
+    {
+#if defined(USE_ROCM)
+        hipError_t r = m.write(stream, (void*) flag, (uint64_t) value, 0);
+        if (r == hipSuccess) return;
+#else
+        CUresult r = m.write((CUstream) stream, (CUdeviceptr) flag, (cuuint32_t) value, 0);
+        if (r == CUDA_SUCCESS) return;
+#endif
+        g_memops_ok.store(false, std::memory_order_relaxed);
+    }
+    moe_flag_write_kernel<<<1, 1, 0, stream>>>(reinterpret_cast<moe_flag_t*>(flag), static_cast<moe_flag_t>(value));
+}
+
+void exl3_moe_flag_wait(uintptr_t flag, int64_t value, uintptr_t abort_flag)
+{
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
+    MemOps& m = memops();
+    if (m.resolved && g_memops_enabled.load(std::memory_order_relaxed)
+        && g_memops_ok.load(std::memory_order_relaxed))
+    {
+#if defined(USE_ROCM)
+        hipError_t r = m.wait(stream, (void*) flag, (uint64_t) value, hipStreamWaitValueGte, ~0ull);
+        if (r == hipSuccess) return;
+#else
+        CUresult r = m.wait(
+            (CUstream) stream,
+            (CUdeviceptr) flag,
+            (cuuint32_t) value,
+            CU_STREAM_WAIT_VALUE_GEQ
+        );
+        if (r == CUDA_SUCCESS) return;
+#endif
+        g_memops_ok.store(false, std::memory_order_relaxed);
+    }
+    moe_flag_wait_kernel<<<1, 1, 0, stream>>>
+    (
+        reinterpret_cast<moe_flag_t*>(flag),
+        static_cast<moe_flag_t>(value),
+        reinterpret_cast<uint32_t*>(abort_flag)
+    );
+}
+
+// ---- fused split issue / collect -----------------------------------------------------------
+//
+// One call per layer per step for each half of the decode handoff, replacing the host-side job
+// descriptor write, ring check and the separate flag-wait / kernel / flag-write calls. The job
+// descriptor goes into the shared ring here (same layout as the Python writer); the flag memops
+// and the kernel are enqueued on the stream of the tensors' device. Returns false without
+// touching anything when the job ring is within its safety margin of overflowing, so the caller
+// can throttle and retry (a long prefill is the only way to get there).
+
+namespace {
+
+inline void flag_write_on(cudaStream_t stream, uintptr_t flag, int64_t value)
+{
+    MemOps& m = memops();
+    if (m.resolved && g_memops_enabled.load(std::memory_order_relaxed)
+        && g_memops_ok.load(std::memory_order_relaxed))
+    {
+#if defined(USE_ROCM)
+        if (m.write(stream, (void*) flag, (uint64_t) value, 0) == cudaSuccess) return;
+#else
+        if (m.write((CUstream) stream, (CUdeviceptr) flag, (cuuint32_t) value, 0) == CUDA_SUCCESS) return;
+#endif
+        g_memops_ok.store(false, std::memory_order_relaxed);
+    }
+    moe_flag_write_kernel<<<1, 1, 0, stream>>>(reinterpret_cast<moe_flag_t*>(flag), static_cast<moe_flag_t>(value));
+}
+
+inline void flag_wait_on(cudaStream_t stream, uintptr_t flag, int64_t value, uintptr_t abort_flag)
+{
+    MemOps& m = memops();
+    if (m.resolved && g_memops_enabled.load(std::memory_order_relaxed)
+        && g_memops_ok.load(std::memory_order_relaxed))
+    {
+#if defined(USE_ROCM)
+        if (m.wait(stream, (void*) flag, (uint64_t) value, hipStreamWaitValueGte, ~0ull) == cudaSuccess) return;
+#else
+        if (m.wait((CUstream) stream, (CUdeviceptr) flag, (cuuint32_t) value, CU_STREAM_WAIT_VALUE_GEQ) == CUDA_SUCCESS) return;
+#endif
+        g_memops_ok.store(false, std::memory_order_relaxed);
+    }
+    moe_flag_wait_kernel<<<1, 1, 0, stream>>>(
+        reinterpret_cast<moe_flag_t*>(flag), static_cast<moe_flag_t>(value), reinterpret_cast<uint32_t*>(abort_flag));
+}
+
+} // namespace
+
+bool exl3_moe_split_issue_fused
+(
+    uintptr_t shm_base,
+    int64_t seq,
+    int64_t layer,
+    int64_t rows,
+    int64_t topk,
+    int64_t slot,
+    int64_t prev_seq,
+    at::Tensor sel,
+    const c10::optional<at::Tensor>& map,
+    const c10::optional<at::Tensor>& hist,
+    const at::Tensor& y,
+    const at::Tensor& w,
+    int64_t h_sel_ptr,
+    int64_t h_x_ptr,
+    int64_t h_w_ptr,
+    at::Tensor dev_count,
+    int64_t hi,
+    int64_t first_cpu,
+    uintptr_t data_ready_flag,
+    uintptr_t consumed_flag,
+    uintptr_t abort_flag
+)
+{
+    uint8_t* base = reinterpret_cast<uint8_t*>(shm_base);
+    uint32_t* jobs_tail = reinterpret_cast<uint32_t*>(base + 256);
+    uint32_t* jobs_head = reinterpret_cast<uint32_t*>(base + 320);
+    MoeJob* jobs = reinterpret_cast<MoeJob*>(base + MOE_CTRL_JOBS_OFFSET);
+    const uint32_t tail = *jobs_tail;
+    if (tail - load_acquire_u32(jobs_head) >= MOE_JOB_RING - 4) return false;
+    // Descriptor first: host-visible before the GPU can publish the data flag
+    MoeJob& job = jobs[tail % MOE_JOB_RING];
+    job.seq = (uint32_t) (seq & 0xFFFFFFFFull);
+    job.seq_hi = (uint32_t) ((uint64_t) seq >> 32);
+    job.layer = (uint32_t) layer;
+    job.rows = (uint32_t) rows;
+    job.topk = (uint32_t) topk;
+    job.slot = (uint32_t) slot;
+    job.kind = MOE_JOB_KIND_COMPUTE_GATED;
+    store_release_u32(jobs_tail, tail + 1);
+
+    const at::cuda::OptionalCUDAGuard device_guard(y.device());
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream(y.get_device()).stream();
+    if (prev_seq) flag_wait_on(stream, consumed_flag, prev_seq, abort_flag);
+    moe_split_issue(sel, map, hist, y, w, h_sel_ptr, h_x_ptr, h_w_ptr, dev_count, slot, hi, first_cpu);
+    flag_write_on(stream, data_ready_flag, seq);
+    return true;
+}
+
+void exl3_moe_split_collect_fused
+(
+    at::Tensor final_out,
+    int64_t h_out_ptr,
+    const at::Tensor& dev_count,
+    int64_t slot,
+    int64_t ho,
+    uintptr_t done_flag,
+    int64_t seq,
+    uintptr_t consumed_flag,
+    uintptr_t abort_flag
+)
+{
+    const at::cuda::OptionalCUDAGuard device_guard(final_out.device());
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream(final_out.get_device()).stream();
+    flag_wait_on(stream, done_flag, seq, abort_flag);
+    moe_split_collect_add(final_out, h_out_ptr, dev_count, slot, ho);
+    // Consumption is published AFTER the readback on this same stream: the slot's next tenant
+    // (possibly issuing from another device) gates on it
+    flag_write_on(stream, consumed_flag, seq);
+}
+
+// ---- child worker loop --------------------------------------------------------------------
+
+namespace {
+
+inline void cpu_pause_()
+{
+#if defined(__aarch64__) || defined(__arm__)  // EXL3_AARCH64_PAUSE
+    asm volatile("yield" ::: "memory");
+#elif defined(__linux__)
+    __builtin_ia32_pause();
+#else
+    _mm_pause();
+#endif
+}
+
+// Publish a job's full sequence number into a flag (only the 64-bit flags take the high half)
+inline void store_release_flag(uint32_t* p, const MoeJob& job)
+{
+#if MOE_FLAG_BITS == 64
+    uint64_t v = (uint64_t(job.seq_hi) << 32) | job.seq;
+#if defined(_MSC_VER) && !defined(__clang__)
+    (void)_InterlockedExchange64(reinterpret_cast<volatile long long*>(p), static_cast<long long>(v));
+#else
+    __atomic_store_n(reinterpret_cast<uint64_t*>(p), v, __ATOMIC_RELEASE);
+#endif
+#else
+    store_release_u32(p, job.seq);
+#endif
+}
+
 inline size_t align64(size_t x) { return (x + 63) & ~size_t(63); }
+
+// Windows rounds Sleep / sleep_for up to the timer quantum: 15.6 ms by default, and on Windows 10
+// 2004+ a process that never called timeBeginPeriod keeps that quantum even while other processes
+// raise the global rate. A "100 us" nap of the job poller could then cost a whole decode step at
+// the first layer after any idle gap. A high-resolution waitable timer (Windows 10 1803+) sleeps
+// for the requested time instead; sleep_for stays the fallback
+inline void moe_nap_us(int64_t us)
+{
+#ifdef _WIN32
+    struct WaitableTimerGuard
+    {
+        HANDLE h;
+        WaitableTimerGuard()
+            : h(CreateWaitableTimerExW(
+                  nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS)) {}
+        ~WaitableTimerGuard() { if (h) CloseHandle(h); }
+    };
+    thread_local WaitableTimerGuard timer;
+    if (timer.h)
+    {
+        LARGE_INTEGER due;
+        due.QuadPart = -us * 10;    // relative, 100 ns units
+        if (SetWaitableTimer(timer.h, &due, 0, nullptr, nullptr, FALSE))
+        {
+            WaitForSingleObject(timer.h, INFINITE);
+            return;
+        }
+    }
+#endif
+    std::this_thread::sleep_for(std::chrono::microseconds(us));
+}
+
+// Spin budget before the first nap, in time rather than PAUSE iterations: PAUSE costs ~140 cycles on
+// recent big cores but a few cycles on small ones (Alder Lake E-cores), so a fixed 65536-iteration
+// budget ranged from ~0.2 ms to ~2 ms depending on where the thread landed
+inline std::chrono::microseconds moe_spin_budget(const char* env, int64_t def_us)
+{
+    const char* e = getenv(env);
+    const int64_t v = e ? atoll(e) : def_us;
+    return std::chrono::microseconds(v > 0 ? v : 0);
+}
 
 } // namespace
 
@@ -202,6 +409,7 @@ void exl3_moe_cpu_worker_run
     uint8_t* base = reinterpret_cast<uint8_t*>(shm_base);
     uint32_t* quit = reinterpret_cast<uint32_t*>(base + 0);
     uint32_t* pass_wake = reinterpret_cast<uint32_t*>(base + 64);
+    uint32_t* hot = reinterpret_cast<uint32_t*>(base + 68);
     uint32_t* ready = reinterpret_cast<uint32_t*>(base + 192);
     uint32_t* jobs_tail = reinterpret_cast<uint32_t*>(base + 256);
     uint32_t* jobs_head = reinterpret_cast<uint32_t*>(base + 320);
@@ -225,6 +433,7 @@ void exl3_moe_cpu_worker_run
         uint32_t shead = load_acquire_u32(stage_head);
         uint32_t s_last_wake = 0;
         int s_idle = 0;
+        std::chrono::steady_clock::time_point s_idle_since{};
         while (true)
         {
             if (load_acquire_u32(quit)) return;
@@ -233,7 +442,16 @@ void exl3_moe_cpu_worker_run
             if (load_acquire_u32(stage_tail) == shead)
             {
                 if (++s_idle < 65536) { cpu_pause_(); continue; }
-                std::this_thread::sleep_for(std::chrono::microseconds(50));
+                {
+                    // Nap length by time idle, so the wake penalty stays a small fraction of any gap: a decode step
+                    // with a long GPU-only window keeps 100 us naps, 10 ms naps only after seconds between requests
+                    if (s_idle == 65536) s_idle_since = std::chrono::steady_clock::now();
+                    const auto idle_for = std::chrono::steady_clock::now() - s_idle_since;
+                    if (idle_for < std::chrono::milliseconds(100)) moe_nap_us(100);
+                    else if (idle_for < std::chrono::seconds(2)) moe_nap_us(1000);
+                    else moe_nap_us(10000);
+                    s_idle = 65536 + 1;
+                }
                 continue;
             }
             s_idle = 0;
@@ -242,7 +460,7 @@ void exl3_moe_cpu_worker_run
             shead++;
             store_release_u32(stage_head, shead);
 
-            // Wait until the slot's previous tenant has been DMA'd out
+            // Wait until the slot's previous tenant has been DMA'd out (low half of the flag, cyclically)
             uint32_t* pf = pinned_free + size_t(job.slot) * 16;
             while ((int32_t)(load_acquire_u32(pf) - job.prev_seq) < 0)
             {
@@ -256,7 +474,7 @@ void exl3_moe_cpu_worker_run
                 wstage + size_t(job.slot) * wslot_size,
                 stage_threads_
             );
-            store_release_u32(stage_done + size_t(job.slot) * 16, job.seq);
+            store_release_flag(stage_done + size_t(job.slot) * 16, job);
         }
     });
 
@@ -279,9 +497,18 @@ void exl3_moe_cpu_worker_run
     if (prime_pool) exl3_moe_cpu_pool_prime((int) threads);
     store_release_u32(ready, 1);
 
+    // Hot polling (the hot word): a host that forgets to clear it holds the cores this long at most
+    constexpr auto MOE_HOT_SPIN_LIMIT = std::chrono::seconds(1);
+    auto last_job = std::chrono::steady_clock::now() - MOE_HOT_SPIN_LIMIT;
+
     uint32_t head = load_acquire_u32(jobs_head);
     uint32_t last_wake = 0;
     int idle = 0;
+    std::chrono::steady_clock::time_point idle_since{};
+    // In-pass spin budget: covers the gap between decode steps (sampling, host bookkeeping) and runs of
+    // layers that post no CPU job, so the first CPU layer of the next step finds the poller awake
+    const auto poll_spin = moe_spin_budget("EXL3_MOE_POLL_SPIN_US", 4000);
+    std::chrono::steady_clock::time_point spin_start{};
     while (true)
     {
         if (load_acquire_u32(quit)) break;
@@ -297,9 +524,39 @@ void exl3_moe_cpu_worker_run
         if (load_acquire_u32(jobs_tail) == head)
         {
             // Spin hard in-pass (jobs arrive within microseconds of the GPU reaching the layer),
-            // back off to naps when the queue has been dry for a while
-            if (++idle < 65536) { cpu_pause_(); continue; }
-            std::this_thread::sleep_for(std::chrono::microseconds(50));
+            // back off to two-tier naps (100us for first ~50ms, then 10ms between prompts)
+            if (++idle < 65536)
+            {
+                if (idle == 1) spin_start = std::chrono::steady_clock::now();
+                cpu_pause_();
+                continue;
+            }
+            if (idle == 65536 && std::chrono::steady_clock::now() - spin_start < poll_spin)
+            {
+                // Pool workers keep their own time-based spin budget (EXL3_MOE_POOL_SPIN_US),
+                // so no redundant per-check pool prime is needed here
+                idle = 65536 - 4096;
+                cpu_pause_();
+                continue;
+            }
+            // The host expects the next pass within milliseconds (the MTP draft/verify handoff), sooner than a nap's
+            // wake-up: keep the pool primed and polling instead
+            if (load_acquire_u32(hot) && std::chrono::steady_clock::now() - last_job < MOE_HOT_SPIN_LIMIT)
+            {
+                if (prime_pool) exl3_moe_cpu_pool_prime((int) threads);
+                idle = 65536 - 16384;
+                continue;
+            }
+                {
+                // Nap length by time idle, so the wake penalty stays a small fraction of any gap: a decode step
+                // with a long GPU-only window keeps 100 us naps, 10 ms naps only after seconds between requests
+                if (idle == 65536) idle_since = std::chrono::steady_clock::now();
+                const auto idle_for = std::chrono::steady_clock::now() - idle_since;
+                if (idle_for < std::chrono::milliseconds(100)) moe_nap_us(100);
+                else if (idle_for < std::chrono::seconds(2)) moe_nap_us(1000);
+                else moe_nap_us(10000);
+                idle = 65536 + 1;
+            }
             continue;
         }
         idle = 0;
@@ -310,7 +567,7 @@ void exl3_moe_cpu_worker_run
 
         const auto hp_t0 = std::chrono::steady_clock::now();
 
-        // Wait for the GPU to publish the staged inputs for this seq
+        // Wait for the GPU to publish the staged inputs for this seq (low half of the flag, cyclically)
         uint32_t* drdy = data_ready + size_t(job.slot) * 16;
         while ((int32_t)(load_acquire_u32(drdy) - job.seq) < 0)
         {
@@ -360,7 +617,8 @@ void exl3_moe_cpu_worker_run
                 );
         }
 
-        store_release_u32(done + size_t(job.slot) * 16, job.seq);
+        store_release_flag(done + size_t(job.slot) * 16, job);
+        last_job = std::chrono::steady_clock::now();
 
         if (hprof)
         {

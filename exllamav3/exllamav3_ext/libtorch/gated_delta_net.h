@@ -107,8 +107,9 @@ struct BC_GatedDeltaNet
 // shape gets its own lazily-configured Slot with exact-size scratch statics
 struct BC_GatedDeltaNetSplit
 {
-    static constexpr int MAX_BSZ = 8;
+    static constexpr int MAX_BSZ = 32;
     static constexpr int MAX_QLEN = 16;
+    static constexpr int MAX_R = 128;   // rows of a slot: bsz * seqlen
 
     std::shared_ptr<BC_LinearEXL3> qkv_proj;
     std::shared_ptr<BC_LinearEXL3> z_proj;
@@ -134,7 +135,7 @@ struct BC_GatedDeltaNetSplit
     float qkvz_K = 0;
     bool qkvz_mcg = false;
     bool qkvz_mul1 = false;
-    at::Tensor qkvz_size_n, qkvz_n_stride, qkvz_had_src, qkvz_carrier;
+    at::Tensor qkvz_size_n, qkvz_n_stride, qkvz_had_src, qkvz_conv_off, qkvz_carrier;
     void set_qkvz_bundle
     (
         at::Tensor ptrs_trellis,
@@ -188,6 +189,11 @@ struct BC_GatedDeltaNetSplit
         int graph_state_size = -1;
         int graph_hist_stride = -1;
         bool graph_state_half = false;
+        bool graph_conv_fused = false;
+        // Speculative-pass slots: the conv_out/beta/g statics view one cache's staged scan-input
+        // buffers (the rewind replays from them), so the slot is bound to that cache; a pass for
+        // another cache reconfigures (and recaptures)
+        int64_t stage_key = 0;
 
         std::unique_ptr<Graph> graph;
     };
@@ -286,7 +292,8 @@ struct BC_GatedDeltaNetSplit
         slots_hist.resize(MAX_BSZ * MAX_QLEN);
     }
 
-    bool needs_configure(int bsz, int seqlen, bool history);
+    bool needs_configure(int bsz, int seqlen, bool history, int64_t stage_key = 0);
+    void set_stage_key(int bsz, int seqlen, bool history, int64_t stage_key) { slot(bsz, seqlen, history).stage_key = stage_key; }
 
     void configure_slot_kda
     (
@@ -334,8 +341,10 @@ struct BC_GatedDeltaNetSplit
         at::Tensor& y,
         at::Tensor& conv_state,
         at::Tensor& recurrent_state,
-        const at::Tensor& slots,
+        const at::Tensor& slots,            // conv ring rows (cache slots)
+        const at::Tensor& slots_scan,       // recurrent-state pool rows the scan writes
         bool history,
+        const c10::optional<at::Tensor>& slots_in,   // pool rows a speculative pass starts from
         Slot& s,
         Graph* graph
     );
@@ -347,7 +356,9 @@ struct BC_GatedDeltaNetSplit
         at::Tensor& conv_state,
         at::Tensor& recurrent_state,
         const at::Tensor& slots,
-        bool history
+        const at::Tensor& slots_scan,
+        bool history,
+        const c10::optional<at::Tensor>& slots_in
     );
 };
 
@@ -411,6 +422,12 @@ struct BC_Mamba2
         // Per-slot state geometry snapshot (see BC_GatedDeltaNetSplit::Slot)
         int graph_state_size = -1;
         int graph_hist_stride = -1;
+        bool graph_state_half = false;
+        bool graph_conv_fused = false;
+        // Speculative-pass slots: the conv_out/beta/g statics view one cache's staged scan-input
+        // buffers (the rewind replays from them), so the slot is bound to that cache; a pass for
+        // another cache reconfigures (and recaptures)
+        int64_t stage_key = 0;
 
         std::unique_ptr<Graph> graph;
     };
@@ -469,7 +486,8 @@ struct BC_Mamba2
         return v[(bsz - 1) * MAX_QLEN + (seqlen - 1)];
     }
 
-    bool needs_configure(int bsz, int seqlen, bool history);
+    bool needs_configure(int bsz, int seqlen, bool history, int64_t stage_key = 0);
+    void set_stage_key(int bsz, int seqlen, bool history, int64_t stage_key) { slot(bsz, seqlen, history).stage_key = stage_key; }
 
     void configure_slot
     (
@@ -496,8 +514,10 @@ struct BC_Mamba2
         at::Tensor& y,
         at::Tensor& conv_state,
         at::Tensor& recurrent_state,
-        const at::Tensor& slots,
+        const at::Tensor& slots,            // conv ring rows (cache slots)
+        const at::Tensor& slots_scan,       // recurrent-state pool rows the scan writes
         bool history,
+        const c10::optional<at::Tensor>& slots_in,   // pool rows a speculative pass starts from
         Slot& s,
         Graph* graph
     );
@@ -509,6 +529,8 @@ struct BC_Mamba2
         at::Tensor& conv_state,
         at::Tensor& recurrent_state,
         const at::Tensor& slots,
-        bool history
+        const at::Tensor& slots_scan,
+        bool history,
+        const c10::optional<at::Tensor>& slots_in
     );
 };

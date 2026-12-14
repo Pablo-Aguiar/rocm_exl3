@@ -1,5 +1,50 @@
 # ROCm edits to upstream Python files
 
+## Native candidate based on v1.7.2
+
+L-004 and L-045 retain non-finite score handling in `generator/draft_confidence.py`.
+The block paths in `generator/generator.py` use the same validity rule for DFly and
+DFlash. Drop the delta once the upstream calibrator ignores non-finite labels and its
+sequential and block paths pass `tests/test_draft_confidence_nonfinite.py`.
+
+L-046 ports L-020 to `generator/generator.py`. Keep the job-local exception classifier,
+the failed row through readback and draft bookkeeping, and the final call to
+`reap_failed_job`. On the next engine update, run `tests/test_sampling_error_class_.py`,
+`tests/test_sampling_containment_cpu_.py` and `rocm_tools/sampling_containment_check.py`
+on a recurrent model before dropping this delta.
+
+L-047 changes `generator/job.py` in the native candidate. Preserve terminal text matching
+after UTF-8 repair and before the length or filter flush. Compare the banned-string
+checkpoint against `tests/test_terminal_strings.py` when updating the engine.
+
+L-048 extends L-046 in `generator/generator.py`. Before removing the change,
+verify filter activation before page allocation, isolation of worker selection
+failures, draining of pending work and propagation of fatal errors with
+`tests/test_filter_activation.py`.
+
+L-049 extends L-047 in `generator/job.py`. Before removing the change, verify
+nonterminal requeue deferral under banned strings, full-hold fallback rewind
+without partial-prefix leaks, deferred publication of unchecked pages (including
+through `settle_checkpoint` and `stop_token` chaining) and bounded hold reserves
+with `tests/test_requeue_strings.py` and `tests/test_terminal_strings.py`.
+
+L-050 hardens `cache/cache.py`, `generator/generator.py` and
+`generator/async_generator.py` for cache slot ownership, idle flushes, and early
+constructor validation. Before removing the change, verify generation-checked
+idempotent `Cache.release_state()`, `_owns_cache()`/`_closed` guards on `cancel`,
+`clear_queue`, `enqueue`, `iterate`, `has_idle_work`, `flush_cache_to_disk` and
+`close`, `@torch.inference_mode()` on `_flush_to_disk_inner()`, and constructor
+validation before ownership takeover with `tests/test_cache_slot_ownership.py`.
+
+L-051 adds `util/sigint.py` and hardens `modules/embedding.py`,
+`modules/row_table.py` and `util/memory.py` (L-043 port). Before removing the
+change, verify `TableEmbedding` `U == 0` multimodal batches, 2D shard checks,
+staging-set / `_decode_pending` / C++ gather-handle ownership under errors and
+`SIGINT`, failure-path upload event recording, and `lock_host_tensors` rollback
+with `tests/test_qwen4_review_r2_.py` and `tests/test_row_table_and_ngram_dim_.py`.
+
+## Legacy backend
+
 Kernel changes follow the sibling rule: new files go under `exllamav3/exllamav3_ext/rocm/`, and upstream `.cu`/`.cpp` files are never edited. This log covers edits to **upstream-owned Python** under `exllamav3/`, excluding `rocm_py/` and `exllamav3_ext/`. The maintainer allows these edits for ROCm, provided each one is recorded here so it can be re-applied after a rebase:
 
 Layer A (CarouselAether) maintained these edits with a helper script, `exlproject/rocm_py_patches.sh`,

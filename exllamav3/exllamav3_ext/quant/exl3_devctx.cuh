@@ -14,6 +14,19 @@
 #define MOE_MAX_GROUPS 64
 #define MOE_SCHED_OFFSET (MAX_TILES_C + 2 * MAX_BARRIERS)
 #define MOE_SCHED_INTS (2 + MOE_MAX_GROUPS)
+#if defined(USE_ROCM)
+    // Whole-grid barrier of the EXL3 GEMM kernels (counter + sense), which ROCm launches without the
+    // cooperative launch (see EXL3_COOP_LAUNCH in coop_autotune.cuh)
+    #define EXL3_GRID_BARRIER_OFFSET (MOE_SCHED_OFFSET + MOE_SCHED_INTS)
+    #define EXL3_GRID_BARRIER_INTS 2
+#endif
+
+// Partial sums of the blocks that share an output column, for calls of up to EXL3_SLOT_ROWS rows (see the
+// reduction in exl3_gemm_inner.cuh): one slot of EXL3_SLOT_ROWS x TILESIZE_N floats per block, after the
+// scheduler state and the ROCm grid barrier
+#define EXL3_SLOT_ROWS 8
+#define EXL3_SLOT_OFFSET (MOE_SCHED_OFFSET + MOE_SCHED_INTS + 2)
+#define EXL3_SLOT_FLOATS (1024 * 1024)
 
 // Workspace size
 #define WORKSPACE_SIZE (16*1024*1024)
