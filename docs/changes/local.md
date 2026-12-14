@@ -1162,7 +1162,7 @@ notes).
 ### L-049 Keep banned-string checks across a requeue and defer page publication
 - **Problem.** A token at the requeue boundary bypassed banned-string matching, and
   carrying a partial match or split UTF-8 character into the next segment's prompt
-  made it impossible to rewind (AUD-23). Independently, completing a cache page on a
+  made it impossible to rewind. Independently, completing a cache page on a
   token still pending a banned-string check could publish and deduplicate onto a
   neighboring job's shared page before a rewind truncated it (256 to 255) or cleared
   an unreferenced cached page with the same hash; settling a pending split-character
@@ -1183,24 +1183,23 @@ notes).
   still pass through stop-string checking before deciding whether to emit, so a held
   partial stop-string prefix is preserved with its metadata across resamples. Without
   banned strings, page-aligned scheduling and allocation are unchanged.
-- **Tests.** `tests/test_requeue_strings.py` (153 cases) and
+- **Tests.** `tests/test_requeue_strings.py` (155 cases) and
   `tests/test_terminal_strings.py` (131 cases) cover page boundaries, split UTF-8,
-  adversarial fallback resamples, shared and cached pages, `stop_token` hash chaining,
-  partial `settle_checkpoint` advances, metadata (`return_probs`, `return_top_tokens`,
-  `return_logits`), multi-segment filter replay, MTP margin and bounded reserves (284
-  CPU checks passed; 19 regression checks failed against the pre-review draft). On the
-  desktop executor: 455 fork + 116 upstream CPU cases, 36 audit checks, 8/8 concurrent
-  shared-page checks, 630/630 boundary combinations (234 requeues, 0 errors; 38
-  differences on `e451f0af`), 80 API + 72 Hy4 tokenizer cases, Tier 1 server + WebUI
-  PASS, and 10/10 Qwen3.8-27B GPU scenarios with 0 kernel alerts. Cross-reviewed and
-  approved by Claude Opus 5.5 (`high`, `exl3-m3-rev23-claude2`).
+  adversarial fallback resamples, partial stop-string preservation across banned-string
+  rewinds, shared and cached pages, `stop_token` hash chaining, partial
+  `settle_checkpoint` advances, metadata (`return_probs`, `return_top_tokens`,
+  `return_logits`), multi-segment filter replay, MTP margin and bounded reserves (286
+  CPU/GPU checks passed). On the desktop GPU: 455 fork + 116 upstream CPU cases, 8/8
+  concurrent shared-page checks, 630/630 boundary combinations (234 requeues, 0 errors;
+  38 differences on `e451f0af`), 80 API + 72 Hy4 tokenizer cases, Tier 1 server + WebUI
+  PASS, and 10/10 Qwen3.8-27B GPU scenarios with 0 kernel alerts.
 - **Limits.** A deferred hold can delay a requeue past the aligned recurrent/MTP
   checkpoint boundary, missing exact stash reuse on the next segment. Calling
   `set_banned_strings()` mid-segment on a job queued without banned strings carries no
   hold reserve until the next requeue, so holds at the boundary are suppressed more
   aggressively (without leaking). Live GPU verification with `Generator.iterate()` and
   real MTP drafting (`Qwen3.8-27B`, `-mtp -ndt 3`, `recurrent_checkpoint_interval=256`,
-  `max_rq_tokens=256`) passed in M4 (3 requeues, 88 banned-string rewinds, 322 holds,
+  `max_rq_tokens=256`) passed (3 requeues, 88 banned-string rewinds, 322 holds,
   0 leaks, page table and recurrent slots intact across follow-up, prefix reuse and
   mid-generation cancel; work-log `rocm_exl3-work-2026-12-13/modernizacao/m4/`).
 
@@ -1209,11 +1208,11 @@ notes).
   reused `Cache`, a late `cancel()`, `clear_queue()`, `idle_work()` or direct
   `state.free()` from the retired owner could return a recurrent slot already
   reassigned to the replacement owner (duplicating `free_list` entries and colliding
-  active slots, AUD-17) or flush overwritten VRAM pages to the disk tier. In addition,
+  active slots) or flush overwritten VRAM pages to the disk tier. In addition,
   `Generator.__init__` incremented `cache.owner_serial` before validating
   `num_draft_tokens`, `max_chunk_size`, `max_history`, `disk_cache_dir`, checkpoint
   intervals and `draft_confidence`, invalidating a live owner on a rejected
-  construction (AUD-18, AUD-20).
+  construction.
 - **Solution.** Stamp each allocated recurrent state in `Cache` with a generation
   incremented by `reset_states()`, and make `Cache.release_state()` idempotent and
   generation-checked. Add `Generator._owns_cache()` (covering `cache` and
@@ -1221,7 +1220,7 @@ notes).
   `iterate()`, `has_idle_work()`, `flush_cache_to_disk()` and `close()`; make `close()`
   release every remaining resource even if an earlier step raises and leave a
   replacement generator's `model.pipeline` intact. Guard `AsyncGenerator.cancel()` on
-  `not self._closed` while still waking parked consumers (AUD-14). Validate
+  `not self._closed` while still waking parked consumers. Validate
   `num_draft_tokens >= 0`, `max_chunk_size >= PAGE_SIZE`, `draft_cache is not cache`,
   `disk_cache_dir`, `max_history`, positive page-aligned checkpoint intervals, and
   `draft_confidence` (rejecting `draft_cache is cache` even when `draft_model is None`)
@@ -1229,14 +1228,11 @@ notes).
   constructor step fails, run `_flush_to_disk_inner()` under `@torch.inference_mode()`
   so `close()` outside inference mode can flush inference-mode CPU cache slots, and
   clear `draft_sample_pinned` in `close()`.
-- **Tests.** `tests/test_cache_slot_ownership.py` (11 CPU cases: late cancel,
+- **Tests.** `tests/test_cache_slot_ownership.py` (13 cases: late cancel,
   `clear_queue`, double release, async close + replacement + consumer wake-up, fatal
-  error, failed constructors, `draft_cache` ownership, superseded idle flush, partial
-  `close()` error): 11/11 passed (7/8 initial cases failed on `16f9edec`; fatal-error
-  control passed on both). Full CPU generator suite: 579 passed, 0 failed. Cross-
-  reviewed and approved by Claude Opus 5.5 (`high`, `exl3-m3-rev-aud17`), whose P2/P3
-  suggestions (`has_idle_work`, `draft_confidence`, `draft_cache is not cache`,
-  partial-init/close cleanup) were applied and covered by tests.
+  error, failed constructors incl. aliased `draft_cache` and zero/negative checkpoint
+  intervals, `draft_cache` ownership, superseded idle flush, partial `close()` error,
+  and inference-mode disk flush outside `inference_mode`): 13/13 passed on CPU and GPU.
 - **Limits.** `Generator.close()` drops remaining jobs without returning their
   recurrent slots to `cache.free_list` (a replacement `Generator` calls
   `cache.reset_states()` automatically; callers reusing a `Cache` directly without a
@@ -1264,14 +1260,12 @@ notes).
   `exllamav3/util/memory.py`. Adapted `tests/test_qwen4_review_r2_.py` and
   `tests/test_row_table_and_ngram_dim_.py` to native `memory.lock_host_tensors`,
   `RowTable.open(lock=True)` and unmodified upstream C++.
-- **Tests.** GPU desktop run (`rocm-exl3-m3c-l043`): `tests/test_qwen4_review_r2_.py`
-  25/25, `tests/test_row_table_and_ngram_dim_.py` 12/12,
+- **Tests.** GPU desktop runs: `tests/test_qwen4_review_r2_.py` 28/28,
+  `tests/test_row_table_and_ngram_dim_.py` 12/12,
   `tests/modules/embedding/test_row_table_tp_export.py` 12 passed (2 skipped on low
   `RLIMIT_MEMLOCK`), `tests/modules/embedding/test_embedding_table.py` 64/64,
-  `tests/test_cache_slot_ownership.py` 11/11. Cross-reviewed and approved by Claude
-  Opus 5.5 (`high`, `exl3-m3-rev-l043`), whose P2-1 (`defer_sigint` around
-  `ngram_gather_start_cpu` + `handles.append`) and P3-1 (`failed` flag on concurrent
-  short-read + `SIGINT`) suggestions were applied and re-tested.
+  `tests/test_cache_slot_ownership.py` 13/13, `tests/test_routing_f32_contracts_.py` 1/1,
+  and `tests/test_dsv4_compressor_overlap_.py` 1/1.
 - **Limits.** Upstream C++ (`exllamav3/exllamav3_ext/`) remains unmodified to keep the
   native 190-TU build identical to `896a4f12`: `routing_std_logits` checks only dim 0
   of `bias`/`per_expert_scale` (not 1D rank) and `ngram_dequant` does not assert

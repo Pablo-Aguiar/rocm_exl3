@@ -1,6 +1,6 @@
 """
-CPU regression tests for cache slot ownership across generator replacement (AUD-17),
-failed constructor non-interference (AUD-18), and prefill chunk size floor (AUD-20).
+CPU regression tests for cache slot ownership across generator replacement,
+failed constructor non-interference, and prefill chunk size floor (L-050).
 
 No GPU or model weights needed: uses real Cache, Generator, AsyncGenerator, Job and
 GDNState-like stub recurrent states on CPU.
@@ -86,7 +86,7 @@ def _start_job(gen, prompt_len: int = 4) -> Job:
 
 
 def test_late_cancel_and_clear_queue_after_replacement_keep_slots_unique():
-    # AUD-17: old Generator closes or is superseded while holding slot 0; a replacement Generator
+    # Old Generator closes or is superseded while holding slot 0; a replacement Generator
     # starts two jobs on the same Cache. Late cancel / clear_queue / direct state.free() on the old
     # owner must never return slot 0 to the new owner's free_list.
     cache = _make_cache(num_slots = 2)
@@ -143,7 +143,7 @@ def test_double_release_of_current_state_is_idempotent():
 
 
 def test_async_late_cancel_after_close_preserves_new_owner_and_wakes_consumer():
-    # AUD-17 + AUD-14: after AsyncGenerator.close() and replacement on the same Cache, a late
+    # After AsyncGenerator.close() and replacement on the same Cache, a late
     # await old_async_job.cancel() must not duplicate slots and must leave consumers unblocked.
     async def run():
         cache = _make_cache(num_slots = 2)
@@ -220,7 +220,7 @@ def test_async_fatal_error_then_late_cancel_keeps_slots_consistent():
 
 
 def test_failed_constructor_does_not_invalidate_existing_owner():
-    # AUD-18 + AUD-20: invalid constructor arguments must raise BEFORE bumping cache.owner_serial,
+    # Invalid constructor arguments must raise BEFORE bumping cache.owner_serial,
     # resetting state slots, or closing the existing owner's pipeline.
     cache = _make_cache(num_slots = 2, max_history = 2)
     gen1 = _make_gen(cache)
@@ -233,7 +233,7 @@ def test_failed_constructor_does_not_invalidate_existing_owner():
     # Negative num_draft_tokens
     with pytest.raises(ValueError, match = "num_draft_tokens"):
         _make_gen(cache, num_draft_tokens = -1)
-    # Chunk size below one page (AUD-20)
+    # Chunk size below one page
     for bad_chunk in (-1, 0, 1, PAGE_SIZE - 1):
         with pytest.raises(ValueError, match = "max_chunk_size"):
             _make_gen(cache, max_chunk_size = bad_chunk)
@@ -380,7 +380,7 @@ def test_close_releases_all_resources_even_when_pipeline_close_raises():
 
 
 def test_close_flushes_inference_tensors_outside_inference_mode():
-    # Regression (Astra P1-4): Generator.close() calls _flush_to_disk_inner() directly.
+    # Regression: Generator.close() calls _flush_to_disk_inner() directly.
     # Without @torch.inference_mode() on _flush_to_disk_inner(), copying into inference-mode
     # CPU tier slots when close() runs outside inference_mode raises RuntimeError.
     cache = _make_cache(num_slots = 2)
@@ -411,7 +411,7 @@ def test_close_flushes_inference_tensors_outside_inference_mode():
 
 
 def test_aliased_draft_cache_without_draft_model_and_zero_checkpoint_intervals_rejected():
-    # Regression (Astra P2-1 & P2-2): draft_cache=cache without draft_model must fail before
+    # Regression: draft_cache=cache without draft_model must fail before
     # claiming ownership (not double-increment owner_serial), and zero/negative recurrent
     # checkpoint intervals must fail before claiming ownership (not cause ZeroDivisionError later).
     cache = _make_cache(num_slots = 2, recurrent = True)

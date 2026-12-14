@@ -21,10 +21,9 @@ ones. Then rebuild `develop` from merges.
 **Commit subjects.** Use `component: summary` in English, as upstream does. The body says why,
 with the measurement or the reproducer.
 
-**AI co-authors.** A commit written with an AI assistant ends with that assistant's
-`Co-Authored-By:` trailer, as any co-author's would. A turboderp cherry-pick keeps upstream's
-message as it is, trailers included. This reverses, on 2026-11-06, the rule that dropped such
-trailers (L-024); commits made under the old rule are not rewritten.
+**Co-authors.** Reserve `Co-Authored-By:` trailers for **human** co-authors only (do not add AI
+assistant trailers; updated 2026-12-14). Upstream cherry-picks keep upstream's original commit
+message intact.
 
 **Remotes.** `origin` is `Pablo-Aguiar/rocm_exl3`. `upstream` (CarouselAether) and `turboderp`
 are fetch-only: their push URLs are set to `DISABLED`. Fetch all three with

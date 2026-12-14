@@ -1,4 +1,61 @@
-# Release notes: `develop` against CarouselAether `main`
+# Release notes
+
+## Native ROCm v1.7.2 line (2026-12-14)
+
+Base: upstream [turboderp/exllamav3](https://github.com/turboderp-org/exllamav3) **v1.7.2**
+(`896a4f12`, native ROCm backend, 190 unmodified C++/HIP translation units, 81 registered
+architectures). Reference hardware: AMD Radeon RX 7900 XT (`gfx1100`, 20 GB), i9-9980XE,
+Linux, ROCm 10.0 pip SDK (HIP `7.15.26333`), Python 3.14, torch `2.13.0+rocm10.0.0`.
+
+### Highlights
+
+- **Native v1.7.2 engine with zero C++/HIP diffs:** replaces the legacy v1.5.3 sibling layer and
+  `rocm_py` monkeypatches with upstream's native ROCm backend (`ADR-008` decided). Only 9 upstream
+  Python files carry fork hardening ([`rocm_patches/UPSTREAM_PY_CHANGES.md`](../../rocm_patches/UPSTREAM_PY_CHANGES.md)).
+- **Hy4-flash support (`HYV4FlashForConditionalGeneration`):** full native engine + server dialect
+  (`<thought>` reasoning split, `<tool_call>` parsing, `-chf auto|hy4`), validated end-to-end up to
+  ~125K context (`CITADEL`/`MERIDIAN` needles 2/2, 22-point float64 logit sweep matching official
+  v1.7.2 within its own self-variance). [L-045]
+- **Faster decode and more free VRAM vs. legacy `develop` (`b5536591`):**
+  - `Qwen3.8-27B`: +5.3% non-MTP decode (45.4 vs 43.2 t/s), +7.6% MTP (103.6 vs 96.3 t/s), +25.5%
+    ~100K decode (44.0 vs 35.1 t/s), **+1,511 MiB** free VRAM.
+  - `Qwen4-35B-A3B`: +17.1% non-MTP decode (65.6 vs 56.0 t/s), +11.5% MTP (88.5 vs 79.4 t/s),
+    +9.2% ~100K decode (67.5 vs 61.8 t/s), **+451 MiB** free VRAM.
+  - `Qwen3.8-Flash-Next`: +6.2% non-MTP decode (33.5 vs 31.5 t/s), +3.3% ~100K decode, **+890 MiB**
+    free VRAM.
+  - Paired control against official `v1.7.2` (same torch `2.13.0`): within ±1.6% across all 4 models.
+- **Library hardening preserved and expanded (`exllamav3/`):**
+  - Non-finite draft scores cut the window cleanly instead of raising. [L-004], [L-045]
+  - Job-local isolation of sampling, filter activation, and background worker selection failures.
+    [L-046], [L-048]
+  - Stop-string and banned-string checks enforced on terminal tokens and across requeues (including
+    split UTF-8, partial stop-prefix preservation after banned-string rewind, and deferred cache-page
+    publication). [L-047], [L-049]
+  - Generation-checked recurrent slot release, `_owns_cache` guards across `cancel`/`clear_queue`/
+    `idle_work`/`close`, constructor validation before cache takeover, and `@torch.inference_mode()`
+    on disk-cache flush in `close()`. [L-050]
+  - `TableEmbedding` empty multimodal decode (`U == 0`), 2D shard validation, `SIGINT`-safe
+    `RowTable` handle draining (`_retire_decode`, `_gather_rows`, `prefetch_decode`, `lookup`), and
+    host `mlock` rollback (`util/sigint.py`). [L-051]
+  - CPU MoE `model.unload()` restores the host thread affinity mask cleanly with zero `/dev/shm`
+    leaks (`R-015` resolved).
+- **Server & WebUI (`rocm_tools/`):** Hy4 chat dialect (`hy4.py`), `-ntsamp` no-thinking sampling
+  overrides, and full compatibility with native v1.7.2 (`-ngl`, default fp16 GDN state).
+- **Validation:** `bench/gate_min.sh` tiers 1–4 PASS (**7,411** pytest passed, 0 failures; WMMA
+  golden 27/27 bit-exact; WMMA GEMM 56/56), Qwen functional matrix 42/42 + 15/15 operational checks,
+  Hy4 ~40K/~125K needles + 5/5 ops, real-GPU L-049 MTP probe PASS, 0 kernel alerts.
+
+### Migration notes (from legacy v1.5.3 `develop`)
+
+- Drop `-rs16`: v1.7.2 uses `fp16` GDN/KDA recurrent state by default (pass `-rs32` for `fp32`).
+- `rocm_py` and `EXL3_ROCM_*` switches are retired; use `EXL3_GRAPHS=0` to disable graph capture.
+- `-ngl` is handled natively by `exllamav3`; ensure `RLIMIT_MEMLOCK` covers the table before launch.
+- Only `gfx1100` is hardware-validated by this fork; other RDNA3/3.5/4 targets rely on upstream
+  v1.7.2's native ROCm backend without hardware runs here.
+
+---
+
+## Legacy v1.5.3 line (`develop` against CarouselAether `main`, archived 2026-12-09)
 
 What this fork (layer B) adds on top of CarouselAether's ROCm port (layer A, `main` at
 `5226de53`, itself on turboderp v1.5.3). Written from the change records on 2026-10-27, brought up to L-040 on 2026-11-27, to L-042 on 2026-12-01, to L-043 on 2026-12-07 and to L-044 on 2026-12-09; each line

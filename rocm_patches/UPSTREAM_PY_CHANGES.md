@@ -29,10 +29,11 @@ through `settle_checkpoint` and `stop_token` chaining) and bounded hold reserves
 with `tests/test_requeue_strings.py` and `tests/test_terminal_strings.py`.
 
 L-050 hardens `cache/cache.py`, `generator/generator.py` and
-`generator/async_generator.py` for AUD-17, AUD-18 and AUD-20. Before removing
-the change, verify generation-checked idempotent `Cache.release_state()`,
-`_owns_cache()`/`_closed` guards on `cancel`, `clear_queue`, `enqueue`,
-`iterate`, `has_idle_work`, `flush_cache_to_disk` and `close`, and constructor
+`generator/async_generator.py` for cache slot ownership, idle flushes, and early
+constructor validation. Before removing the change, verify generation-checked
+idempotent `Cache.release_state()`, `_owns_cache()`/`_closed` guards on `cancel`,
+`clear_queue`, `enqueue`, `iterate`, `has_idle_work`, `flush_cache_to_disk` and
+`close`, `@torch.inference_mode()` on `_flush_to_disk_inner()`, and constructor
 validation before ownership takeover with `tests/test_cache_slot_ownership.py`.
 
 L-051 adds `util/sigint.py` and hardens `modules/embedding.py`,

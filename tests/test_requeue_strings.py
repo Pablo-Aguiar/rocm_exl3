@@ -1,5 +1,5 @@
 """
-CPU tests for banned strings across a requeue (AUD-23).
+CPU tests for banned strings across a requeue (L-049).
 
 A requeue makes everything sampled so far the next segment's prompt, which nothing rewinds into. A banned string
 whose tokens straddle the requeue point must still be suppressed: an open hold (a partial match or a split
@@ -785,7 +785,7 @@ def test_rewind_leaves_a_cached_page_alone():
 
 
 def test_banned_rewind_preserves_partial_stop_prefix_and_metadata():
-    # Regression (Astra P1-1): if a partial stop-string prefix ("F" for stop_string "FIM") is held
+    # Regression: if a partial stop-string prefix ("F" for stop_string "FIM") is held
     # before a banned token ("x") triggers a non-terminal rewind, "F" must stay held (with its token
     # and prob metadata) rather than being emitted prematurely, so resampling "I", "M" still stops
     # cleanly on "FIM" across a requeue boundary (and a repeated banned resample still preserves "F").
@@ -831,7 +831,7 @@ def test_banned_rewind_preserves_partial_stop_prefix_and_metadata():
     assert r4["eos"] and r4["eos_reason"] == "stop_string" and r4["eos_triggering_string"] == "FIM"
     assert r4["full_completion"] == "" and r4.get("text", "") == ""
 
-    # End-to-end _run reproduction matching Astra's exact sequence: F -> x (banned) -> I -> M -> y, y
+    # End-to-end _run reproduction: F -> x (banned) -> I -> M -> y, y
     gen2, tok2 = _gen(max_pages = 4)
     job2 = _job(gen2, 255, max_new_tokens = 5, max_rq_tokens = 2, banned_strings = ["x"], stop_conditions = ["FIM"])
     plan = lambda kept: [tok2["F"], tok2["x"], tok2["M"], tok2["y"], tok2["y"]][len(kept)]
@@ -842,7 +842,7 @@ def test_banned_rewind_preserves_partial_stop_prefix_and_metadata():
 
 
 def test_fallback_rewind_without_reserve_preserves_partial_stop_prefix():
-    # Regression (Astra P1-1 fallback path): when a partial banned hold at the requeue boundary has no
+    # Regression (fallback path): when a partial banned hold at the requeue boundary has no
     # room past the segment (hold() fallback rewind), a prior partial stop-string prefix ("F" for "FIM")
     # must stay held with its metadata intact so a clean continuation flushes both or completes "FIM".
     gen, tok = _gen(max_pages = 2)

@@ -31,8 +31,9 @@ Item kinds:
 
 ## Progress
 
-| Phase | State (2026-10-27) |
+| Phase | State (updated 2026-12-14) |
 |---|---|
+| **Native v1.7.2 modernization (ADR-008 / F8.1)** | **Done (2026-12-14, L-045–L-051):** rebased onto turboderp `v1.7.2` (`896a4f12`) native ROCm backend with **0 C++/HIP diffs** and **9 hardened Python files** (`rocm_py` retired). Added Hy4-flash server dialect (`hy4.py`), ported per-job error containment, terminal/requeue banned-string checks, cache ownership guards, and `RowTable`/`mlock` `SIGINT` hardening. Validated on gfx1100: `gate_min.sh` tiers 1–4 PASS (7,411 pytest passed, WMMA golden 27/27, WMMA GEMM 56/56), all 4 local models (`Hy4-flash B3`, `Qwen3.8-27B`, `Qwen4-35B-A3B`, `Qwen3.8-Flash-Next`) functional + A/B within ±1.6% of official v1.7.2 and +5–17% decode / +451–1,511 MiB free VRAM over legacy `develop` (`b5536591`). `R-015` resolved. |
 | F0 | **Done** (2026-10-20). Baseline recorded (`baseline.txt` in the log folder). `develop` and the topic branches pushed to `origin`; the dropped hwlog commits kept as tags `archive/feat-hwlog` and `archive/feat-hwlog-docs`. Portable gate `bench/gate_min.sh` (L-017): on `develop` it reproduces the 2026-10-17 per-module counts. |
 | F1.1–F1.3 | **Done**, plus R-018 (`96838c94` + `Graph::disabled`), which F1.3 needed. Installed extension rebuilt from `develop` on 2026-10-20; QSA_TAIL **retired** (`a8c9493c`) after `qsa_select_check.py` passed with it off and on. |
 | F1.4 | **Closed, not affected** (2026-10-20): on Triton 3.8 / gfx1100 the bare, div16 and div16 + `pointer_range_32` absorb compiles are all exact (R-014). The hint's LDS/spill reduction moved to F7.8. `6b3d0fe8` is not cherry-picked: it needs `f8807350` (turboderp's native ROCm backend). |

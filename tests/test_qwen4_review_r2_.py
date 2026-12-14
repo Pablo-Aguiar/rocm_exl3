@@ -348,7 +348,7 @@ def test_row_table_inline_gather_start_sigint_still_drains_handle(monkeypatch):
 
 @pytest.mark.parametrize("handles_init", [[701, 702], [701]])
 def test_row_table_retire_decode_error_plus_sigint_invalidates_stale_entry(monkeypatch, handles_init):
-    # Regression (Astra P1-2): a short-read error combined with SIGINT inside _retire_decode()
+    # Regression: a short-read error combined with SIGINT inside _retire_decode()
     # must drain remaining handles and invalidate _decode_pending so a later lookup with the same
     # ids does not return stale/corrupted data from the failed staging buffer.
     from exllamav3.modules import row_table as rt_mod
@@ -379,7 +379,7 @@ def test_row_table_retire_decode_error_plus_sigint_invalidates_stale_entry(monke
 
 
 def test_row_table_gather_rows_sigint_right_after_async_return_drains_handle(monkeypatch):
-    # Regression (Astra P1-3): SIGINT arriving immediately when _gather_rows_async() returns (before
+    # Regression: SIGINT arriving immediately when _gather_rows_async() returns (before
     # _wait_handles() begins) must still drain the returned handle before lookup() releases the pin.
     from exllamav3.modules import row_table as rt_mod
 
