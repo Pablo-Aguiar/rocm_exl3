@@ -1,12 +1,12 @@
-"""ROCm: GatedResidual releases its fp16 up table (up_h) after load and the prefill branch of
-rocm_py's _gr_mix_rdna rebuilds it from the decode layout (upx_h). Outputs must be bit-identical to
-a site that kept up_h, on prefill and decode row counts (fix/gr-up-from-upx)."""
-import os
+"""ROCm: native v1.7.2 GatedResidual enables the int8 WMMA tiled path on gfx11+ and releases its
+fp16 up table (up_h) after load when keep_source_weights=False. Outputs must be bit-identical to
+a site that kept up_h, across prefill and decode row counts, and source-weight consumers must fail
+loudly when up_h has been released (L-044 / native v1.7.2)."""
 import pytest
 import torch
 
-import exllamav3  # noqa: F401  (applies the rocm_py patches)
-from exllamav3.modules.hyperconnections import GatedResidual
+from exllamav3.ext import exllamav3_ext as ext
+from exllamav3.modules.hyperconnections import GatedResidual, _gr_mix_tiled_enable
 
 pytestmark = pytest.mark.skipif(not (torch.cuda.is_available() and torch.version.hip),
                                 reason = "ROCm GPU required")
@@ -32,12 +32,15 @@ def make_site(D, rank, use_combine, keep, seed = 0):
 def test_up_released_and_outputs_identical(D, rank, use_combine):
     kept = make_site(D, rank, use_combine, keep = True)
     rel = make_site(D, rank, use_combine, keep = False)
-    assert not rel.tiled
+    expect_tiled = bool(
+        _gr_mix_tiled_enable and ext.HAS_GR_MIX_TILED and torch.cuda.get_device_capability(DEVICE)[0] >= 8
+    )
+    assert rel.tiled == expect_tiled
     assert kept.up_h is not None
-    if os.environ.get("EXL3_ROCM_GR_KEEP_UP") == "1" or os.environ.get("EXL3_ROCM_GR_PREFILL") == "0":
-        assert rel.up_h is not None
-    else:
+    if rel.tiled:
         assert rel.up_h is None and rel.upx_h is not None
+    else:
+        assert rel.up_h is not None
     for R in (1, 3, 32, 33, 100, 2048):
         x = torch.randn(1, R, 4, D, generator = torch.Generator().manual_seed(R)).to(DEVICE) * 3.0
         pk, mk = kept._mix(x, cached = False)
@@ -56,7 +59,7 @@ def test_up_released_and_outputs_identical(D, rank, use_combine):
 def test_source_weight_consumers_refuse_released_up():
     rel = make_site(512, 256, True, keep = False)
     if rel.up_h is not None:
-        pytest.skip("up_h kept (EXL3_ROCM_GR_KEEP_UP=1 or EXL3_ROCM_GR_PREFILL=0)")
+        pytest.skip("up_h kept (tiled path disabled on this device)")
     x = torch.randn(1, 4, 4, 512, device = DEVICE)
     with pytest.raises(AssertionError, match = "source weights"):
         rel.get_tensors()
