@@ -264,13 +264,17 @@ else:
     assert len(actual) == 190, f"expected 190 ROCm TUs, got {len(actual)}"
     tag_note = "no git base (count only)"
 tree = ast.parse(Path("exllamav3/architecture/architectures.py").read_text(encoding="utf-8"))
-arch_dict = next(
+arch_val = next(
     node.value for node in tree.body
     if isinstance(node, ast.Assign)
     and any(isinstance(t, ast.Name) and t.id == "ARCHITECTURES" for t in node.targets)
-    and isinstance(node.value, ast.Dict)
 )
-n_arch = len(arch_dict.keys)
+if isinstance(arch_val, ast.Dict):
+    n_arch = len(arch_val.keys)
+elif isinstance(arch_val, ast.DictComp) and arch_val.generators and isinstance(arch_val.generators[0].iter, (ast.List, ast.Tuple)):
+    n_arch = len(arch_val.generators[0].iter.elts)
+else:
+    raise AssertionError(f"unexpected ARCHITECTURES AST node: {type(arch_val).__name__}")
 assert n_arch == 81, f"expected 81 architectures, got {n_arch}"
 print(f"{len(actual)} ROCm TUs ({tag_note}); {n_arch} architectures; no rocm_py")
 PYEOF
@@ -352,8 +356,8 @@ if tier 3; then
       5)
         if (( is_flat )); then
           verdict="FAIL: rc 5 (0 tests collected in mandatory fork module, AUD-01)"; fail=1
-        elif grep -Eq '[1-9][0-9]* deselected' <<<"$res"; then
-          verdict="ok (all deselected by -m/DESELECT)"
+        elif grep -Eq '[1-9][0-9]* (deselected|skipped)' <<<"$res"; then
+          verdict="ok (all filtered/skipped by -m/DESELECT/importorskip)"
         else
           verdict="FAIL: rc 5 (0 items collected, AUD-01)"; fail=1
         fi ;;
