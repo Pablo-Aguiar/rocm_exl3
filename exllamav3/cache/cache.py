@@ -174,6 +174,7 @@ class Cache:
         # Attach recurrent (SWA/linear-attn) layers
         self.num_slots = max_batch_size
         self.max_history = max_history
+        self._state_generation = 0
         self.free_list = deque(range(self.num_slots))
         self.recurrent_state_cls = model.recurrent_state_cls
 
@@ -338,6 +339,12 @@ class Cache:
         self.recurrent_layers[layer_instance].free()
 
 
+    def _stamp_state(self, state):
+        state._cache_generation = getattr(self, "_state_generation", 0)
+        state._released = False
+        return state
+
+
     def get_new_state(self):
         """
         Allocate a new, empty state
@@ -345,12 +352,13 @@ class Cache:
         assert len(self.free_list) > 0, "Cannot create new state: no available slots"
         handle = self.free_list.popleft()
         try:
-            return self.recurrent_state_cls(
+            state = self.recurrent_state_cls(
                 self,
                 handle,
                 0,
                 clear = True,
             )
+            return self._stamp_state(state)
         except BaseException:
             self.free_list.appendleft(handle)
             raise
@@ -364,13 +372,14 @@ class Cache:
         assert len(self.free_list) > 0, "Cannot create new state: no available slots"
         handle = self.free_list.popleft()
         try:
-            return self.recurrent_state_cls(
+            state = self.recurrent_state_cls(
                 self,
                 handle,
                 position,
                 clear = True,
                 test_state = True,
             )
+            return self._stamp_state(state)
         except BaseException:
             self.free_list.appendleft(handle)
             raise
@@ -383,13 +392,14 @@ class Cache:
         assert len(self.free_list) > 0, "Cannot create new state: no available slots"
         handle = self.free_list.popleft()
         try:
-            return self.recurrent_state_cls(
+            state = self.recurrent_state_cls(
                 self,
                 handle,
                 position,
                 clear = False,
                 stashed = stashed_state
             )
+            return self._stamp_state(state)
         except BaseException:
             self.free_list.appendleft(handle)
             raise
@@ -397,8 +407,18 @@ class Cache:
 
     def release_state(self, state):
         """
-        Return state to the pool
+        Return state to the pool. Ignores duplicate releases and stale states whose owning generation was
+        superseded by reset_states() (AUD-17), so a late cancel from a retired Generator can never return a
+        slot now held by a replacement Generator.
         """
+        if getattr(state, "_released", False):
+            return
+        state_gen = getattr(state, "_cache_generation", None)
+        cur_gen = getattr(self, "_state_generation", 0)
+        if state_gen is not None and state_gen != cur_gen:
+            state._released = True
+            return
+        state._released = True
         self.free_list.appendleft(state.slot)
 
 
@@ -406,6 +426,7 @@ class Cache:
         """
         Return every state slot to the pool. A Generator calls this when it takes ownership of the cache.
         """
+        self._state_generation = getattr(self, "_state_generation", 0) + 1
         self.free_list = deque(range(self.num_slots))
 
 

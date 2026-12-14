@@ -28,6 +28,13 @@ without partial-prefix leaks, deferred publication of unchecked pages (including
 through `settle_checkpoint` and `stop_token` chaining) and bounded hold reserves
 with `tests/test_requeue_strings.py` and `tests/test_terminal_strings.py`.
 
+L-050 hardens `cache/cache.py`, `generator/generator.py` and
+`generator/async_generator.py` for AUD-17, AUD-18 and AUD-20. Before removing
+the change, verify generation-checked idempotent `Cache.release_state()`,
+`_owns_cache()`/`_closed` guards on `cancel`, `clear_queue`, `enqueue`,
+`iterate`, `has_idle_work`, `flush_cache_to_disk` and `close`, and constructor
+validation before ownership takeover with `tests/test_cache_slot_ownership.py`.
+
 ## Legacy backend
 
 Kernel changes follow the sibling rule: new files go under `exllamav3/exllamav3_ext/rocm/`, and upstream `.cu`/`.cpp` files are never edited. This log covers edits to **upstream-owned Python** under `exllamav3/`, excluding `rocm_py/` and `exllamav3_ext/`. The maintainer allows these edits for ROCm, provided each one is recorded here so it can be re-applied after a rebase:

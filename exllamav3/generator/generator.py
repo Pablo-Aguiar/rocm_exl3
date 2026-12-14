@@ -295,22 +295,25 @@ class Generator:
         cfg = self.model.config
         self.padded_vocab_size = ((cfg.vocab_size + 31) // 32) * 32
 
-        # Paging
+        # Paging (cache ownership is claimed below, once arguments have been validated, so a failing
+        # constructor never invalidates an existing owner — AUD-18)
+        self._closed = False
         self.pagetable = PageTable(self, cache)
-        # A cache has exactly one owning generator. Record the takeover and refuse to iterate a superseded generator
-        cache.owner_serial = getattr(cache, "owner_serial", 0) + 1
-        self.cache_owner_serial = cache.owner_serial
         self.max_total_tokens = PAGE_SIZE * self.pagetable.max_pages
         self._cache_stats_memo = (None, None)
 
         # Draft model
         self.draft_model = draft_model
         self.draft_cache = draft_cache
+        if num_draft_tokens is not None and num_draft_tokens < 0:
+            raise ValueError(f"num_draft_tokens must be >= 0 (got {num_draft_tokens})")
         if draft_model:
             assert not ngram_match_min, \
                 "Cannot use both draft model and n-gram draft."
             assert draft_cache is not None, \
                 "Must supply cache for draft model"
+            assert draft_cache is not cache, \
+                "draft_cache must be distinct from cache"
             assert draft_cache.max_num_tokens == cache.max_num_tokens, \
                 "Cache and draft cache must be same size"
             if draft_model.caps.get("recurrent_states"):
@@ -351,6 +354,8 @@ class Generator:
 
         # Chunking/partitioning
         self.max_batch_size = max_batch_size
+        if max_chunk_size < PAGE_SIZE:
+            raise ValueError(f"max_chunk_size must be >= {PAGE_SIZE} (got {max_chunk_size})")
         self.max_chunk_size = max_chunk_size
 
         # Prompt ingestion alongside generating jobs, see iterate()
@@ -372,9 +377,6 @@ class Generator:
         self.pending_jobs = []
         self.active_jobs = []
         self._decode_hot = False
-
-        # Filter threads
-        self.filter_pool = ThreadPoolExecutor(max_workers = 16)
         self.filter_queue = []
 
         # Rounds that verified a hybrid (long suffix-match) draft
@@ -386,52 +388,11 @@ class Generator:
         self.stage_arenas = {}
         self.stage_devices = None
 
-        # Buffers. Pinned: the draft input ids upload non-blocking from here every round (and
-        # the DFlash2 selector reads its anchor from the same view), the drafted ids come back
-        # into draft_ids_pinned
-        if draft_model or ngram_match_min or self.hybrid_draft_tokens:
-            self.draft_input_ids_pinned = torch.empty(
-                (max_batch_size, 1),
-                dtype = torch.long,
-                pin_memory = True
-            )
-            self.draft_ids_pinned = torch.empty(
-                (max_batch_size, self.max_draft_tokens),
-                dtype = torch.long,
-                pin_memory = True
-            )
-
-        # CPU page cache tier, and the disk tier behind it
-        self.cpu_page_cache = None
-        self.disk_page_cache = None
-        self.disk_cache_flush_on_idle = disk_cache_flush_on_idle
-        self.disk_cache_write_interval = disk_cache_write_interval
-        self._write_behind_time = 0.0
-        # Pages still to queue in the idle flush in progress (see flush_cache_to_disk), None between passes
-        self._flush_pass = None
-        if cpu_cache_size:
-            tier_caches = [cache] + ([draft_cache] if draft_cache is not None else [])
-            self.cpu_page_cache = CPUPageCache(tier_caches, cpu_cache_size)
-            self.cpu_page_cache.attach(self.pagetable)
-            self.pagetable.cpu_tier = self.cpu_page_cache
-            if disk_cache_dir:
-                self.disk_page_cache = DiskPageCache(disk_cache_dir, tier_caches, self.cpu_page_cache, disk_cache_size,
-                                                     min_state_distance = disk_cache_checkpoint_interval)
-                self.cpu_page_cache.attach_disk(self.disk_page_cache)
-        elif disk_cache_dir:
+        # Validate recurrent / checkpoint / cache-tier parameters before claiming cache ownership or
+        # creating worker pools and pinned buffers (AUD-18)
+        if disk_cache_dir and not cpu_cache_size:
             raise ValueError("disk_cache_dir needs a CPU page cache tier to write through from (cpu_cache_size > 0)")
 
-        # Visualizer
-        if show_visualizer:
-            self.visualizer = CacheVisualizer(self.pagetable.max_pages)
-        else:
-            self.visualizer = None
-
-        # Defrag
-        self.enable_defrag = enable_defrag
-
-        # Recurrent cache. A job's recurrent state is a PairedState over the target and draft sides;
-        # both sides checkpoint together into this one pool (see PairedState)
         self.recurrent_cache_size = recurrent_cache_size
         self.target_recurrent = bool(self.model.caps.get("recurrent_states"))
         # Models that hash each token with its predecessors (n-gram layers without recurrent state)
@@ -450,27 +411,6 @@ class Generator:
                 f"A recurrent draft model drafting {self.num_draft_tokens} tokens needs a draft cache with "
                 f"max_history >= {self.num_draft_tokens} (this cache has max_history = {draft_cache.max_history})"
             )
-        if self.target_recurrent or self.draft_recurrent:
-            self.recurrent_cache = RecurrentCache(self.model, recurrent_cache_size, draft_model)
-            self.recurrent_cache.pagetable = self.pagetable
-            self.recurrent_cache.disk_tier = self.disk_page_cache
-            if self.disk_page_cache is not None:
-                # Which model and cache stash under each side of a PairedState: a tensor-parallel side's
-                # checkpoints are written and read by that model's ranks
-                self.disk_page_cache.recurrent_sides = {
-                    side: (m, c) for side, m, c, on in (
-                        ("target", self.model, cache, self.target_recurrent),
-                        ("draft", draft_model, draft_cache, self.draft_recurrent),
-                    ) if on
-                }
-            # The new page table owns every page, so every state slot is ours too
-            for c, recurrent in ((cache, self.target_recurrent), (draft_cache, self.draft_recurrent)):
-                if recurrent:
-                    c.reset_states()
-                    # Limit batch size if cache has recurrent states
-                    self.max_batch_size = min(self.max_batch_size, c.num_slots)
-        else:
-            self.recurrent_cache = None
         if recurrent_checkpoint_interval is None:
             # The target sets the checkpoint schedule; a recurrent draft under a non-recurrent target
             # lends it its own
@@ -481,56 +421,138 @@ class Generator:
             "checkpoint interval must be a multiple of the page size (256)"
         self.recurrent_checkpoint_interval = recurrent_checkpoint_interval
         self.recurrent_checkpoint_interval_pp = recurrent_checkpoint_interval_pp
-        self.rolling_checkpoint = rolling_checkpoint and self.recurrent_cache is not None
 
-        # One pipeline per model: a retired generator may not have been closed
-        previous = getattr(self.model, "pipeline", None)
-        if previous is not None:
-            previous.close()
-        self.pipeline = None
-        plan = PrefillPipeline.plan(self.model, cache, draft_model) if pipelined_prefill else None
-        if plan is not None:
-            on_idle = self.recurrent_cache.write_settled if self.recurrent_cache is not None else None
-            self.pipeline = PrefillPipeline(self.model, *plan, on_idle = on_idle)
-        self.model.pipeline = self.pipeline
-        if draft_model is not None:
-            draft_model.pipeline = self.pipeline
-        if self.recurrent_cache is not None:
-            self.recurrent_cache.pipeline = self.pipeline
-
-        # Drafting mode
-        if draft_model is not None and draft_model.caps.get("attach_target"):
-            draft_model.attach_to(model)
-        self.dflash_draft = self.draft_model is not None and self.draft_model.caps.get("dflash_draft", False)
-        self.mtp_draft = self.draft_model is not None and self.draft_model.caps.get("mtp_draft", False)
-
-        # Confidence-calibrated draft truncation (draft model + dynamic draft, any mode). For
-        # DFlash the fixed-size drafted block is truncated before verification; for AR draft
-        # models and MTP the drafting loop itself stops early, saving drafter forwards. Modes
-        # whose TP lm_head path returns only the argmax simply never export confidence values,
-        # leaving the calibrator inert
+        # Validate draft_confidence before allocating resources or taking cache ownership (AUD-18)
         self.draft_calibrator = None
         self._draft_conf_round = None
         if self.dynamic_draft and self.draft_model is not None:
             self.draft_calibrator = DraftConfidenceCalibrator(draft_confidence)
 
-        # Sparse drafting head over a frequency-selected vocabulary subset (layer-split mode only)
-        self.sparse_head = None
-        self._sparse_flag = False
-        if sparse_draft_head and self.draft_model is not None and not model.loaded_tp:
-            from ..modules.sparse_head import token_stats_path
-            # Drafters with a head of their own (Gemma4 assistant) take the subset there; the others borrow the
-            # target's head and the subset mirrors it
-            own = getattr(self.draft_model, "sparse_head_linear", None)
-            lm = own() if own is not None else model.modules[model.logit_layer_idx]
-            vocab_size = getattr(model.config, "unpadded_vocab_size", None) or model.config.vocab_size
-            self.sparse_head = lm.make_sparse_head(
-                sparse_draft_head,
-                vocab_size,
-                profile_path = token_stats_path(model.config.directory, vocab_size),
-                embedding = model.modules[0] if self.mtp_draft else None,
-            )
-            self.sparse_head.benchmark()
+        # Buffers. Pinned: the draft input ids upload non-blocking from here every round (and
+        # the DFlash2 selector reads its anchor from the same view), the drafted ids come back
+        # into draft_ids_pinned
+        self.cpu_page_cache = None
+        self.disk_page_cache = None
+        self.recurrent_cache = None
+        self.pipeline = None
+        self.filter_pool = None
+        self.disk_cache_flush_on_idle = disk_cache_flush_on_idle
+        self.disk_cache_write_interval = disk_cache_write_interval
+        self._write_behind_time = 0.0
+        # Pages still to queue in the idle flush in progress (see flush_cache_to_disk), None between passes
+        self._flush_pass = None
+        try:
+            if draft_model or ngram_match_min or self.hybrid_draft_tokens:
+                self.draft_input_ids_pinned = torch.empty(
+                    (max_batch_size, 1),
+                    dtype = torch.long,
+                    pin_memory = True
+                )
+                self.draft_ids_pinned = torch.empty(
+                    (max_batch_size, self.max_draft_tokens),
+                    dtype = torch.long,
+                    pin_memory = True
+                )
+
+            # CPU page cache tier, and the disk tier behind it
+            if cpu_cache_size:
+                tier_caches = [cache] + ([draft_cache] if draft_cache is not None else [])
+                self.cpu_page_cache = CPUPageCache(tier_caches, cpu_cache_size)
+                self.cpu_page_cache.attach(self.pagetable)
+                self.pagetable.cpu_tier = self.cpu_page_cache
+                if disk_cache_dir:
+                    self.disk_page_cache = DiskPageCache(disk_cache_dir, tier_caches, self.cpu_page_cache, disk_cache_size,
+                                                         min_state_distance = disk_cache_checkpoint_interval)
+                    self.cpu_page_cache.attach_disk(self.disk_page_cache)
+
+            # Filter threads
+            self.filter_pool = ThreadPoolExecutor(max_workers = 16)
+
+            # Visualizer
+            if show_visualizer:
+                self.visualizer = CacheVisualizer(self.pagetable.max_pages)
+            else:
+                self.visualizer = None
+
+            # Defrag
+            self.enable_defrag = enable_defrag
+
+            # A cache has exactly one owning generator. Record the takeover now that validation and
+            # resource setup have succeeded, so superseded generators stop touching pages and state slots
+            cache.owner_serial = getattr(cache, "owner_serial", 0) + 1
+            self.cache_owner_serial = cache.owner_serial
+            if draft_cache is not None:
+                draft_cache.owner_serial = getattr(draft_cache, "owner_serial", 0) + 1
+                self.draft_cache_owner_serial = draft_cache.owner_serial
+            else:
+                self.draft_cache_owner_serial = None
+
+            # Recurrent cache. A job's recurrent state is a PairedState over the target and draft sides;
+            # both sides checkpoint together into this one pool (see PairedState)
+            if self.target_recurrent or self.draft_recurrent:
+                self.recurrent_cache = RecurrentCache(self.model, recurrent_cache_size, draft_model)
+                self.recurrent_cache.pagetable = self.pagetable
+                self.recurrent_cache.disk_tier = self.disk_page_cache
+                if self.disk_page_cache is not None:
+                    # Which model and cache stash under each side of a PairedState: a tensor-parallel side's
+                    # checkpoints are written and read by that model's ranks
+                    self.disk_page_cache.recurrent_sides = {
+                        side: (m, c) for side, m, c, on in (
+                            ("target", self.model, cache, self.target_recurrent),
+                            ("draft", draft_model, draft_cache, self.draft_recurrent),
+                        ) if on
+                    }
+                # The new page table owns every page, so every state slot is ours too
+                for c, recurrent in ((cache, self.target_recurrent), (draft_cache, self.draft_recurrent)):
+                    if recurrent:
+                        c.reset_states()
+                        # Limit batch size if cache has recurrent states
+                        self.max_batch_size = min(self.max_batch_size, c.num_slots)
+            self.rolling_checkpoint = rolling_checkpoint and self.recurrent_cache is not None
+
+            # One pipeline per model: a retired generator may not have been closed
+            previous = getattr(self.model, "pipeline", None)
+            if previous is not None:
+                previous.close()
+            plan = PrefillPipeline.plan(self.model, cache, draft_model) if pipelined_prefill else None
+            if plan is not None:
+                on_idle = self.recurrent_cache.write_settled if self.recurrent_cache is not None else None
+                self.pipeline = PrefillPipeline(self.model, *plan, on_idle = on_idle)
+            self.model.pipeline = self.pipeline
+            if draft_model is not None:
+                draft_model.pipeline = self.pipeline
+            if self.recurrent_cache is not None:
+                self.recurrent_cache.pipeline = self.pipeline
+
+            # Drafting mode
+            if draft_model is not None and draft_model.caps.get("attach_target"):
+                draft_model.attach_to(model)
+            self.dflash_draft = self.draft_model is not None and self.draft_model.caps.get("dflash_draft", False)
+            self.mtp_draft = self.draft_model is not None and self.draft_model.caps.get("mtp_draft", False)
+
+            # Sparse drafting head over a frequency-selected vocabulary subset (layer-split mode only)
+            self.sparse_head = None
+            self._sparse_flag = False
+            if sparse_draft_head and self.draft_model is not None and not model.loaded_tp:
+                from ..modules.sparse_head import token_stats_path
+                # Drafters with a head of their own (Gemma4 assistant) take the subset there; the others borrow the
+                # target's head and the subset mirrors it
+                own = getattr(self.draft_model, "sparse_head_linear", None)
+                lm = own() if own is not None else model.modules[model.logit_layer_idx]
+                vocab_size = getattr(model.config, "unpadded_vocab_size", None) or model.config.vocab_size
+                self.sparse_head = lm.make_sparse_head(
+                    sparse_draft_head,
+                    vocab_size,
+                    profile_path = token_stats_path(model.config.directory, vocab_size),
+                    embedding = model.modules[0] if self.mtp_draft else None,
+                )
+                self.sparse_head.benchmark()
+        except BaseException:
+            # Release any background threads, disk/CPU tiers, or pipeline created before failure
+            if self.disk_page_cache is not None:
+                self.disk_page_cache.write_disabled = True
+            self.close()
+            raise
 
 
     def num_remaining_jobs(self):
@@ -676,10 +698,30 @@ class Generator:
         return stats
 
 
+    def _owns_cache(self) -> bool:
+        """True while no newer Generator has taken over this generator's cache(s)."""
+        cache = getattr(self, "cache", None)
+        if cache is not None:
+            owner_serial = getattr(cache, "owner_serial", None)
+            if owner_serial is not None and owner_serial != getattr(self, "cache_owner_serial", owner_serial):
+                return False
+        draft_cache = getattr(self, "draft_cache", None)
+        if draft_cache is not None:
+            d_owner = getattr(draft_cache, "owner_serial", None)
+            if d_owner is not None and d_owner != getattr(self, "draft_cache_owner_serial", d_owner):
+                return False
+        return True
+
+
     def clear_queue(self):
         """
         Abort all active and pending jobs
         """
+
+        if getattr(self, "_closed", False) or not self._owns_cache():
+            self.active_jobs.clear()
+            self.pending_jobs.clear()
+            return
 
         num_jobs = self.num_remaining_jobs()
         for job in self.active_jobs + self.pending_jobs:
@@ -707,6 +749,14 @@ class Generator:
         returns:
             int: (List of) unique serial number(s) for job(s)
         """
+
+        if getattr(self, "_closed", False):
+            raise RuntimeError("This Generator is closed and cannot enqueue new jobs.")
+        if not self._owns_cache():
+            raise RuntimeError(
+                "This Generator no longer owns its Cache: a newer Generator was created over the same "
+                "Cache. Close or discard the old Generator before creating a new one."
+            )
 
         if isinstance(job, list):
             serials = []
@@ -739,6 +789,13 @@ class Generator:
         cancellation drains the generator completely, the page table is defragmented immediately because no active
         block tables still depend on the current physical page ordering.
         """
+
+        if getattr(self, "_closed", False) or not self._owns_cache():
+            if job in self.pending_jobs:
+                self.pending_jobs.remove(job)
+            elif job in self.active_jobs:
+                self.active_jobs.remove(job)
+            return
 
         num_jobs = self.num_remaining_jobs()
 
@@ -821,10 +878,11 @@ class Generator:
             }
         """
 
+        if getattr(self, "_closed", False):
+            raise RuntimeError("This Generator is closed.")
         assert self.cache.initialized, \
             "Cache tensors were never allocated. Construct the Cache BEFORE calling model.load()"
-        owner_serial = getattr(self.cache, "owner_serial", None)
-        if owner_serial is not None and owner_serial != getattr(self, "cache_owner_serial", owner_serial):
+        if not self._owns_cache():
             # Superseded: drop every job without touching the cache (the new owner may already have
             # reused these pages and state slots) and refuse to run
             self.pending_jobs.clear()
@@ -954,35 +1012,75 @@ class Generator:
         RAM, in the tensor-parallel ranks too), the CPU page cache tier (cpu_cache_size of pinned memory),
         the pinned staging and draft buffers, and the filter thread pool.
         """
+        owns_cache = self._owns_cache()
+        self._closed = True
+        if hasattr(self, "active_jobs"):
+            self.active_jobs.clear()
+        if hasattr(self, "pending_jobs"):
+            self.pending_jobs.clear()
+        first_err = None
         if self.pipeline is not None:
-            self.pipeline.close()
-            self.model.pipeline = None
-            if self.draft_model is not None:
+            pipe = self.pipeline
+            self.pipeline = None
+            try:
+                pipe.close()
+            except Exception as e:
+                first_err = first_err or e
+            if getattr(self.model, "pipeline", None) is pipe:
+                self.model.pipeline = None
+            if self.draft_model is not None and getattr(self.draft_model, "pipeline", None) is pipe:
                 self.draft_model.pipeline = None
             if self.recurrent_cache is not None:
                 self.recurrent_cache.pipeline = None
-            self.pipeline = None
         if self.disk_page_cache is not None:
-            # Persist what is still only in VRAM or RAM, then let the writer drain before its sources go away.
-            # After abort() (generator error), nothing is written
-            if self.disk_cache_flush_on_idle and not self.disk_page_cache.write_disabled:
-                self.flush_cache_to_disk()
-            self.disk_page_cache.close()
+            disk = self.disk_page_cache
             self.disk_page_cache = None
+            # Persist what is still only in VRAM or RAM, then let the writer drain before its sources go away.
+            # After abort() (generator error) or superseding takeover, nothing is written
+            try:
+                if owns_cache and self.disk_cache_flush_on_idle and not disk.write_disabled:
+                    self._flush_to_disk_inner(disk)
+            except Exception as e:
+                first_err = first_err or e
+            try:
+                disk.close()
+            except Exception as e:
+                first_err = first_err or e
             if self.recurrent_cache is not None:
                 self.recurrent_cache.disk_tier = None
         if self.recurrent_cache is not None:
-            self.recurrent_cache.close()
+            try:
+                self.recurrent_cache.close()
+            except Exception as e:
+                first_err = first_err or e
         if self.cpu_page_cache is not None:
-            self.cpu_page_cache.close()
+            cpu_cache = self.cpu_page_cache
             self.cpu_page_cache = None
             self.pagetable.cpu_tier = None
+            try:
+                cpu_cache.close()
+            except Exception as e:
+                first_err = first_err or e
         self.sample_pinned = None
         self.staging_buffers = {}
         self.stage_arenas = {}
         self.draft_input_ids_pinned = None
         self.draft_ids_pinned = None
-        self.filter_pool.shutdown(wait = False)
+        if self.filter_pool is not None:
+            pool = self.filter_pool
+            self.filter_pool = None
+            pool.shutdown(wait = False)
+        if first_err is not None:
+            raise first_err
+
+
+    def _flush_to_disk_inner(self, disk, wait: bool = False, max_pages: int | None = None) -> dict:
+        prev = self.disk_page_cache
+        self.disk_page_cache = disk
+        try:
+            return self._flush_cache_to_disk_body(wait = wait, max_pages = max_pages)
+        finally:
+            self.disk_page_cache = prev
 
 
     @torch.inference_mode()
@@ -1004,6 +1102,12 @@ class Generator:
         One pass writes at most what the disk tier's root budget holds: the most recently used pages that
         fit, since any more would only evict pages written by the same pass.
         """
+        if getattr(self, "_closed", False) or not self._owns_cache():
+            return {"pages": 0, "states": 0, "more": False}
+        return self._flush_cache_to_disk_body(wait = wait, max_pages = max_pages)
+
+
+    def _flush_cache_to_disk_body(self, wait: bool = False, max_pages: int | None = None) -> dict:
         disk = self.disk_page_cache
         tier = self.cpu_page_cache
         queued = {"pages": 0, "states": 0, "more": False}
@@ -1137,6 +1241,8 @@ class Generator:
 
     def has_idle_work(self) -> bool:
         """True if the idle flush stopped early and has more pages to queue"""
+        if getattr(self, "_closed", False) or not self._owns_cache():
+            return False
         return self.disk_page_cache is not None and getattr(self, "_disk_backlog", False)
 
 

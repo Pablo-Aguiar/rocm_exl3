@@ -1197,3 +1197,38 @@ notes).
   hold reserve until the next requeue, so holds at the boundary are suppressed more
   aggressively (without leaking). Unit tests drive `Job` directly rather than real
   `Generator.iterate_gen` with GPU draft/MTP, which remains covered in M4.
+
+### L-050 Guard recurrent slot ownership, idle flushes, and constructor validation
+- **Problem.** After closing or superseding a `Generator` / `AsyncGenerator` over a
+  reused `Cache`, a late `cancel()`, `clear_queue()`, `idle_work()` or direct
+  `state.free()` from the retired owner could return a recurrent slot already
+  reassigned to the replacement owner (duplicating `free_list` entries and colliding
+  active slots, AUD-17) or flush overwritten VRAM pages to the disk tier. In addition,
+  `Generator.__init__` incremented `cache.owner_serial` before validating
+  `num_draft_tokens`, `max_chunk_size`, `max_history`, `disk_cache_dir`, checkpoint
+  intervals and `draft_confidence`, invalidating a live owner on a rejected
+  construction (AUD-18, AUD-20).
+- **Solution.** Stamp each allocated recurrent state in `Cache` with a generation
+  incremented by `reset_states()`, and make `Cache.release_state()` idempotent and
+  generation-checked. Add `Generator._owns_cache()` (covering `cache` and
+  `draft_cache`) and `_closed` guards in `cancel()`, `clear_queue()`, `enqueue()`,
+  `iterate()`, `has_idle_work()`, `flush_cache_to_disk()` and `close()`; make `close()`
+  release every remaining resource even if an earlier step raises and leave a
+  replacement generator's `model.pipeline` intact. Guard `AsyncGenerator.cancel()` on
+  `not self._closed` while still waking parked consumers (AUD-14). Validate
+  `num_draft_tokens >= 0`, `max_chunk_size >= PAGE_SIZE`, `draft_cache is not cache`,
+  `disk_cache_dir`, `max_history`, checkpoint alignment and `draft_confidence` before
+  claiming ownership, and clean up partially allocated host resources if a later
+  constructor step fails.
+- **Tests.** `tests/test_cache_slot_ownership.py` (11 CPU cases: late cancel,
+  `clear_queue`, double release, async close + replacement + consumer wake-up, fatal
+  error, failed constructors, `draft_cache` ownership, superseded idle flush, partial
+  `close()` error): 11/11 passed (7/8 initial cases failed on `16f9edec`; fatal-error
+  control passed on both). Full CPU generator suite: 579 passed, 0 failed. Cross-
+  reviewed and approved by Claude Opus 5.5 (`high`, `exl3-m3-rev-aud17`), whose P2/P3
+  suggestions (`has_idle_work`, `draft_confidence`, `draft_cache is not cache`,
+  partial-init/close cleanup) were applied and covered by tests.
+- **Limits.** `Generator.close()` drops remaining jobs without returning their
+  recurrent slots to `cache.free_list` (a replacement `Generator` calls
+  `cache.reset_states()` automatically; callers reusing a `Cache` directly without a
+  new `Generator` must call `cache.reset_states()` first).

@@ -10,6 +10,10 @@
   next requeue (holds at the boundary are suppressed rather than leaked), and a hold
   that defers a requeue past an aligned boundary can miss exact recurrent/MTP stash
   reuse on the next segment. Real-Generator GPU testing with draft/MTP remains for M4.
+- `Generator.close()` drops remaining active jobs without returning their recurrent
+  slots to `cache.free_list` (L-050). Creating a replacement `Generator` resets slots
+  automatically; callers reusing a `Cache` directly without a new `Generator` must
+  call `cache.reset_states()` first.
 - On ROCm the candidate leaves expandable segments disabled by default. Unlike
   the earlier L-022 implementation, `EXL3_EXPANDABLE_SEGMENTS=1` explicitly enables
   them. Leave this option unset on the validated profiles. The legacy allocator

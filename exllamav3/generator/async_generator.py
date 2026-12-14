@@ -152,7 +152,7 @@ class AsyncGenerator:
         # The mapping goes even if the sync generator raises, or the iteration loop would keep spinning on a job
         # that produces nothing
         try:
-            if self.error is None:
+            if self.error is None and not self._closed:
                 self.generator.cancel(job.job)
         finally:
             if job.job in self.jobs:
