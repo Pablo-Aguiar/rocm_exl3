@@ -24,8 +24,11 @@
   guard L-023 still refuses low-headroom starts when expandable segments are active).
 - `TableEmbedding` `U==0`, `RowTable` rank/SIGINT/failure-path ownership and
   host `mlock` rollback are restored in L-051; unmodified upstream C++ still checks
-  only dim 0 of `routing_std_logits` bias/scale (not 1D rank) and omits a cross-device
-  check in `ngram_dequant` (Python callers allocate `out` on `rows.device`).
+  only dim 0 of `routing_std_logits` bias/scale (not 1D rank or `scores` contiguity),
+  validates `routing_gemv_f32` by element count (`numel == R * k`) rather than
+  `hidden.size(-1) == k`, and omits a cross-device check in `ngram_dequant` (Python
+  callers pass contiguous `(bsz, hidden_dim)` tensors and allocate `out` on
+  `rows.device`).
   The legacy L-022 and L-044 tests have been reconciled to the native v1.7.2 APIs;
   live M4 measurements on `Qwen3.8-27B` confirm default `fp16` GDN recurrent state
   saves 576 MiB VRAM vs `-rs32` (`VRAM_min` 4,914 vs 4,340 MiB) with 10/10 top-1

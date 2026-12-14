@@ -611,11 +611,15 @@ def test_mtp_draft_requeue_with_banned_string(n):
 # Two jobs with the same 255-token prompt each complete their first page on their second token; the job with banned
 # strings samples the whole banned string there. "A" has no banned strings
 
-def _step(job, token):
+def _step(job, token, with_meta: bool = False):
     seq = job.sequences[0]
     _write(seq, [int(seq.sequence_ids.torch()[0, -1])])
     events = []
-    job.receive_sample(None, torch.tensor([[token]]), None, None, None, events)
+    if with_meta:
+        logits, kt, kp, prob = _sample_meta(job.generator, job, token)
+    else:
+        logits = kt = kp = prob = None
+    job.receive_sample(logits, torch.tensor([[token]]), kt, kp, prob, events)
     return events[-1]
 
 
@@ -778,3 +782,89 @@ def test_rewind_leaves_a_cached_page_alone():
     assert r["suppressed_text"] == "FIM"
     assert gen.pagetable.unreferenced_pages.get(h) is cached and cached.phash == h
     assert cached.kv_position == PAGE_SIZE
+
+
+def test_banned_rewind_preserves_partial_stop_prefix_and_metadata():
+    # Regression (Astra P1-1): if a partial stop-string prefix ("F" for stop_string "FIM") is held
+    # before a banned token ("x") triggers a non-terminal rewind, "F" must stay held (with its token
+    # and prob metadata) rather than being emitted prematurely, so resampling "I", "M" still stops
+    # cleanly on "FIM" across a requeue boundary (and a repeated banned resample still preserves "F").
+    gen, tok = _gen(max_pages = 4)
+    V = gen.padded_vocab_size
+    job = _job(
+        gen, 255,
+        max_new_tokens = 6,
+        max_rq_tokens = 2,
+        banned_strings = ["x", "y"],
+        stop_conditions = ["FIM"],
+        return_probs = True,
+    )
+    # Token 1: "F" held as partial prefix of stop string "FIM"
+    r1 = _step(job, tok["F"], with_meta = True)
+    assert r1.get("text", "") == "" and not r1["eos"] and job.held_text == "F"
+    # Token 2: "x" matches banned_strings and rewinds; "F" must NOT be emitted
+    r2 = _step(job, tok["x"], with_meta = True)
+    assert r2["suppressed_text"] == "x" and r2.get("text", "") == "" and not r2["eos"]
+    assert job.held_text == "F" and len(job.held_tokens) == 1 and len(job.held_probs) == 1
+    assert job.checkpoint is not None and job.checkpoint["offset"] == 0
+    assert tok["x"] in job.checkpoint["explored_tokens"]
+    # Second banned resample ("y") at the same position: set_checkpoint() re-snapshots "F", still held
+    r2b = _step(job, tok["y"], with_meta = True)
+    assert r2b["suppressed_text"] == "y" and r2b.get("text", "") == "" and not r2b["eos"]
+    assert job.held_text == "F" and len(job.held_tokens) == 1 and len(job.held_probs) == 1
+    assert set(job.checkpoint["explored_tokens"]) == {tok["x"], tok["y"]}
+    # Resampled Token 2: "I" -> held as "FI" and triggers requeue carrying held_text="FI"
+    r3 = _step(job, tok["I"], with_meta = True)
+    assert r3.get("text", "") == "" and not r3["eos"] and r3.get("requeue")
+    assert job.held_text == "FI" and len(job.held_tokens) == 2 and len(job.held_probs) == 2
+    job.deallocate_pages()
+    job = job.prepare_for_requeue()
+    job.allocate_pages()
+    job.time_first_prefill = job.time_first_token = job.time_enqueue
+    job.sequences[0].prefill_complete = True
+    job.sequences[0].kv_position = len(job.sequences[0].input_ids)
+    for page in job.sequences[0].allocated_pages:
+        page.kv_position = min(PAGE_SIZE, max(0, job.sequences[0].kv_position - job.sequences[0].allocated_pages.index(page) * PAGE_SIZE))
+    assert job.held_text == "FI" and len(job.held_tokens) == 2 and len(job.held_probs) == 2
+    # Token 3: "M" completes stop string "FIM" cleanly with empty completion
+    r4 = _step(job, tok["M"], with_meta = True)
+    assert r4["eos"] and r4["eos_reason"] == "stop_string" and r4["eos_triggering_string"] == "FIM"
+    assert r4["full_completion"] == "" and r4.get("text", "") == ""
+
+    # End-to-end _run reproduction matching Astra's exact sequence: F -> x (banned) -> I -> M -> y, y
+    gen2, tok2 = _gen(max_pages = 4)
+    job2 = _job(gen2, 255, max_new_tokens = 5, max_rq_tokens = 2, banned_strings = ["x"], stop_conditions = ["FIM"])
+    plan = lambda kept: [tok2["F"], tok2["x"], tok2["M"], tok2["y"], tok2["y"]][len(kept)]
+    events, requeues = _run(gen2, job2, plan, alt = tok2["I"], banned = ("x",))
+    last = events[-1]
+    assert last["eos"] and last["eos_reason"] == "stop_string" and last["eos_triggering_string"] == "FIM"
+    assert last["full_completion"] == "" and "".join(e.get("text", "") for e in events) == ""
+
+
+def test_fallback_rewind_without_reserve_preserves_partial_stop_prefix():
+    # Regression (Astra P1-1 fallback path): when a partial banned hold at the requeue boundary has no
+    # room past the segment (hold() fallback rewind), a prior partial stop-string prefix ("F" for "FIM")
+    # must stay held with its metadata intact so a clean continuation flushes both or completes "FIM".
+    gen, tok = _gen(max_pages = 2)
+    V = gen.padded_vocab_size
+    job = _job(
+        gen, 255,
+        max_new_tokens = 6,
+        max_rq_tokens = 2,
+        banned_strings = ["xy"],
+        stop_conditions = ["FIM"],
+        return_probs = True,
+    )
+    # Force no room past the requeue boundary by keeping only 1 allocated page (cap=256)
+    job.sequences[0].allocated_pages = job.sequences[0].allocated_pages[:1]
+    r1 = _step(job, tok["F"], with_meta = True)
+    assert r1.get("text", "") == "" and job.held_text == "F"
+    # "x" is a partial prefix of "xy" at requeue_due with no room -> fallback rewind must keep "F" held
+    r2 = _step(job, tok["x"], with_meta = True)
+    assert r2["suppressed_text"] == "x" and r2.get("text", "") == "" and not r2["eos"]
+    assert job.held_text == "F" and len(job.held_tokens) == 1 and len(job.held_probs) == 1
+    # Clean non-stop token ("y") after rewind flushes BOTH "F" and "y" with both probs intact
+    r3 = _step(job, tok["y"], with_meta = True)
+    assert r3["text"] == "Fy"
+    assert list(r3["token_probs"].squeeze(0).tolist()) == pytest.approx([tok["F"] / V, tok["y"] / V])
+    assert r3.get("requeue")

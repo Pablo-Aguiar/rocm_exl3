@@ -346,6 +346,59 @@ def test_row_table_inline_gather_start_sigint_still_drains_handle(monkeypatch):
     assert all(not p.held for p in rt._pins)
 
 
+@pytest.mark.parametrize("handles_init", [[701, 702], [701]])
+def test_row_table_retire_decode_error_plus_sigint_invalidates_stale_entry(monkeypatch, handles_init):
+    # Regression (Astra P1-2): a short-read error combined with SIGINT inside _retire_decode()
+    # must drain remaining handles and invalidate _decode_pending so a later lookup with the same
+    # ids does not return stale/corrupted data from the failed staging buffer.
+    from exllamav3.modules import row_table as rt_mod
+
+    rt = RowTable("t", ["t"])
+    rt._set_stores([torch.tensor([[41], [42], [43], [44]], dtype=torch.int16)])
+    pin = rt._acquire_pin(2)
+    pin.packed[:2].fill_(-999)
+    ids = torch.tensor([0, 1], dtype=torch.int64)
+    waited = []
+
+    def wait_err_and_sigint(h):
+        waited.append(h)
+        if h == 701:
+            signal.raise_signal(signal.SIGINT)
+            raise RuntimeError("short read")
+
+    monkeypatch.setattr(rt_mod.ext, "ngram_gather_wait_cpu", wait_err_and_sigint)
+    rt._decode_pending = {"ids": ids.clone(), "pin": pin, "U": 2, "in_order": True, "handles": list(handles_init)}
+    with pytest.raises(KeyboardInterrupt):
+        rt._retire_decode()
+    assert waited == list(handles_init)
+    assert rt._decode_pending is None and pin.held is False
+
+    # Subsequent lookup with the same ids must perform a fresh read and return [[41], [42]], never -999
+    out = rt.lookup(ids, 2, _resolve_in_order, lambda rows, p, U: rows, torch.device("cpu"))
+    assert out.tolist() == [[41], [42]]
+
+
+def test_row_table_gather_rows_sigint_right_after_async_return_drains_handle(monkeypatch):
+    # Regression (Astra P1-3): SIGINT arriving immediately when _gather_rows_async() returns (before
+    # _wait_handles() begins) must still drain the returned handle before lookup() releases the pin.
+    from exllamav3.modules import row_table as rt_mod
+
+    rt = _ram_table()
+    rt.on_disk = True
+    waited = []
+    monkeypatch.setattr(rt_mod.ext, "ngram_gather_wait_cpu", lambda h: waited.append(h))
+
+    def fake_async(uids, out):
+        signal.raise_signal(signal.SIGINT)
+        return [842]
+
+    monkeypatch.setattr(rt, "_gather_rows_async", fake_async)
+    with pytest.raises(KeyboardInterrupt):
+        rt.lookup(torch.tensor([0, 1], dtype=torch.int64), 2, _resolve_in_order, lambda rows, p, U: rows, torch.device("cpu"))
+    assert waited == [842]
+    assert all(not p.held for p in rt._pins)
+
+
 def test_row_table_prefetch_decode_sigint_during_gather_keeps_ownership(monkeypatch):
     from exllamav3.modules import row_table as rt_mod
 

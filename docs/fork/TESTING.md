@@ -47,7 +47,7 @@ On the native v1.7.2 candidate, `bench/gate_min.sh --tiers 3` runs directly agai
 `cuda:1`/`cuda:2` intentionally for CPU multi-device stage-planning tests). One pytest process runs
 per module with `-m "not model"` and `MOD_TIMEOUT=1800`:
 
-1. Flat fork tests (`tests/test_*.py`, 32 modules): mandatory positive collection (`rc=5` fails, AUD-01).
+1. Flat fork tests (`tests/test_*.py`, 34 modules): mandatory positive collection (`rc=5` fails, AUD-01).
 2. Upstream single-GPU subdirs (`tests/{cache,generator,tokenizer,loader,model_setup,moe_cpu,graph,kernels,modules}`):
    `tests/e2e` and `tests/parity` require model weights, `tests/tp` requires multiple GPUs,
    `tests/conversion` is untested on RDNA, and `tests/mla_query_lifetime_cpu` has a stale upstream

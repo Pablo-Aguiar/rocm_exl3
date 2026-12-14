@@ -377,3 +377,61 @@ def test_close_releases_all_resources_even_when_pipeline_close_raises():
     assert gen.pipeline is None and cache.model.pipeline is None
     # Subsequent close() is a clean no-op
     gen.close()
+
+
+def test_close_flushes_inference_tensors_outside_inference_mode():
+    # Regression (Astra P1-4): Generator.close() calls _flush_to_disk_inner() directly.
+    # Without @torch.inference_mode() on _flush_to_disk_inner(), copying into inference-mode
+    # CPU tier slots when close() runs outside inference_mode raises RuntimeError.
+    cache = _make_cache(num_slots = 2)
+    gen = _make_gen(cache)
+    with torch.inference_mode():
+        slot = torch.zeros(4, dtype = torch.float32)
+    src = torch.ones(4, dtype = torch.float32)
+    observed = {}
+
+    def fake_flush_body(wait = False, max_pages = None):
+        observed["inference_mode"] = torch.is_inference_mode_enabled()
+        # Reproduces CPUPageCache slot.copy_(src) on a tensor allocated under inference_mode
+        slot.copy_(src)
+        return {"pages": 1, "states": 0, "more": False}
+
+    closed = []
+    gen.disk_page_cache = SimpleNamespace(write_disabled = False, close = lambda: closed.append("disk"))
+    gen.disk_cache_flush_on_idle = True
+    gen._flush_cache_to_disk_body = fake_flush_body
+    gen.draft_sample_pinned = torch.zeros(4, dtype = torch.long)
+
+    assert not torch.is_inference_mode_enabled()
+    gen.close()
+    assert observed["inference_mode"] is True
+    assert torch.equal(slot, src)
+    assert closed == ["disk"]
+    assert gen.draft_sample_pinned is None
+
+
+def test_aliased_draft_cache_without_draft_model_and_zero_checkpoint_intervals_rejected():
+    # Regression (Astra P2-1 & P2-2): draft_cache=cache without draft_model must fail before
+    # claiming ownership (not double-increment owner_serial), and zero/negative recurrent
+    # checkpoint intervals must fail before claiming ownership (not cause ZeroDivisionError later).
+    cache = _make_cache(num_slots = 2, recurrent = True)
+    gen1 = _make_gen(cache)
+    j1 = _start_job(gen1)
+    serial_before = cache.owner_serial
+    gen_before = cache._state_generation
+
+    with pytest.raises(AssertionError, match = "distinct"):
+        _make_gen(cache, draft_model = None, draft_cache = cache)
+    with pytest.raises(AssertionError, match = "> 0"):
+        _make_gen(cache, recurrent_checkpoint_interval = 0)
+    with pytest.raises(AssertionError, match = "> 0"):
+        _make_gen(cache, recurrent_checkpoint_interval = -256)
+    with pytest.raises(AssertionError, match = "> 0"):
+        _make_gen(cache, recurrent_checkpoint_interval_pp = 0)
+
+    assert cache.owner_serial == serial_before
+    assert cache._state_generation == gen_before
+    assert gen1._owns_cache()
+    assert list(cache.free_list) == [1]
+    gen1.cancel(j1)
+    gen1.close()

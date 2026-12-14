@@ -327,8 +327,19 @@ class RowTable:
         if entry is None:
             return
         # Keep _decode_pending pointing at entry while handles are waited on: if Ctrl+C stops
-        # the loop mid-way, entry keeps the un-waited handles and its pin stays held
-        self._wait_handles(entry["handles"], raise_first = False)
+        # a healthy loop mid-way, entry keeps the un-waited handles and its pin stays held.
+        # If any handle already failed before Ctrl+C, drain the remaining handles and invalidate
+        # the entry so no later lookup can match corrupted staging data.
+        try:
+            self._wait_handles(entry["handles"], raise_first = False, entry = entry)
+        except BaseException:
+            if entry.get("failed"):
+                with defer_sigint():
+                    self._drain_handles(entry["handles"])
+                    if self._decode_pending is entry:
+                        self._decode_pending = None
+                    entry["pin"].held = False
+            raise
         with defer_sigint():
             if self._decode_pending is entry:
                 self._decode_pending = None
@@ -460,17 +471,19 @@ class RowTable:
     def _gather_rows(self, uids: torch.Tensor, out: torch.Tensor):
         """Gather rows into the pinned staging buffer, routing shard segments (contiguous in
         the list, which must be sorted for a table of several shards) to their tensor/handle."""
-        handles = self._gather_rows_async(uids, out)
-        if handles:
-            try:
+        handles = []
+        try:
+            with defer_sigint():
+                handles = self._gather_rows_async(uids, out)
+            if handles:
                 self._wait_handles(handles, raise_first = True)
-            except BaseException:
+                if self.on_disk and uids.numel() <= 64:
+                    self._decode_warm_streak = 0
+            elif self.on_disk and uids.numel() <= 64:
+                self._decode_warm_streak += 1
+        finally:
+            if handles:
                 self._drain_handles(handles)
-                raise
-            if self.on_disk and uids.numel() <= 64:
-                self._decode_warm_streak = 0
-        elif self.on_disk and uids.numel() <= 64:
-            self._decode_warm_streak += 1
 
     @torch.inference_mode()
     def prefetch_decode(self, ids: torch.Tensor, n: int, resolve):
@@ -577,7 +590,7 @@ class RowTable:
         try:
             if self._decode_pending is not None:
                 dp = self._decode_pending
-                if dp["ids"].shape == ids.shape and torch.equal(dp["ids"], ids):
+                if not dp.get("failed") and dp["ids"].shape == ids.shape and torch.equal(dp["ids"], ids):
                     with defer_sigint():
                         self._decode_pending = None
                         dec_entry = dp

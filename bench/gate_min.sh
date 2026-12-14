@@ -117,6 +117,28 @@ DESELECT=(
   'tests/modules/attention/test_prefill_sub_chunk.py::test_mla_dsa_full_shared_and_export_sub_chunk'
 )
 
+# Explicit upstream rc=5 allowlists (AUD-01: any other module returning rc=5 fails hard).
+# 1) Optional dependency skipped at module import (pytest.importorskip("zstandard")):
+OPTIONAL_UPSTREAM_SKIP_RC5=(
+  'tests/generator/ngram/test_build_sam.py'
+  'tests/generator/ngram/test_ngram_corpus.py'
+)
+# 2) Modules whose every test is marked @pytest.mark.model (or in DESELECT above):
+MODEL_ONLY_UPSTREAM_RC5=(
+  'tests/generator/test_batch_readback_equivalence.py'
+  'tests/generator/test_cache_edge.py'
+  'tests/generator/test_cancel_prefill_checkpoint.py'
+  'tests/generator/test_job_swap_settings.py'
+  'tests/generator/test_max_new_tokens.py'
+  'tests/generator/test_streaming_utf8.py'
+  'tests/tokenizer/test_decode_specials.py'
+  'tests/loader/test_vision_pinned.py'
+  'tests/moe_cpu/test_reload.py'
+  'tests/graph/test_moe_shared_expert_graph.py'
+  'tests/graph/test_recurrent_graph_geometry.py'
+  'tests/modules/embedding/test_ngram_prefetch.py'
+)
+
 # Standalone model-free GPU scripts outside pytest (tier 4).
 # (test_reconstruct_had.py and test_dsa_kernels.py moved into pytest under tests/kernels/ in v1.7.2.)
 SCRIPTS=(
@@ -132,6 +154,11 @@ run() {   # name, timeout, command... (run from the current directory)
 is_known() {
   local id=$1 k
   for k in "${KNOWN_FLAKES[@]}"; do [[ $id == $k ]] && return 0; done
+  return 1
+}
+in_list() {
+  local needle=$1 item; shift
+  for item in "$@"; do [[ $item == "$needle" ]] && return 0; done
   return 1
 }
 matches_only() {
@@ -356,10 +383,12 @@ if tier 3; then
       5)
         if (( is_flat )); then
           verdict="FAIL: rc 5 (0 tests collected in mandatory fork module, AUD-01)"; fail=1
-        elif grep -Eq '[1-9][0-9]* (deselected|skipped)' <<<"$res"; then
-          verdict="ok (all filtered/skipped by -m/DESELECT/importorskip)"
+        elif in_list "$f" "${OPTIONAL_UPSTREAM_SKIP_RC5[@]}" && grep -Eq '[1-9][0-9]* skipped' <<<"$res"; then
+          verdict="ok (allowlisted optional-dep importorskip)"
+        elif in_list "$f" "${MODEL_ONLY_UPSTREAM_RC5[@]}" && grep -Eq '[1-9][0-9]* deselected' <<<"$res"; then
+          verdict="ok (allowlisted model-only/deselected upstream module)"
         else
-          verdict="FAIL: rc 5 (0 items collected, AUD-01)"; fail=1
+          verdict="FAIL: rc 5 (unlisted or 0-item collection, AUD-01)"; fail=1
         fi ;;
       1)
         mapfile -t failed < <(grep -E '^(FAILED|ERROR) ' "$LOGDIR/$n.log" | sed -E 's/^(FAILED|ERROR) //; s/ - .*//')

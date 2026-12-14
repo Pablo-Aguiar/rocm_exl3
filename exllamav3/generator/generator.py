@@ -305,6 +305,9 @@ class Generator:
         # Draft model
         self.draft_model = draft_model
         self.draft_cache = draft_cache
+        if draft_cache is not None:
+            assert draft_cache is not cache, \
+                "draft_cache must be distinct from cache"
         if num_draft_tokens is not None and num_draft_tokens < 0:
             raise ValueError(f"num_draft_tokens must be >= 0 (got {num_draft_tokens})")
         if draft_model:
@@ -312,8 +315,6 @@ class Generator:
                 "Cannot use both draft model and n-gram draft."
             assert draft_cache is not None, \
                 "Must supply cache for draft model"
-            assert draft_cache is not cache, \
-                "draft_cache must be distinct from cache"
             assert draft_cache.max_num_tokens == cache.max_num_tokens, \
                 "Cache and draft cache must be same size"
             if draft_model.caps.get("recurrent_states"):
@@ -384,6 +385,7 @@ class Generator:
 
         # Pinned staging buffer for batched token readback in iterate_gen
         self.sample_pinned = None
+        self.draft_sample_pinned = None
         self.staging_buffers = {}
         self.stage_arenas = {}
         self.stage_devices = None
@@ -417,8 +419,9 @@ class Generator:
             schedule_model = model if self.target_recurrent or not self.draft_recurrent else draft_model
             recurrent_checkpoint_interval = schedule_model.caps.get("default_recurrent_checkpoint_interval", 2048)
 
-        assert recurrent_checkpoint_interval % PAGE_SIZE == 0 and recurrent_checkpoint_interval_pp % PAGE_SIZE == 0, \
-            "checkpoint interval must be a multiple of the page size (256)"
+        assert recurrent_checkpoint_interval > 0 and recurrent_checkpoint_interval % PAGE_SIZE == 0 \
+            and recurrent_checkpoint_interval_pp > 0 and recurrent_checkpoint_interval_pp % PAGE_SIZE == 0, \
+            "checkpoint interval must be a multiple of the page size (256) and > 0"
         self.recurrent_checkpoint_interval = recurrent_checkpoint_interval
         self.recurrent_checkpoint_interval_pp = recurrent_checkpoint_interval_pp
 
@@ -1062,6 +1065,7 @@ class Generator:
             except Exception as e:
                 first_err = first_err or e
         self.sample_pinned = None
+        self.draft_sample_pinned = None
         self.staging_buffers = {}
         self.stage_arenas = {}
         self.draft_input_ids_pinned = None
@@ -1074,6 +1078,7 @@ class Generator:
             raise first_err
 
 
+    @torch.inference_mode()
     def _flush_to_disk_inner(self, disk, wait: bool = False, max_pages: int | None = None) -> dict:
         prev = self.disk_page_cache
         self.disk_page_cache = disk

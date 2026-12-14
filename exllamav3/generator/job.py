@@ -1257,8 +1257,8 @@ class Job:
                 # A hold rewound before its character was settled (requeue fallback) starts afresh
                 self.checkpoint.pop("pending", None)
                 # The checkpoint stays in place (offset 0, explored tokens) in case the resampled token is
-                # rejected too. The caller emits the restored buffers right away, so what a second rewind
-                # must restore is the empty state after that emit, not the pre-match contents again
+                # rejected too. Clear its snapshots because set_checkpoint() will re-snapshot the surviving
+                # held buffers (which may still hold a partial stop-string prefix) if offset advances to 1.
                 self.checkpoint["offset"] = 0
                 self.checkpoint["held_text"] = ""
                 for k in ("held_tokens", "held_probs", "held_k_tokens", "held_k_probs", "held_logits"):
@@ -1326,14 +1326,20 @@ class Job:
             requeue_now = False
             rq_deferred = True
 
+        suppressed_text = None
+        suppressed_tokens = None
+
         def hold(decoded_text: str | None = None):
             # Keep the hold open if the segment has room for the next pass, else suppress the hold so no
-            # partial match or split character crosses a requeue into the next segment's prompt
+            # partial match or split character crosses a requeue into the next segment's prompt. When the
+            # hold is rewound, return None so the restored held buffers still pass through stop-string
+            # checking instead of being emitted prematurely.
+            nonlocal suppressed_tokens, suppressed_text
             if rq_deferred and not self.segment_has_room():
                 if decoded_text is not None:
                     self.held_text = decoded_text
-                off_tokens, off_text = rewind_checkpoint()
-                return emit(results, emit_held = True, suppressed_text = off_text, suppressed_tokens = off_tokens)
+                suppressed_tokens, suppressed_text = rewind_checkpoint()
+                return None
             return emit(results)
 
         # Hold text while it contains an incomplete character (unless this is already the terminal token)
@@ -1352,25 +1358,27 @@ class Job:
                         # Nothing rewinds past a requeue: the pieces carry over to the next segment instead
                         # (only without banned-string checking, see rq_deferred)
                         unset_checkpoint()
+                        return emit(results)
                     elif check_banned:
                         opens = self.checkpoint is None or self.checkpoint["offset"] == 0
                         set_checkpoint()
                         if opens:
                             self.checkpoint["pending"] = True
-                        return hold(test_decode)
-                    return emit(results)
-            # Tail is complete (or no more tokens are coming): adopt the full decode as the held text.
-            # Any remaining replacement characters are interior or truncated at EOS and cannot be repaired
-            self.held_text = test_decode
-            settle_checkpoint()
-
-        suppressed_text = None
-        suppressed_tokens = None
+                        held_r = hold(test_decode)
+                        if held_r is not None:
+                            return held_r
+                    else:
+                        return emit(results)
+            if not rewound:
+                # Tail is complete (or no more tokens are coming): adopt the full decode as the held text.
+                # Any remaining replacement characters are interior or truncated at EOS and cannot be repaired
+                self.held_text = test_decode
+                settle_checkpoint()
 
         if requeue_now and terminal_reason is None:
             unset_checkpoint()
 
-        elif check_banned:
+        elif check_banned and not rewound:
             lower_text = self.held_text.lower()
             match = ext.partial_strings_match(
                 np.frombuffer(lower_text.encode("utf-32-le"), dtype = np.uint8),
@@ -1388,16 +1396,12 @@ class Job:
                     # Suppress offending tokens and end cleanly without entering a resampling loop
                     suppressed_tokens, suppressed_text = rewind_checkpoint(terminal = True)
                 else:
-                    offending_tokens, offending_text = rewind_checkpoint()
-                    return emit(
-                        results,
-                        emit_held = True,
-                        suppressed_text = offending_text,
-                        suppressed_tokens = offending_tokens
-                    )
+                    suppressed_tokens, suppressed_text = rewind_checkpoint()
             elif match == -2:
                 set_checkpoint()
-                return hold()
+                held_r = hold()
+                if held_r is not None:
+                    return held_r
             else:
                 unset_checkpoint()
 
@@ -1430,7 +1434,7 @@ class Job:
                         )
                 assert False, "Detected stop string but couldn't identify it (logic error)"
             if match == -2:
-                return emit(results)
+                return emit(results, suppressed_text = suppressed_text, suppressed_tokens = suppressed_tokens)
 
         # Stop if we reach max_new_tokens or a filter completed. Exact: a limit reached inside a speculative
         # window is fine, the generator rejects the window's remaining draft positions when a job ends mid-window
@@ -1445,12 +1449,24 @@ class Job:
             )
 
         # Stop if loop is detected
-        if self.loop_detector:
+        if self.loop_detector and self.held_tokens:
             if self.loop_detector.feed_many(self.held_tokens.torch()):
-                return emit(results, emit_eos = True, emit_held = True, eos_reason = "loop_detected")
+                return emit(
+                    results,
+                    emit_eos = True,
+                    emit_held = True,
+                    eos_reason = "loop_detected",
+                    suppressed_text = suppressed_text,
+                    suppressed_tokens = suppressed_tokens,
+                )
 
         # Stream output
-        return emit(results, emit_held = True)
+        return emit(
+            results,
+            emit_held = True,
+            suppressed_text = suppressed_text,
+            suppressed_tokens = suppressed_tokens,
+        )
 
 
     def prepare_for_requeue(self):

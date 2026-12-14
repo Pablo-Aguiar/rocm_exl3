@@ -1178,7 +1178,10 @@ notes).
   requeue never consume the same draft window. Hold pages completed by an unchecked
   token in `unchecked_pages` (checked before `checkpoint["offset"] > 0`), publish
   `deferred_pages` before `unchecked_pages` on EOS/requeue, and publish finalized
-  `deferred_pages` when `settle_checkpoint` advances past a completed page. Without
+  `deferred_pages` when `settle_checkpoint` advances past a completed page. After any
+  non-terminal rewind (direct match or `hold()` fallback), restored `held_*` buffers
+  still pass through stop-string checking before deciding whether to emit, so a held
+  partial stop-string prefix is preserved with its metadata across resamples. Without
   banned strings, page-aligned scheduling and allocation are unchanged.
 - **Tests.** `tests/test_requeue_strings.py` (153 cases) and
   `tests/test_terminal_strings.py` (131 cases) cover page boundaries, split UTF-8,
@@ -1220,9 +1223,12 @@ notes).
   replacement generator's `model.pipeline` intact. Guard `AsyncGenerator.cancel()` on
   `not self._closed` while still waking parked consumers (AUD-14). Validate
   `num_draft_tokens >= 0`, `max_chunk_size >= PAGE_SIZE`, `draft_cache is not cache`,
-  `disk_cache_dir`, `max_history`, checkpoint alignment and `draft_confidence` before
-  claiming ownership, and clean up partially allocated host resources if a later
-  constructor step fails.
+  `disk_cache_dir`, `max_history`, positive page-aligned checkpoint intervals, and
+  `draft_confidence` (rejecting `draft_cache is cache` even when `draft_model is None`)
+  before claiming ownership, clean up partially allocated host resources if a later
+  constructor step fails, run `_flush_to_disk_inner()` under `@torch.inference_mode()`
+  so `close()` outside inference mode can flush inference-mode CPU cache slots, and
+  clear `draft_sample_pinned` in `close()`.
 - **Tests.** `tests/test_cache_slot_ownership.py` (11 CPU cases: late cancel,
   `clear_queue`, double release, async close + replacement + consumer wake-up, fatal
   error, failed constructors, `draft_cache` ownership, superseded idle flush, partial
@@ -1250,8 +1256,10 @@ notes).
   added 2D shard and shape/dtype assertions, `_make_room`/`_take_pin` split preserving
   v1.7.2's `_decode_pending`, `_wait_handles`/`_drain_handles` with pop-before-wait
   semantics and `failed`-entry draining, `defer_sigint()` around staging-set,
-  `ngram_gather_start_cpu`, and host-lock ownership transitions, and failure-path CUDA
-  event recording/pin retirement in `exllamav3/modules/row_table.py`; added
+  `ngram_gather_start_cpu`, `_gather_rows` handle handoff (with `finally` draining),
+  and host-lock ownership transitions, invalidate and drain failed `_decode_pending`
+  entries in `_retire_decode()` on concurrent short-read + `SIGINT`, and record upload
+  events (or retire unguarded pins) on failure paths in `exllamav3/modules/row_table.py`; added
   `defer_sigint()` + `BaseException` rollback to `lock_host_tensors()` in
   `exllamav3/util/memory.py`. Adapted `tests/test_qwen4_review_r2_.py` and
   `tests/test_row_table_and_ngram_dim_.py` to native `memory.lock_host_tensors`,
